@@ -23,6 +23,7 @@ class PageImage:
     name: str
     image: Image.Image
     source: Source | None
+    source_path: str | None = None
 
 
 def iter_pages(path: str | Path, pages: Sequence[int] | None = None) -> Iterator[PageImage]:
@@ -31,7 +32,7 @@ def iter_pages(path: str | Path, pages: Sequence[int] | None = None) -> Iterator
     if path.suffix.lower() == ".pdf":
         yield from _pdf_pages(path, pages)
     elif path.suffix.lower() in IMAGE_SUFFIXES:
-        yield PageImage(path.stem, colour_or_gray(Image.open(path)), None)
+        yield PageImage(path.stem, colour_or_gray(Image.open(path)), None, str(path))
     else:
         raise ValueError(f"not a PDF or an image: {path}")
 
@@ -50,7 +51,10 @@ def _pdf_pages(path: Path, pages: Sequence[int] | None) -> Iterator[PageImage]:
             has_text = not scan and page.get_textpage().count_chars() > 20
             image = colour_or_gray(page.render(scale=scale).to_pil())
             yield PageImage(
-                f"{path.stem[:30]}_p{number:04d}", image, Source(str(path), number - 1, scale, has_text, scan)
+                f"{path.stem[:30]}_p{number:04d}",
+                image,
+                Source(str(path), number - 1, scale, has_text, scan),
+                str(path),
             )
     finally:
         pdf.close()

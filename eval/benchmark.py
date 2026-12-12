@@ -204,19 +204,74 @@ def cmd_lines(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_prediction_index(pred_dir: Path) -> tuple[dict[str, Path], dict[str, Path], set[str]]:
+    """Map source stems and page IDs to prediction JSONs via ``manifest.json`` (or page JSON metadata)."""
+    by_source: dict[str, Path] = {}
+    by_id: dict[str, Path] = {}
+    ambiguous: set[str] = set()
+
+    def _register_source(key: str | None, path: Path) -> None:
+        if not key:
+            return
+        if key in ambiguous:
+            return
+        existing = by_source.get(key)
+        if existing is not None and existing != path:
+            del by_source[key]
+            ambiguous.add(key)
+        else:
+            by_source[key] = path
+
+    manifest_path = pred_dir / "manifest.json"
+    if manifest_path.exists():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for entry in manifest.get("pages", []):
+            rel = entry.get("file") or (f"pages/{entry['id']}.json" if entry.get("id") else None)
+            if not rel:
+                continue
+            pred_path = pred_dir / rel
+            if not pred_path.exists():
+                continue
+            page_id = entry.get("id")
+            if page_id:
+                by_id[page_id] = pred_path
+            _register_source(entry.get("source_name"), pred_path)
+            if entry.get("source_page") is None and entry.get("source_path"):
+                _register_source(Path(entry["source_path"]).stem, pred_path)
+        return by_source, by_id, ambiguous
+
+    pages_dir = pred_dir / "pages"
+    if pages_dir.is_dir():
+        for pred_path in sorted(pages_dir.glob("*.json")):
+            by_id[pred_path.stem] = pred_path
+            try:
+                data = json.loads(pred_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(data, dict):
+                _register_source(data.get("source_name"), pred_path)
+    return by_source, by_id, ambiguous
+
+
 def cmd_pages(args: argparse.Namespace) -> int:
     """Whole-page letter edit distance (reading + reading order), mirroring Ketab OCR's page error %."""
     truth_files = sorted(args.truth_dir.glob("*.txt"))
     if not truth_files:
         print(f"error: no ground-truth *.txt files found in {args.truth_dir}", file=sys.stderr)
         return 2
+    by_source, by_id, ambiguous = _resolve_prediction_index(args.pred_dir)
     err = tot = 0
     n = 0
     missing: list[str] = []
+    ambiguous_hits: list[str] = []
     for truth_file in truth_files:
-        pred_json = args.pred_dir / "pages" / f"{truth_file.stem}.json"
+        stem = truth_file.stem
+        if stem in ambiguous:
+            ambiguous_hits.append(stem)
+            continue
+        pred_json = by_source.get(stem) or by_id.get(stem) or (args.pred_dir / "pages" / f"{stem}.json")
         if not pred_json.exists():
-            missing.append(truth_file.stem)
+            missing.append(stem)
             continue
         page = json.loads(pred_json.read_text(encoding="utf-8"))
         order = page["order"]
@@ -233,6 +288,10 @@ def cmd_pages(args: argparse.Namespace) -> int:
     print(
         f"Pages scored: {n}/{len(truth_files)} (missing: {len(missing)}) | Page error: {100 * err / max(1, tot):.2f}%"
     )
+    if ambiguous_hits:
+        sample = ", ".join(ambiguous_hits[:5]) + ("..." if len(ambiguous_hits) > 5 else "")
+        print(f"Ambiguous predictions ({len(ambiguous_hits)}): {sample}", file=sys.stderr)
+        return 1
     if missing:
         sample = ", ".join(missing[:5]) + ("..." if len(missing) > 5 else "")
         print(f"Missing predictions ({len(missing)}): {sample}", file=sys.stderr)

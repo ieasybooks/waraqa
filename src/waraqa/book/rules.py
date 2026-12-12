@@ -372,8 +372,14 @@ def _split_vertical_blocks(block: list[int], boxes: Boxes, hm: float) -> list[li
     return groups
 
 
-def _order_flow(main: list[int], boxes: Boxes, hm: float, left_of: dict[int, int]) -> list[int]:
-    """Order flowing lines in RTL columns while keeping spanning headers/intros from merging columns."""
+def _order_flow(
+    main: list[int],
+    boxes: Boxes,
+    roles: Mapping[int, Role],
+    hm: float,
+    left_of: dict[int, int],
+) -> list[int]:
+    """Order flowing lines in RTL columns while keeping spanning/centered headings from merging columns."""
 
     def _emit_band(band: list[int]) -> list[int]:
         out: list[int] = []
@@ -399,33 +405,49 @@ def _order_flow(main: list[int], boxes: Boxes, hm: float, left_of: dict[int, int
     x_max = max(b[2] for b in eff.values())
     span_w = max(1.0, x_max - x_min)
 
+    def _detect_columns(candidates: list[int]) -> list[tuple[float, float, float, float]]:
+        cols = [c for c in columns(candidates, boxes, hm) if len(c) >= 2]
+        if len(cols) < 2:
+            return []
+        bounds = [
+            (
+                min(boxes[i][0] for i in c),
+                min(boxes[i][1] for i in c),
+                max(boxes[i][2] for i in c),
+                max(boxes[i][3] for i in c),
+            )
+            for c in cols
+        ]
+        # Confirm at least two columns actually coexist vertically (genuinely side-by-side layout).
+        if not any(max(a[1], b[1]) < min(a[3], b[3]) for idx, a in enumerate(bounds) for b in bounds[idx + 1 :]):
+            return []
+        return bounds
+
     narrow = [i for i in main if i not in left_of and (eff[i][2] - eff[i][0]) < 0.58 * span_w]
-    narrow_cols = [c for c in columns(narrow, boxes, hm) if len(c) >= 2]
-    if len(narrow_cols) < 2:
+    # Infer prose columns without headings/headers/captions so short centered headings cannot bridge columns.
+    body_narrow = [i for i in narrow if roles.get(i) not in (Role.HEADING, Role.HEADER, Role.CAPTION)]
+    col_bounds = _detect_columns(body_narrow)
+    # Fallback when an unhinted bridging line has Role.BODY: use lines from multi-column rows only.
+    if not col_bounds:
+        paired = [i for row in rows(narrow, boxes, hm) if len(row) >= 2 for i in row]
+        col_bounds = _detect_columns(paired)
+    if not col_bounds:
         return _emit_band(main)
 
-    # Confirm at least two columns actually coexist vertically (genuinely side-by-side layout).
-    col_bounds = [
-        (
-            min(boxes[i][0] for i in c),
-            min(boxes[i][1] for i in c),
-            max(boxes[i][2] for i in c),
-            max(boxes[i][3] for i in c),
-        )
-        for c in narrow_cols
-    ]
-    has_side_by_side = any(
-        max(a[1], b[1]) < min(a[3], b[3]) for idx, a in enumerate(col_bounds) for b in col_bounds[idx + 1 :]
-    )
-    if not has_side_by_side:
-        return _emit_band(main)
+    # A line divides sections if it overlaps >= 2 columns, or is a standalone heading centered in a gutter.
+    row_size = {i: len(row) for row in rows(main, boxes, hm) for i in row}
+    sorted_cols = sorted(col_bounds, key=lambda b: b[0])
+    gutters = [(a[2], b[0]) for a, b in zip(sorted_cols, sorted_cols[1:]) if b[0] > a[2]]
 
-    # A line spans columns if it horizontally overlaps >= 2 distinct columns.
     spanning: list[int] = []
     for i in main:
         eb = eff[i]
         overlaps = sum(1 for cx0, _, cx1, _ in col_bounds if min(eb[2], cx1) - max(eb[0], cx0) > 0.2 * hm)
-        if overlaps >= 2:
+        cx = 0.5 * (eb[0] + eb[2])
+        gutter_heading = (
+            roles.get(i) == Role.HEADING and row_size.get(i, 1) == 1 and any(gx0 <= cx <= gx1 for gx0, gx1 in gutters)
+        )
+        if overlaps >= 2 or gutter_heading:
             spanning.append(i)
     if not spanning:
         return _emit_band(main)
@@ -491,7 +513,7 @@ def _order(ids, boxes, texts, roles, pairs, hm) -> list[int]:
     main = [
         i for i in ids if (roles[i] in FLOWING or i in late_headers) and i not in left_of.values() and i not in pre_set
     ]
-    flow = _order_flow(main, boxes, hm, left_of)
+    flow = _order_flow(main, boxes, roles, hm, left_of)
     for kind in (Role.TABLE, Role.FIGURE_TEXT):
         all_kind = [i for i in ids if roles[i] == kind]
         for block in _split_vertical_blocks(all_kind, boxes, hm):

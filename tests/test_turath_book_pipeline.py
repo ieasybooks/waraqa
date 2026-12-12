@@ -595,6 +595,145 @@ def test_searchable_pdf_preserves_visible_text_and_strips_old_invisible_ocr(tmp_
     assert "عربي" in extracted or "حديث" in extracted
 
 
+def _text_token_box(pdf_path: Path, token: str) -> tuple[float, float, float, float]:
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument(pdf_path)
+    try:
+        tp = doc[0].get_textpage()
+        n = tp.count_chars()
+        chars = [tp.get_text_range(i, 1) for i in range(n)]
+        joined = "".join(chars)
+        start = joined.index(token)
+        boxes = [tp.get_charbox(i) for i in range(start, start + len(token))]
+        return (
+            min(b[0] for b in boxes),
+            min(b[1] for b in boxes),
+            max(b[2] for b in boxes),
+            max(b[3] for b in boxes),
+        )
+    finally:
+        doc.close()
+
+
+def test_searchable_pdf_mixed_bt_without_leading_tr_and_invisible_prefix_preserves_coordinates(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+
+    # 1. Mixed BT..ET without a leading `0 Tr` + invisible-prefix/visible-suffix with Td and quote `'` resets.
+    src_safe = tmp_path / "mixed_safe.pdf"
+    safe_stream = (
+        b"BT\n"
+        b"/F1 12 Tf\n"
+        b"72 700 Td\n"
+        b"(VisibleHeader) Tj\n"
+        b"3 Tr\n"
+        b"0 -24 Td\n"
+        b"(StaleOCR) Tj\n"
+        b"ET\n"
+        b"BT\n"
+        b"3 Tr\n"
+        b"/F1 12 Tf\n"
+        b"72 620 Td\n"
+        b"(InvisiblePrefix) Tj\n"
+        b"0 Tr\n"
+        b"0 -24 Td\n"
+        b"(VisibleSuffix) Tj\n"
+        b"ET\n"
+        b"BT\n"
+        b"3 Tr\n"
+        b"/F1 12 Tf\n"
+        b"24 TL\n"
+        b"72 520 Td\n"
+        b"(InvisibleQuote) '\n"
+        b"0 Tr\n"
+        b"(VisibleAfterQuote) '\n"
+        b"ET\n"
+    )
+    with pikepdf.Pdf.new() as pdf:
+        _make_pdf_page(pdf, 600, 800, safe_stream, add_helvetica=True)
+        pdf.save(src_safe)
+
+    expected_boxes = {
+        token: _text_token_box(src_safe, token) for token in ("VisibleHeader", "VisibleSuffix", "VisibleAfterQuote")
+    }
+
+    page = Page(
+        "p0001",
+        600,
+        800,
+        [Line((100, 200, 480, 240), "نص عربي حديث", "ثيدح يبرع صن", Role.BODY)],
+        [0],
+        [],
+        [],
+        source=Source(str(src_safe), 0, 1.0, has_text=False, scan=True),
+    )
+    out_safe = tmp_path / "out_safe.pdf"
+    assert write_searchable_pdf([page], tmp_path, out_safe) == 1
+
+    doc = pdfium.PdfDocument(out_safe)
+    try:
+        extracted = doc[0].get_textpage().get_text_bounded()
+    finally:
+        doc.close()
+
+    for keep in ("VisibleHeader", "VisibleSuffix", "VisibleAfterQuote"):
+        assert keep in extracted
+        actual = _text_token_box(out_safe, keep)
+        for a, b in zip(actual, expected_boxes[keep]):
+            assert abs(a - b) <= 0.5, f"{keep} shifted: {actual} vs {expected_boxes[keep]}"
+    for dropped in ("StaleOCR", "InvisiblePrefix", "InvisibleQuote"):
+        assert dropped not in extracted
+    assert "عربي" in extracted or "حديث" in extracted
+
+    # 2. Same-line invisible prefix directly before visible suffix (no Td/Tm/T* reset):
+    #    falls back cleanly to raster so VisibleInline keeps its exact pixel x-position and StaleInline is gone.
+    src_inline = tmp_path / "mixed_inline.pdf"
+    inline_stream = b"BT\n/F1 18 Tf\n72 700 Td\n3 Tr (WWWWWWWWWW) Tj\n0 Tr (VisibleInline) Tj\nET\n"
+    with pikepdf.Pdf.new() as pdf:
+        _make_pdf_page(pdf, 600, 800, inline_stream, add_helvetica=True)
+        pdf.save(src_inline)
+
+    def _ink_x_bounds(pdf_path: Path) -> tuple[int, int]:
+        d = pdfium.PdfDocument(pdf_path)
+        try:
+            arr = np.asarray(d[0].render(scale=1.0).to_pil().convert("L"))
+            xs = np.where((arr < 200).any(axis=0))[0]
+            return int(xs[0]), int(xs[-1])
+        finally:
+            d.close()
+
+    orig_x0, orig_x1 = _ink_x_bounds(src_inline)
+    assert orig_x0 > 180  # shifted right past the invisible WWWWWWWWWW prefix
+
+    inline_page = Page(
+        "p0002",
+        600,
+        800,
+        [Line((100, 200, 480, 240), "نص بديل", "ليدب صن", Role.BODY)],
+        [0],
+        [],
+        [],
+        source=Source(str(src_inline), 0, 1.0, has_text=False, scan=True),
+    )
+    out_inline = tmp_path / "out_inline.pdf"
+    assert write_searchable_pdf([inline_page], tmp_path, out_inline) == 1
+
+    doc = pdfium.PdfDocument(out_inline)
+    try:
+        inline_text = doc[0].get_textpage().get_text_bounded()
+    finally:
+        doc.close()
+    assert "WWWWWWWWWW" not in inline_text
+    assert "بديل" in inline_text or "نص" in inline_text
+    out_x0, out_x1 = _ink_x_bounds(out_inline)
+    assert abs(out_x0 - orig_x0) <= 2 and abs(out_x1 - orig_x1) <= 2
+
+
 def test_searchable_pdf_rotation_maps_90_and_270_boxes_to_page_coordinates(tmp_path: Path):
     import pikepdf
     import pypdfium2 as pdfium
@@ -716,6 +855,37 @@ def test_two_column_portrait_with_spanning_heading_preserves_column_order():
     lay = rules.layout(boxes, texts, width=1000, height=1400, hints=hints)
     assert lay.order == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
 
+    # Narrower centered headings (300..700 = 400px < 58% of 800px text span) must not bridge columns:
+    # verify with hints, without hints (rules-only), and with a super-short gutter-centered heading.
+    narrow_boxes = list(boxes)
+    narrow_boxes[0] = (300, 80, 700, 130)
+    narrow_boxes[7] = (300, 380, 700, 430)
+    lay_narrow_hinted = rules.layout(narrow_boxes, texts, width=1000, height=1400, hints=hints)
+    assert lay_narrow_hinted.order == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+
+    # Same geometry with body-height unhinted centered headings (Role.BODY fallback via paired rows).
+    unhinted_boxes = list(narrow_boxes)
+    unhinted_boxes[0] = (300, 130, 700, 165)
+    unhinted_boxes[7] = (300, 430, 700, 465)
+    lay_unhinted = rules.layout(unhinted_boxes, texts, width=1000, height=1400, hints=None)
+    assert lay_unhinted.order == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+
+    # Super-short heading strictly inside the central gutter (470..530) still precedes both columns.
+    gutter_boxes = list(boxes[:7])
+    gutter_boxes[0] = (470, 80, 530, 130)
+    gutter_hints = {0: Role.HEADING} | {i: Role.BODY for i in range(1, 7)}
+    lay_gutter = rules.layout(gutter_boxes, texts[:7], width=1000, height=1400, hints=gutter_hints)
+    assert lay_gutter.order == [0, 1, 2, 3, 4, 5, 6]
+
+    # Column-local heading inside the right column stays in the right column (does not split left).
+    local_boxes = list(boxes[1:7]) + [(600, 200, 840, 230)]
+    local_boxes[1] = (540, 240, 900, 275)
+    local_boxes[2] = (540, 295, 900, 330)
+    local_texts = texts[1:7] + ["فصل فرعي"]
+    local_hints = {i: Role.BODY for i in range(6)} | {6: Role.HEADING}
+    lay_local = rules.layout(local_boxes, local_texts, width=1000, height=1400, hints=local_hints)
+    assert lay_local.order == [0, 6, 1, 2, 3, 4, 5]
+
 
 def test_convert_unique_page_ids_and_xml_safe_assets_for_special_filenames(tmp_path: Path, monkeypatch):
     import importlib
@@ -831,3 +1001,93 @@ def test_benchmark_pages_missing_guard_and_train_empty_val_guard(tmp_path: Path)
     tiny = Reader(n_classes=10, d=32, layers=1, heads=2, line_height=32)
     with pytest.raises(ValueError, match="at least one validation sample"):
         evaluate_lines(tiny, [], ["ا"], 32, "cpu", 1024)
+
+
+def test_convert_to_benchmark_pages_matches_exported_dataset_names_without_renaming(
+    tmp_path: Path, monkeypatch, capsys
+):
+    import importlib
+    import json
+
+    from PIL import Image
+
+    from eval import benchmark
+    from waraqa.book.analyze import AnalyzedPage
+    from waraqa.book.convert import load_pages
+
+    conv = importlib.import_module("waraqa.book.convert")
+
+    img_dir = tmp_path / "hindawi_pages" / "images"
+    truth_dir = tmp_path / "hindawi_pages" / "truth"
+    img_dir.mkdir(parents=True)
+    truth_dir.mkdir(parents=True)
+
+    samples = [
+        ("hindawi_0000", "بسم الله الرحمن الرحيم"),
+        ("hindawi_0001", "اللغة العربية لغة جميلة"),
+    ]
+    image_paths: list[Path] = []
+    for idx, (stem, truth_text) in enumerate(samples):
+        img_path = img_dir / f"{stem}.png"
+        # Encode sample index in pixel intensity so fake_analyze returns deterministic per-image text.
+        Image.new("L", (200, 100), color=240 - idx * 20).save(img_path)
+        (truth_dir / f"{stem}.txt").write_text(truth_text + "\n", encoding="utf-8")
+        image_paths.append(img_path)
+
+    def fake_analyze(models, name, image, source=None):
+        pixel = image.getpixel((0, 0))
+        idx = round((240 - pixel) / 20)
+        text = samples[idx][1]
+        page = Page(
+            name=name,
+            width=image.width,
+            height=image.height,
+            lines=[Line((10, 10, 190, 40), text, text, Role.BODY, start=True)],
+            order=[0],
+            pairs=[],
+            assets=[],
+            source=source,
+        )
+        return AnalyzedPage(page=page, crops={})
+
+    monkeypatch.setattr(conv, "analyze_page", fake_analyze)
+
+    pred_dir = tmp_path / "pred"
+    res = conv.convert(image_paths, pred_dir, models=object())
+
+    # Artifacts keep safe sequential IDs while source identity is preserved in pages and manifest.json.
+    assert [p.name for p in res.pages] == ["p0001", "p0002"]
+    assert [p.source_name for p in res.pages] == ["hindawi_0000", "hindawi_0001"]
+    assert sorted(p.name for p in (pred_dir / "pages").glob("*.json")) == ["p0001.json", "p0002.json"]
+    assert res.manifest == pred_dir / "manifest.json"
+    manifest = json.loads(res.manifest.read_text(encoding="utf-8"))
+    assert [entry["source_name"] for entry in manifest["pages"]] == ["hindawi_0000", "hindawi_0001"]
+    assert [entry["file"] for entry in manifest["pages"]] == ["pages/p0001.json", "pages/p0002.json"]
+
+    # load_pages ignores manifest.json and round-trips source_name/source_path.
+    loaded = load_pages(pred_dir)
+    assert [(p.name, p.source_name) for p in loaded] == [("p0001", "hindawi_0000"), ("p0002", "hindawi_0001")]
+
+    # Evaluator matches hindawi_0000.txt & hindawi_0001.txt automatically without manual renaming.
+    assert benchmark.main(["pages", "--pred-dir", str(pred_dir), "--truth-dir", str(truth_dir)]) == 0
+    captured = capsys.readouterr()
+    assert "Pages scored: 2/2 (missing: 0) | Page error: 0.00%" in captured.out
+
+    # Fallback: even if manifest.json is absent, page JSON source_name still resolves matches.
+    res.manifest.unlink()
+    assert benchmark.main(["pages", "--pred-dir", str(pred_dir), "--truth-dir", str(truth_dir)]) == 0
+    captured = capsys.readouterr()
+    assert "Pages scored: 2/2 (missing: 0) | Page error: 0.00%" in captured.out
+
+    # Ambiguous duplicate source stems from different folders fail cleanly instead of silently mismatching.
+    dup_a = tmp_path / "a" / "hindawi_0000.png"
+    dup_b = tmp_path / "b" / "hindawi_0000.png"
+    dup_a.parent.mkdir()
+    dup_b.parent.mkdir()
+    Image.new("L", (200, 100), color=240).save(dup_a)
+    Image.new("L", (200, 100), color=220).save(dup_b)
+    dup_out = tmp_path / "dup_pred"
+    conv.convert([dup_a, dup_b], dup_out, models=object())
+    assert benchmark.main(["pages", "--pred-dir", str(dup_out), "--truth-dir", str(truth_dir)]) == 1
+    captured = capsys.readouterr()
+    assert "Ambiguous predictions (1): hindawi_0000" in captured.err

@@ -47,6 +47,7 @@ class Result:
     docx: Path | None = None
     jsonl: Path | None = None
     text: Path | None = None
+    manifest: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -171,6 +172,8 @@ def _worker_run_chunk(args: tuple[str, list[int] | None, str, list[int], int]) -
     for idx, item in zip(indices, iter_pages(path_str, page_nums)):
         page_id = _page_id(idx, total)
         result = analyze_page(_WORKER_MODELS, page_id, item.image, item.source)
+        result.page.source_name = item.name
+        result.page.source_path = item.source_path or (item.source.pdf if item.source else None)
         for name, crop in result.crops.items():
             crop.save(out / "assets" / name)
         data = result.page.to_dict()
@@ -249,6 +252,8 @@ def convert(
     for k, item in enumerate(_page_images(paths, pages)):
         page_id = _page_id(k, total)
         result = analyze_page(models, page_id, item.image, item.source)
+        result.page.source_name = item.name
+        result.page.source_path = item.source_path or (item.source.pdf if item.source else None)
         for name, crop in result.crops.items():
             crop.save(out / "assets" / name)
         (out / "pages" / f"{page_id}.json").write_text(
@@ -295,6 +300,20 @@ def build_outputs(
     write_docx(out / "book.docx", chunks, toc, title, out, page_breaks=page_breaks, page_numbers=page_numbers)
     write_jsonl(out / "book.jsonl", pages)
     write_text(out / "book.txt", pages, page_separator=page_separator)
+    manifest_path = out / "manifest.json"
+    manifest = {
+        "pages": [
+            {
+                "id": p.name,
+                "file": f"pages/{p.name}.json",
+                "source_name": p.source_name,
+                "source_path": p.source_path,
+                "source_page": p.page_number,
+            }
+            for p in pages
+        ]
+    }
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     pdf_path = out / "searchable.pdf"
     written = write_searchable_pdf(pages, out / "pages", pdf_path)
     log.info("%s: %d pages, %d headings, %d searchable PDF pages", out, len(pages), len(renderer.headings), written)
@@ -307,6 +326,7 @@ def build_outputs(
         out / "book.docx",
         out / "book.jsonl",
         out / "book.txt",
+        manifest_path,
     )
 
 

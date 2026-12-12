@@ -53,6 +53,8 @@ class Page:
     source: Source | None = None
     entries: list[tuple[int, int]] = field(default_factory=list)  # contents rows: (title, page number)
     rotation: int = 0  # CCW degrees applied by auto-orientation (0, 90, or 270)
+    source_name: str | None = None  # original input stem or PDF page label preserved separately from artifact ID
+    source_path: str | None = None  # original input file path (standalone images and PDFs)
 
     def in_order(self) -> list[Line]:
         order = self.order if self.order else list(range(len(self.lines)))
@@ -148,13 +150,18 @@ class Page:
 
     def to_record(self, page: int | None = None) -> dict[str, Any]:
         """Compact per-page record written to ``book.jsonl``."""
-        return {
+        record: dict[str, Any] = {
             "page": self.page_number if self.page_number is not None else page,
             "name": self.name,
             "printed_page": self.printed_page,
             "text": self.text,
             "parts": self.parts(),
         }
+        if self.source_name is not None:
+            record["source_name"] = self.source_name
+        if self.source_path is not None:
+            record["source_path"] = self.source_path
+        return record
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -175,4 +182,6 @@ class Page:
             source=Source(**d["source"]) if d.get("source") else None,
             entries=[tuple(e) for e in d.get("entries", [])],  # type: ignore[misc]
             rotation=int(d.get("rotation", 0)),
+            source_name=d.get("source_name"),
+            source_path=d.get("source_path"),
         )

@@ -8,13 +8,18 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pikepdf
-from pikepdf import Array, Dictionary, Name, Stream
+from pikepdf import Array, ContentStreamInstruction, Dictionary, Name, Operator, Stream
 from PIL import Image
 
-from .page import Page
+from .page import Page, Source
 
 FONT_KEY = "FGL"
 TEXT_SHOW_OPS = {"Tj", "TJ", "'", '"'}
+TEXT_RESET_OPS = {"Td", "TD", "Tm", "T*"}
+
+
+class _UnsafeMixedTextBlock(Exception):
+    """Raised when stripping invisible text would shift a subsequent visible text-showing op."""
 
 
 def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str | Path) -> int:
@@ -47,7 +52,7 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
 
             if src.scan and not _copy_without_invisible_text(out, originals[src.pdf].pages[src.index]):
                 buffer = io.BytesIO()
-                Image.open(Path(image_dir) / f"{page.name}.jpg").save(buffer, "PDF", resolution=72 * src.scale)
+                _raster_page_image(page, image_dir, src).save(buffer, "PDF", resolution=72 * src.scale)
                 one = pikepdf.Pdf.open(io.BytesIO(buffer.getvalue()))
                 keep_open.append(one)
                 out.pages.append(one.pages[0])
@@ -71,6 +76,21 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
     return written
 
 
+def _raster_page_image(page: Page, image_dir: str | Path, src: Source) -> Image.Image:
+    jpg = Path(image_dir) / f"{page.name}.jpg"
+    if jpg.exists():
+        img = Image.open(jpg)
+    else:
+        import pypdfium2 as pdfium
+
+        doc = pdfium.PdfDocument(src.pdf)
+        try:
+            img = doc[src.index].render(scale=src.scale).to_pil()
+        finally:
+            doc.close()
+    return img.convert("RGB") if img.mode == "RGBA" else img
+
+
 def _copy_without_invisible_text(out: pikepdf.Pdf, page: pikepdf.Page) -> bool:
     rotate, crop = _inherited(page.obj, Name.Rotate), _inherited(page.obj, Name.CropBox)
     media = [float(v) for v in page.mediabox]
@@ -81,7 +101,7 @@ def _copy_without_invisible_text(out: pikepdf.Pdf, page: pikepdf.Page) -> bool:
     try:
         copy.obj.Contents = out.make_stream(_strip_invisible_text(copy))
         _strip_forms(copy.obj.get(Name.Resources), set(), 0)
-    except (pikepdf.PdfError, ValueError, TypeError):
+    except (pikepdf.PdfError, ValueError, TypeError, _UnsafeMixedTextBlock):
         del out.pages[-1]
         return False
     return True
@@ -105,6 +125,7 @@ def _strip_invisible_text(content) -> bytes:
     has_visible = False
     has_invisible = False
     tr_stack = [0]
+    bt_tr_stack = [0]
 
     for instruction in pikepdf.parse_content_stream(content):
         op = str(instruction.operator)
@@ -123,14 +144,21 @@ def _strip_invisible_text(content) -> bytes:
             inside = True
             has_visible = False
             has_invisible = False
+            bt_tr_stack = list(tr_stack)
             block = [instruction]
         elif op == "ET" and inside:
             block.append(instruction)
             inside = False
             if has_visible and has_invisible:
-                kept.extend(_filter_mixed_bt_block(block, tr_stack[-1]))
+                kept.extend(_filter_mixed_bt_block(block, bt_tr_stack))
             elif has_visible or not has_invisible:
                 kept.extend(block)
+            else:
+                # Pure-invisible BT..ET dropped: preserve any Tr/q/Q state transition for later blocks.
+                if any(str(inst.operator) in ("q", "Q") for inst in block):
+                    kept.extend(inst for inst in block if str(inst.operator) in ("q", "Q", "Tr"))
+                elif tr_stack[-1] != bt_tr_stack[-1]:
+                    kept.append(ContentStreamInstruction([tr_stack[-1]], Operator("Tr")))
             block = []
         elif inside:
             if op in TEXT_SHOW_OPS:
@@ -147,18 +175,54 @@ def _strip_invisible_text(content) -> bytes:
     return pikepdf.unparse_content_stream(kept)
 
 
-def _filter_mixed_bt_block(block: list, initial_tr: int) -> list:
-    """Within a single BT..ET that mixes visible and invisible text, drop only ``3 Tr`` text-show ops."""
+def _filter_mixed_bt_block(block: list, initial_tr_stack: list[int]) -> list:
+    """Within a single BT..ET mixing visible and invisible text, drop ``3 Tr`` text-show ops safely.
+
+    Replaces invisible ``'`` / ``"`` operators with their non-drawing state/line equivalents
+    (``T*`` / ``Tw Tc T*``) so ``Tlm`` stays exact. If a dropped invisible text-show op leaves
+    ``Tm`` advanced before a subsequent visible ``Tj``/``TJ`` without an intervening positioning
+    reset (``Td``, ``TD``, ``Tm``, ``T*``), raises ``_UnsafeMixedTextBlock`` so the caller falls
+    back to a rasterized page image instead of shifting visible text coordinates.
+    """
     out: list = []
-    tr_mode = initial_tr
+    tr_stack = list(initial_tr_stack)
+    dirty_tm = False
     for instruction in block:
         op = str(instruction.operator)
-        if op == "Tr" and instruction.operands:
-            with contextlib.suppress(TypeError, ValueError):
-                tr_mode = int(instruction.operands[0])
+        if op == "q":
+            tr_stack.append(tr_stack[-1])
             out.append(instruction)
-        elif op in TEXT_SHOW_OPS and tr_mode == 3:
-            continue
+        elif op == "Q":
+            if len(tr_stack) > 1:
+                tr_stack.pop()
+            out.append(instruction)
+        elif op == "Tr" and instruction.operands:
+            with contextlib.suppress(TypeError, ValueError):
+                tr_stack[-1] = int(instruction.operands[0])
+            out.append(instruction)
+        elif op in TEXT_RESET_OPS:
+            dirty_tm = False
+            out.append(instruction)
+        elif op in TEXT_SHOW_OPS:
+            if tr_stack[-1] == 3:
+                if op == "'":
+                    out.append(ContentStreamInstruction([], Operator("T*")))
+                elif op == '"':
+                    if len(instruction.operands) < 3:
+                        raise _UnsafeMixedTextBlock("malformed double-quote text operator")
+                    out.append(ContentStreamInstruction([instruction.operands[0]], Operator("Tw")))
+                    out.append(ContentStreamInstruction([instruction.operands[1]], Operator("Tc")))
+                    out.append(ContentStreamInstruction([], Operator("T*")))
+                dirty_tm = True
+            else:
+                if op in ("'", '"'):
+                    # Both ' and " execute T* (resetting Tm = Tlm) before drawing text.
+                    dirty_tm = False
+                elif dirty_tm:
+                    raise _UnsafeMixedTextBlock(
+                        f"visible {op} follows stripped invisible text without a positioning reset"
+                    )
+                out.append(instruction)
         else:
             out.append(instruction)
     return out
