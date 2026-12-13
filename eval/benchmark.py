@@ -281,7 +281,7 @@ def cmd_pages(args: argparse.Namespace) -> int:
     missing: list[str] = []
     ambiguous_hits: list[str] = []
     duplicate_reuse: list[str] = []
-    used_preds: dict[Path, str] = {}
+    used_preds: dict[tuple[int, int] | Path, str] = {}
     for truth_file in truth_files:
         stem = truth_file.stem
         if use_source_ns and stem in ambiguous:
@@ -293,11 +293,15 @@ def cmd_pages(args: argparse.Namespace) -> int:
         if pred_json is None or not pred_json.exists():
             missing.append(stem)
             continue
-        resolved_pred = pred_json.resolve(strict=False)
-        if resolved_pred in used_preds:
-            duplicate_reuse.append(f"{stem} (duplicates {used_preds[resolved_pred]} -> {pred_json.name})")
+        try:
+            st = pred_json.stat()
+            pred_key: tuple[int, int] | Path = (st.st_dev, st.st_ino)
+        except OSError:
+            pred_key = pred_json.resolve(strict=False)
+        if pred_key in used_preds:
+            duplicate_reuse.append(f"{stem} (duplicates {used_preds[pred_key]} -> {pred_json.name})")
             continue
-        used_preds[resolved_pred] = stem
+        used_preds[pred_key] = stem
         page = json.loads(pred_json.read_text(encoding="utf-8"))
         order = page["order"]
         lines = page["lines"]

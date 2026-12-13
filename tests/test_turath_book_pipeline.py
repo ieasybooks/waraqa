@@ -3506,3 +3506,44 @@ def test_staggered_middle_column_tolerates_isolated_blank_row():
                 texts.append(f"{col}{i}")
         order = order_page(boxes, texts, 1000, 1400, [Role.BODY] * len(boxes))
         assert [texts[i] for i in order] == texts, (gap, [texts[i] for i in order])
+
+
+def test_benchmark_pages_rejects_hard_linked_duplicate_predictions(tmp_path: Path, capsys):
+    import os
+
+    from eval import benchmark
+
+    pages = [
+        Page(
+            f"p{i:04d}",
+            400,
+            600,
+            [Line((10, 10, 300, 40), "نص واحد", "")],
+            [0],
+            [],
+            [],
+            source_name=src,
+            source_path=f"{src}.png",
+        )
+        for i, src in enumerate(("a", "b"), 1)
+    ]
+    out = tmp_path / "out"
+    build_outputs(pages, out, "title")
+    truth = tmp_path / "truth"
+    truth.mkdir()
+    for name in ("a", "b"):
+        (truth / f"{name}.txt").write_text("نص واحد\n", encoding="utf-8")
+
+    first = out / "pages" / "p0001.json"
+    second = out / "pages" / "p0002.json"
+    assert benchmark.main(["pages", "--pred-dir", str(out), "--truth-dir", str(truth)]) == 0
+
+    second.unlink()
+    second.symlink_to(first.name)
+    assert benchmark.main(["pages", "--pred-dir", str(out), "--truth-dir", str(truth)]) == 1
+    assert "Duplicate prediction mappings" in capsys.readouterr().err
+
+    second.unlink()
+    os.link(first, second)
+    assert benchmark.main(["pages", "--pred-dir", str(out), "--truth-dir", str(truth)]) == 1
+    assert "Duplicate prediction mappings" in capsys.readouterr().err
