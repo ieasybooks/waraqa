@@ -562,11 +562,13 @@ def _view_to_user_vec(dx: float, dy: float, pdf_rotation: int) -> tuple[float, f
 
 
 def _visible_text_boxes(pdf_path: str, page_index: int) -> list[tuple[float, float, float, float]]:
-    """Return user-space bounding boxes of existing visible text objects on ``pdf_path[page_index]``."""
+    """Return page user-space bounding boxes of existing visible text objects on ``pdf_path[page_index]``."""
     import ctypes
 
     import pypdfium2 as pdfium
     import pypdfium2.raw as pdfium_c
+
+    from .source import _iter_page_objects_with_bounds
 
     doc = pdfium.PdfDocument(pdf_path)
     try:
@@ -579,7 +581,7 @@ def _visible_text_boxes(pdf_path: str, page_index: int) -> list[tuple[float, flo
             int(pdfium_c.FPDF_TEXTRENDERMODE_CLIP),
         }
         boxes: list[tuple[float, float, float, float]] = []
-        for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_TEXT], max_depth=8):
+        for obj, (x0, y0, x1, y1) in _iter_page_objects_with_bounds(page, int(pdfium_c.FPDF_PAGEOBJ_TEXT), max_depth=8):
             if int(pdfium_c.FPDFTextObj_GetTextRenderMode(obj)) in invisible_modes:
                 continue
             n_bytes = int(pdfium_c.FPDFTextObj_GetText(obj, tp, None, 0))
@@ -592,9 +594,6 @@ def _visible_text_boxes(pdf_path: str, page_index: int) -> list[tuple[float, flo
             txt = ctypes.string_at(buf, written - 2).decode("utf-16-le", errors="ignore")
             if not txt.strip():
                 continue
-            x0, y0, x1, y1 = obj.get_bounds()
-            x0, x1 = min(x0, x1), max(x0, x1)
-            y0, y1 = min(y0, y1), max(y0, y1)
             if x1 > x0 and y1 > y0:
                 boxes.append((x0, y0, x1, y1))
         return boxes

@@ -2195,3 +2195,83 @@ def test_empty_and_malformed_page_selections_are_rejected(tmp_path: Path):
 
     with pytest.raises(ValueError, match="must not be empty"):
         _plan_chunks([src_pdf], pages=[])
+
+
+def test_form_xobject_ctm_transforms_child_bounds_for_scans_and_visible_text(tmp_path: Path):
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Array, Dictionary, Name
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    fonts = Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+
+    # 1. Translated Form XObject: visible text at form-local (10, 50) translated by (+100, +400) -> page (110, 450).
+    shift_pdf = tmp_path / "shift.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(400, 600))
+        fm = doc.make_stream(
+            b"BT /F1 20 Tf 10 50 Td (VISIBLE) Tj ET",
+            Type=Name.XObject,
+            Subtype=Name.Form,
+            BBox=Array([0, 0, 400, 600]),
+            Resources=Dictionary(Font=fonts),
+        )
+        p.Resources = Dictionary(XObject=Dictionary(Fm=fm))
+        p.Contents = doc.make_stream(b"q 1 0 0 1 100 400 cm /Fm Do Q")
+        doc.save(shift_pdf)
+
+    src_shift = list(iter_pages(shift_pdf))[0].source
+    src_shift.scale = 1.0
+    out_shift = tmp_path / "shift_out.pdf"
+    pg = Page(
+        "p0001",
+        400,
+        600,
+        [
+            Line((109, 131, 193, 154), "VISIBLE", "VISIBLE"),  # overlaps translated VISIBLE -> suppressed
+            Line((9, 531, 95, 554), "SCAN", "SCAN"),  # at form-local spot, NOT overlapping page VISIBLE -> kept!
+        ],
+        [0, 1],
+        [],
+        [],
+        source=src_shift,
+    )
+    assert write_searchable_pdf([pg], tmp_path, out_shift) == 1
+    with pdfium.PdfDocument(out_shift) as pdf:
+        txt = pdf[0].get_textpage().get_text_bounded()
+        assert txt.count("VISIBLE") == 1, txt
+        assert txt.count("SCAN") == 1, txt
+
+    # 2. Form-wrapped scaled image tiles covering the whole page must be classified as scan=True, has_text=False.
+    tiles_pdf = tmp_path / "tiles.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(400, 600))
+        img = doc.make_stream(
+            b"\xaa",
+            Type=Name.XObject,
+            Subtype=Name.Image,
+            ColorSpace=Name.DeviceGray,
+            BitsPerComponent=8,
+            Width=1,
+            Height=1,
+        )
+        tile_fm = doc.make_stream(
+            b"/Im Do",
+            Type=Name.XObject,
+            Subtype=Name.Form,
+            BBox=Array([0, 0, 1, 1]),
+            Resources=Dictionary(XObject=Dictionary(Im=img)),
+        )
+        p.Resources = Dictionary(XObject=Dictionary(Fm=tile_fm), Font=fonts)
+        p.Contents = doc.make_stream(
+            b"q 400 0 0 300 0 0 cm /Fm Do Q "
+            b"q 400 0 0 300 0 300 cm /Fm Do Q "
+            b"BT /F1 12 Tf 5 580 Td (Header with over 20 visible printed letters) Tj ET"
+        )
+        doc.save(tiles_pdf)
+
+    src_tiles = list(iter_pages(tiles_pdf))[0].source
+    assert src_tiles.scan is True
+    assert src_tiles.has_text is False

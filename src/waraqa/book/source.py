@@ -101,6 +101,64 @@ def _rect_union_area(rects: list[tuple[float, float, float, float]]) -> float:
     return area
 
 
+def _iter_page_objects_with_bounds(
+    page: pdfium.PdfPage,
+    obj_type: int,
+    *,
+    max_depth: int = 8,
+) -> Iterator[tuple[object, tuple[float, float, float, float]]]:
+    """Yield ``(raw_pageobj, (x0, y0, x1, y1))`` in page user space, composing ancestor Form XObject CTMs."""
+    identity = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+
+    def _walk(obj, parent_m: tuple[float, float, float, float, float, float], depth: int):
+        otype = int(pdfium_c.FPDFPageObj_GetType(obj))
+        if otype == int(pdfium_c.FPDF_PAGEOBJ_FORM):
+            if depth >= max_depth:
+                return
+            m = pdfium_c.FS_MATRIX()
+            if not pdfium_c.FPDFPageObj_GetMatrix(obj, ctypes.byref(m)):
+                return
+            pa, pb, pc, pd, pe, pf = parent_m
+            composed = (
+                pa * m.a + pc * m.b,
+                pb * m.a + pd * m.b,
+                pa * m.c + pc * m.d,
+                pb * m.c + pd * m.d,
+                pa * m.e + pc * m.f + pe,
+                pb * m.e + pd * m.f + pf,
+            )
+            n_sub = int(pdfium_c.FPDFFormObj_CountObjects(obj))
+            for idx in range(n_sub):
+                sub = pdfium_c.FPDFFormObj_GetObject(obj, idx)
+                if sub:
+                    yield from _walk(sub, composed, depth + 1)
+        elif otype == obj_type:
+            left = ctypes.c_float()
+            bottom = ctypes.c_float()
+            right = ctypes.c_float()
+            top = ctypes.c_float()
+            if not pdfium_c.FPDFPageObj_GetBounds(
+                obj, ctypes.byref(left), ctypes.byref(bottom), ctypes.byref(right), ctypes.byref(top)
+            ):
+                return
+            pa, pb, pc, pd, pe, pf = parent_m
+            pts = (
+                (pa * left.value + pc * bottom.value + pe, pb * left.value + pd * bottom.value + pf),
+                (pa * left.value + pc * top.value + pe, pb * left.value + pd * top.value + pf),
+                (pa * right.value + pc * bottom.value + pe, pb * right.value + pd * bottom.value + pf),
+                (pa * right.value + pc * top.value + pe, pb * right.value + pd * top.value + pf),
+            )
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            yield obj, (min(xs), min(ys), max(xs), max(ys))
+
+    n_objs = int(pdfium_c.FPDFPage_CountObjects(page))
+    for i in range(n_objs):
+        obj = pdfium_c.FPDFPage_GetObject(page, i)
+        if obj:
+            yield from _walk(obj, identity, 0)
+
+
 def _visible_text_char_count(page: pdfium.PdfPage) -> int:
     """Count non-whitespace characters belonging to visible (non-invisible/non-clip) text objects."""
     tp = page.get_textpage()
@@ -111,7 +169,7 @@ def _visible_text_char_count(page: pdfium.PdfPage) -> int:
         int(pdfium_c.FPDF_TEXTRENDERMODE_CLIP),
     }
     count = 0
-    for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_TEXT], max_depth=8):
+    for obj, _ in _iter_page_objects_with_bounds(page, int(pdfium_c.FPDF_PAGEOBJ_TEXT), max_depth=8):
         if int(pdfium_c.FPDFTextObj_GetTextRenderMode(obj)) in invisible_modes:
             continue
         n_bytes = int(pdfium_c.FPDFTextObj_GetText(obj, tp, None, 0))
@@ -134,10 +192,9 @@ def _is_scan(page: pdfium.PdfPage, page_area: float) -> bool:
     bx0, bx1 = min(bx0, bx1), max(bx0, bx1)
     by0, by1 = min(by0, by1), max(by0, by1)
     rects: list[tuple[float, float, float, float]] = []
-    for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=8):
-        x0, y0, x1, y1 = obj.get_bounds()
-        cx0, cy0 = max(bx0, min(x0, x1)), max(by0, min(y0, y1))
-        cx1, cy1 = min(bx1, max(x0, x1)), min(by1, max(y0, y1))
+    for _, (x0, y0, x1, y1) in _iter_page_objects_with_bounds(page, int(pdfium_c.FPDF_PAGEOBJ_IMAGE), max_depth=8):
+        cx0, cy0 = max(bx0, x0), max(by0, y0)
+        cx1, cy1 = min(bx1, x1), min(by1, y1)
         if cx1 > cx0 and cy1 > cy0:
             rects.append((cx0, cy0, cx1, cy1))
     return _rect_union_area(rects) >= 0.8 * page_area
