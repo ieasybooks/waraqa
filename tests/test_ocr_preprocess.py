@@ -39,6 +39,20 @@ def test_line_crops_preserves_thin_1px_strokes_at_low_dpi():
     assert crops[0].shape[1] >= 95
 
 
+def test_line_crops_preserves_isolated_1px_strokes_above_median_threshold():
+    # Taller line (h=48px >= 36px where medianBlur(3) runs) with an isolated 1px Alef far to the right
+    # and a single-pixel dust speckle far to the left that should still be ignored.
+    img = np.full((48, 220), 255, dtype=np.uint8)
+    img[24, 5] = 10  # 1px speckle noise (must stay ignored)
+    img[12:36, 40:120] = 20  # main word body
+    img[12:36, 175] = 20  # isolated 1px vertical Alef stem (55px away from main body)
+    crops = line_crops(img, split=False)
+    assert len(crops) == 1
+    # Crop must span from main body through the isolated Alef at x=175 (width >= 135) without pulling in x=5.
+    assert crops[0].shape[1] >= 135
+    assert crops[0].shape[1] < 205
+
+
 def test_line_crops_splits_multiline_and_keeps_margins():
     canvas = np.full((120, 240), 245, dtype=np.uint8)
     # Two distinct horizontal text bands

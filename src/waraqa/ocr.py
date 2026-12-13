@@ -250,6 +250,28 @@ def normalize_contrast(gray: np.ndarray, gentle: bool = False) -> np.ndarray:
     return gray
 
 
+def _preserve_thin_strokes(raw_ink: np.ndarray, seeds: np.ndarray) -> np.ndarray:
+    """Keep components of ``raw_ink`` connected to ``seeds`` plus thin isolated strokes (not 1–3px speckles)."""
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(raw_ink.astype(np.uint8), connectivity=8)
+    if n <= 1:
+        return seeds
+    keep = np.zeros(n, bool)
+    keep[np.unique(labels[seeds & raw_ink])] = True
+    for comp_id in range(1, n):
+        if keep[comp_id]:
+            continue
+        w = int(stats[comp_id, cv2.CC_STAT_WIDTH])
+        h = int(stats[comp_id, cv2.CC_STAT_HEIGHT])
+        area = int(stats[comp_id, cv2.CC_STAT_AREA])
+        if area >= 4 and (w >= 4 or h >= 4):
+            keep[comp_id] = True
+    keep[0] = False
+    out = keep[labels] | seeds
+    if out.mean() > 0.3 and out.sum() > 3 * max(1, int(seeds.sum())):
+        return _joined(raw_ink, seeds) if seeds.any() else out
+    return out
+
+
 def _joined(mask: np.ndarray, seeds: np.ndarray) -> np.ndarray:
     """Parts of ``mask`` connected to a seed pixel; falls back to ``seeds`` if it would flood the image."""
     n, labels = cv2.connectedComponents(mask.astype(np.uint8), connectivity=8)
@@ -338,12 +360,14 @@ def line_crops(
     if min(g.shape) < 4 or int(g.max()) - int(g.min()) < 25:
         return [read]
     blurred = g if min(g.shape) < 36 else cv2.medianBlur(g, 3)
+    if int(blurred.max()) - int(blurred.min()) < 25:
+        blurred = g
     otsu, _ = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
     lo, hi = float(blurred.min()), float(np.percentile(blurred, 99))
     strict, loose = min(otsu, lo + INK_LEVEL * (hi - lo)), min(otsu, lo + 0.8 * (hi - lo))
     ink = blurred <= strict
     if THIN:
-        ink = _joined(g <= strict, ink)
+        ink = _preserve_thin_strokes(g <= strict, ink)
     soft = _joined(g <= loose, ink) if THIN else blurred <= loose
     bands = text_bands(ink)
     if finder is not None and split:
