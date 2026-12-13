@@ -666,6 +666,7 @@ def _split_glyph_spans(
     glyph_rects: Sequence[tuple[float, float, float, float]],
     *,
     gap_factor: float = 1.5,
+    max_gap: float | None = None,
 ) -> list[tuple[float, float, float, float]]:
     """Merge adjacent glyph boxes into tight spans, splitting across large empty gaps."""
     spans: list[tuple[float, float, float, float]] = []
@@ -681,7 +682,8 @@ def _split_glyph_spans(
         dx = max(0.0, max(prev[0], rect[0]) - min(prev[2], rect[2]))
         dy = max(0.0, max(prev[1], rect[1]) - min(prev[3], rect[3]))
         unit = max(prev[3] - prev[1], rect[3] - rect[1], prev[2] - prev[0], rect[2] - rect[0], 1.0)
-        if dx > gap_factor * unit or dy > gap_factor * unit:
+        limit = gap_factor * unit if max_gap is None else min(gap_factor * unit, max_gap)
+        if dx > limit or dy > limit:
             spans.append(cur)
             cur = rect
         else:
@@ -695,6 +697,13 @@ def _split_glyph_spans(
     if cur is not None:
         spans.append(cur)
     return spans
+
+
+def _suppression_glyph_boxes(
+    glyph_rects: Sequence[tuple[float, float, float, float]],
+) -> list[tuple[float, float, float, float]]:
+    """Group occupied glyph boxes into tight intra-word suppression boxes that never span blank gaps."""
+    return _split_glyph_spans(glyph_rects, gap_factor=0.25, max_gap=8.0)
 
 
 def _group_glyph_spans(
@@ -1164,9 +1173,11 @@ def _analyze_visible_text_full(
                 for sub_idx, (sr, st, ci_min, ci_max) in enumerate(span_runs):
                     indexed_runs.append((entry_idx, sub_idx, sr, st, basis, ci_min, ci_max, font_size))
                 if need_boxes:
-                    boxes.extend(r for r, _, _, _ in span_runs)
+                    boxes.extend(
+                        _suppression_glyph_boxes([r for _, r, _ in clipped_items]) if clipped_items else [obj_rect]
+                    )
             else:
-                spans = _split_glyph_spans([r for _, r, _ in clipped_items]) if clipped_items else [obj_rect]
+                spans = _suppression_glyph_boxes([r for _, r, _ in clipped_items]) if clipped_items else [obj_rect]
                 boxes.extend(spans)
 
     if ambiguous:
@@ -1286,11 +1297,11 @@ def _analyze_visible_text_full(
                                     ):
                                         obj_runs.append((entry_idx, sub_idx, sr, st, basis, ci_min, ci_max, font_size))
                                         sub_idx += 1
-                                        if need_boxes:
-                                            obj_boxes.append(sr)
+                                    if need_boxes:
+                                        obj_boxes.extend(_suppression_glyph_boxes([r for _, r, _ in span_items]))
                             elif need_boxes:
                                 for span_items in contributing_spans:
-                                    obj_boxes.extend(_split_glyph_spans([r for _, r, _ in span_items]))
+                                    obj_boxes.extend(_suppression_glyph_boxes([r for _, r, _ in span_items]))
                     else:
                         visible_items: list[_GlyphItem] = []
                         intact_spans: list[list[_GlyphItem]] = []
@@ -1320,10 +1331,10 @@ def _analyze_visible_text_full(
                                 ):
                                     obj_runs.append((entry_idx, sub_idx, sr, st, basis, ci_min, ci_max, font_size))
                                     sub_idx += 1
-                            if need_boxes and visible_items:
-                                obj_boxes.extend(_split_glyph_spans([r for _, r, _ in visible_items]))
-                        elif need_boxes and visible_items:
-                            obj_boxes.extend(_split_glyph_spans([r for _, r, _ in visible_items]))
+                                if need_boxes:
+                                    obj_boxes.extend(_suppression_glyph_boxes([r for _, r, _ in span_items]))
+                        elif not need_runs and need_boxes and visible_items:
+                            obj_boxes.extend(_suppression_glyph_boxes([r for _, r, _ in visible_items]))
                 amb_results[amb_idx] = (obj_visible, is_nonclip and raw_chars > obj_visible, obj_boxes, obj_runs)
 
             for amb_idx in isolated_indices:
@@ -1606,7 +1617,7 @@ def _visible_text_runs_oriented(
     """Return ``(oriented_view_runs, dst_user_boxes)`` carrying destination ``(dbx, dby, dux, duy)`` basis vectors."""
     from ..bidi import paragraph_base, visual_label
 
-    _, _, _, raw_runs = _analyze_visible_text_full(page, need_boxes=False, need_runs=True)
+    _, raw_boxes, _, raw_runs = _analyze_visible_text_full(page, need_boxes=True, need_runs=True)
     if not raw_runs:
         return [], []
     _, h = page.get_size()
@@ -1623,7 +1634,11 @@ def _visible_text_runs_oriented(
         dst_basis = _page_basis_to_dst(page, user_rect, user_basis)
         rtl_visual = not has_strong_rtl and _span_is_rtl_visual(page, tp, ci_min, ci_max, dst_basis, h)
         span_items.append((order_idx, vb, stream_text, dst_basis, ci_min, ci_max, rtl_visual, font_size))
-    dst_boxes = [(vb[0], h - vb[3], vb[2], h - vb[1]) for _, vb, _, _, _, _, _, _ in span_items]
+    dst_boxes: list[tuple[float, float, float, float]] = []
+    for rect in raw_boxes:
+        vb = _page_rect_to_view_box(page, rect)
+        if vb[2] > vb[0] and vb[3] > vb[1]:
+            dst_boxes.append((vb[0], h - vb[3], vb[2], h - vb[1]))
     merged = _merge_oriented_line_runs(span_items, tp, h)
     return merged, dst_boxes
 

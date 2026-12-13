@@ -2897,7 +2897,7 @@ def test_plain_forms_under_zero_fill_alpha_are_not_pruned_as_invisible(tmp_path:
         assert src.source is not None and src.source.has_text is True, f"{name} should be digital"
         with closing(pdfium.PdfDocument(pdf_path)) as doc:
             assert _visible_text_char_count(doc[0]) == 26
-        assert len(_visible_text_boxes(str(pdf_path), 0)) == 1
+        assert len(_visible_text_boxes(str(pdf_path), 0)) == 5
 
     # Transparency groups entered with ca=0 composite invisibly even with internal /Reset gs or outer CA=1.
     for name, kwargs in (
@@ -5181,3 +5181,68 @@ def test_raster_fallback_merges_same_font_size_proportional_arabic_letters_with_
         out_arr = np.asarray(odoc[0].render(scale=1.0).to_pil().convert("RGB"))
     assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0
     assert out_line == "أ ب ج", out_line
+
+
+def test_single_tj_array_gap_does_not_suppress_intervening_ocr_on_either_export_path(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book import source as src_mod
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+
+    # A single TJ array with a sub-1.5x blank gap between 96pt A and Z must not suppress printed OCR words
+    # sitting inside the empty gap on either the ordinary export path or the raster-fallback path.
+    for hidden in (False, True):
+        src_pdf = tmp_path / f"tj_gap_{hidden}.pdf"
+        scan_img = Image.new("L", (400, 600), 255)
+        draw = ImageDraw.Draw(scan_img)
+        draw.text((142, 74), "BOOK", 0, font=ImageFont.load_default(size=20), anchor="mm")
+        draw.text((142, 160), "REAL", 0, font=ImageFont.load_default(size=22), anchor="mm")
+        mask = np.asarray(scan_img) < 200
+        word_lines: list[Line] = []
+        for label, y_lo, y_hi in (("BOOK", 40, 110), ("REAL", 120, 210)):
+            ys, xs = np.nonzero(mask[y_lo:y_hi, :])
+            word_lines.append(
+                Line((int(xs.min()), int(ys.min()) + y_lo, int(xs.max()) + 1, int(ys.max()) + y_lo + 1), label, label)
+            )
+        with pikepdf.Pdf.new() as pdf:
+            p = pdf.add_blank_page(page_size=(400, 600))
+            im_obj = pdf.make_stream(
+                scan_img.tobytes(),
+                Type=Name.XObject,
+                Subtype=Name.Image,
+                ColorSpace=Name.DeviceGray,
+                BitsPerComponent=8,
+                Width=400,
+                Height=600,
+            )
+            p.Resources = Dictionary(
+                XObject=Dictionary(Im=im_obj),
+                Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+            )
+            ops = (
+                "q 400 0 0 600 0 0 cm /Im Do Q "
+                "BT /F1 96 Tf 30 500 Td [(A) -1010.083333 (Z)] TJ ET "
+                "BT /F1 96 Tf 30 382 Td [(A) -1010.083333 (Z)] TJ ET "
+            )
+            if hidden:
+                ops += "q 1 g BT /F1 12 Tf 250 100 Td (HIDDEN OCR) Tj ET Q "
+            p.Contents = pdf.make_stream(ops.encode())
+            pdf.save(src_pdf)
+
+        item = next(src_mod.iter_pages(src_pdf))
+        assert item.source is not None and item.source.has_text is False
+        scaled = [Line(tuple(round(c * item.source.scale) for c in ln.box), ln.text, ln.visual) for ln in word_lines]
+        pg = Page("p0001", *item.image.size, scaled, [0, 1], [], [], source=item.source)
+        out_pdf = tmp_path / f"tj_gap_{hidden}_out.pdf"
+        assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+        with closing(pdfium.PdfDocument(src_pdf)) as sdoc, closing(pdfium.PdfDocument(out_pdf)) as odoc:
+            src_arr = np.asarray(sdoc[0].render(scale=item.source.scale).to_pil().convert("RGB"))
+            out_arr = np.asarray(odoc[0].render(scale=item.source.scale).to_pil().convert("RGB"))
+            extracted = odoc[0].get_textpage().get_text_bounded()
+        assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0, hidden
+        assert "BOOK" in extracted and "REAL" in extracted, (hidden, extracted)
+        assert "A" in extracted and "Z" in extracted, (hidden, extracted)
