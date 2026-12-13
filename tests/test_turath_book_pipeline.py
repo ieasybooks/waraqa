@@ -4636,3 +4636,48 @@ def test_embedded_glyphless_ttf_tables_decompile_cleanly_with_fonttools(tmp_path
     assert tt["post"].formatType == 3.0
     assert tt.getBestCmap() == {0x0020: "space"}
     assert tt["hmtx"].metrics == {".notdef": (500, 0), "space": (500, 0)}
+
+
+def test_visible_text_coloring_releases_each_color_mask_before_rendering_next(tmp_path: Path, monkeypatch):
+    import weakref
+
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+
+    from waraqa.book import source as src_mod
+
+    pdf_path = tmp_path / "overlap96.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(612, 792))
+        p.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        ops = ["q 1 g 0 0 612 792 re f Q BT /F1 19 Tf 50 680 Td (VISIBLE) Tj ET"]
+        for i in range(96):
+            ops.append(f"q 1 g BT /F1 12 Tf {30 + i / 100:.2f} 450 Td ({i:04d}) Tj ET Q")
+        p.Contents = doc.make_stream(" ".join(ops).encode())
+        doc.save(pdf_path)
+
+    orig = src_mod._rendered_text_diff_mask
+    refs: list[weakref.ref] = []
+    peak_bytes = 0
+    single_mask_bytes = 0
+
+    def tracking_diff_mask(*args, **kwargs):
+        nonlocal peak_bytes, single_mask_bytes
+        mask = orig(*args, **kwargs)
+        single_mask_bytes = max(single_mask_bytes, mask.nbytes)
+        refs.append(weakref.ref(mask))
+        live = sum(m.nbytes for ref in refs if (m := ref()) is not None)
+        peak_bytes = max(peak_bytes, live)
+        return mask
+
+    monkeypatch.setattr(src_mod, "_rendered_text_diff_mask", tracking_diff_mask)
+    with closing(pdfium.PdfDocument(pdf_path)) as doc:
+        count, _, residual = src_mod._analyze_visible_text(doc[0], need_boxes=False)
+
+    assert count == 7
+    assert residual is True
+    assert len(refs) == 97
+    assert peak_bytes <= 2 * single_mask_bytes, (peak_bytes, single_mask_bytes)
