@@ -616,6 +616,7 @@ def filter_consensus_lines(
 
 
 def cmd_prepare(args: argparse.Namespace) -> int:
+    pages_sel = parse_page_range(args.pages) if args.pages is not None else None
     work = args.work_dir
     (work / "pages").mkdir(parents=True, exist_ok=True)
     (work / "crops").mkdir(parents=True, exist_ok=True)
@@ -626,7 +627,6 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     detector = TextLineDetector(lines_onnx)
     reader = _load_reader(args.reader)
 
-    pages_sel = parse_page_range(args.pages) if args.pages else None
     stage1_records: list[dict] = []
     page_images: list[tuple[str, Path]] = []
 

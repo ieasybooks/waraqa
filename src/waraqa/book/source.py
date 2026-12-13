@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -226,23 +227,33 @@ def _is_scan(page: pdfium.PdfPage, page_area: float) -> bool:
     return _rect_union_area(rects) >= 0.8 * page_area
 
 
+_PAGE_TOKEN_RE = re.compile(r"[0-9]+")
+
+
+def _parse_page_num(token: str, raw: str) -> int:
+    tok = token.strip()
+    if not _PAGE_TOKEN_RE.fullmatch(tok):
+        raise ValueError(f"bad page range: {raw!r}")
+    return int(tok)
+
+
 def parse_page_range(spec: str) -> list[int]:
     """'1-5,8,10-12' -> [1, 2, 3, 4, 5, 8, 10, 11, 12]"""
+    if not spec or not spec.strip():
+        raise ValueError(f"empty page range: {spec!r}")
     out: list[int] = []
     for raw_part in spec.split(","):
         part = raw_part.strip()
         if not part:
-            continue
+            raise ValueError(f"bad page range: {spec!r}")
         if "-" in part:
             first, _, last = part.partition("-")
-            if not first.strip() or not last.strip() or "-" in last:
-                raise ValueError(f"bad page range: {part}")
-            a, b = int(first), int(last)
+            if "-" in last:
+                raise ValueError(f"bad page range: {part!r}")
+            a, b = _parse_page_num(first, part), _parse_page_num(last, part)
         else:
-            a = b = int(part)
+            a = b = _parse_page_num(part, part)
         if a < 1 or b < a:
-            raise ValueError(f"bad page range: {part}")
+            raise ValueError(f"bad page range: {part!r}")
         out.extend(range(a, b + 1))
-    if not out:
-        raise ValueError(f"empty page range: {spec!r}")
     return out

@@ -2186,9 +2186,25 @@ def test_empty_and_malformed_page_selections_are_rejected(tmp_path: Path):
         _make_pdf_page(doc, 300, 400)
         doc.save(src_pdf)
 
-    for bad in ("", "   ", ",,,", "1-", "-2", "1-2-3"):
+    for bad in ("", "   ", ",,,", "1,,3", ",2", "1,", "1_0", "+5", "1-+3", "1-", "-2", "1-2-3"):
         with pytest.raises(ValueError):
             parse_page_range(bad)
+
+    import argparse
+
+    from data import align_books
+
+    with pytest.raises(ValueError, match="empty page range"):
+        align_books.cmd_prepare(
+            argparse.Namespace(
+                pdf=src_pdf,
+                work_dir=tmp_path / "align_work",
+                lines_model=None,
+                reader="v1",
+                pages="",
+                book_id="test",
+            )
+        )
 
     with pytest.raises(ValueError, match="must not be empty"):
         list(iter_pages(src_pdf, pages=[]))
