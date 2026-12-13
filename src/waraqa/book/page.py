@@ -226,7 +226,11 @@ def flow_run_metadata(
     return line_to_run, bounds, is_heading_run
 
 
-def _disjoint_column_clusters(spans: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+def _disjoint_column_clusters(
+    spans: Sequence[tuple[float, float]],
+    *,
+    bridge_spans: Sequence[tuple[float, float]] = (),
+) -> list[tuple[float, float]]:
     """Build maximal horizontally disjoint column clusters without letting multi-column spans merge them."""
     picked: list[tuple[int, float, float]] = []
     for idx, (x0, x2) in sorted(enumerate(spans), key=lambda item: (item[1][1] - item[1][0], item[0])):
@@ -234,6 +238,10 @@ def _disjoint_column_clusters(spans: Sequence[tuple[float, float]]) -> list[tupl
             picked.append((idx, x0, x2))
     clusters: list[list[float]] = [[cx0, cx2] for _, cx0, cx2 in sorted(picked)]
     if len(clusters) >= 2:
+        all_bridges = [
+            *sorted(spans, key=lambda s: s[1] - s[0]),
+            *sorted(bridge_spans, key=lambda s: s[1] - s[0]),
+        ]
         changed = True
         while changed:
             changed = False
@@ -247,6 +255,25 @@ def _disjoint_column_clusters(spans: Sequence[tuple[float, float]]) -> list[tupl
                     ):
                         clusters[k][0], clusters[k][1] = nx0, nx2
                         changed = True
+            if not changed and len(clusters) >= 3:
+                for x0, x2 in all_bridges:
+                    hits = [k for k, (cx0, cx2) in enumerate(clusters) if min(x2, cx2) > max(x0, cx0)]
+                    if not (1 < len(hits) < len(clusters)):
+                        continue
+                    mx0 = min(x0, *(clusters[k][0] for k in hits))
+                    mx2 = max(x2, *(clusters[k][1] for k in hits))
+                    others = [clusters[j] for j in range(len(clusters)) if j not in hits]
+                    if any(min(mx2, ox2) > max(mx0, ox0) for ox0, ox2 in others):
+                        continue
+                    other_widths = [ox2 - ox0 for ox0, ox2 in others]
+                    other_widths.extend(sx2 - sx0 for sx0, sx2 in spans if min(mx2, sx2) <= max(mx0, sx0))
+                    ref_other_w = max(other_widths, default=0.0)
+                    if ref_other_w > 0.0 and (mx2 - mx0) <= 1.6 * ref_other_w:
+                        clusters[hits[0]] = [mx0, mx2]
+                        for k in reversed(hits[1:]):
+                            del clusters[k]
+                        changed = True
+                        break
     return [(c[0], c[1]) for c in clusters]
 
 
@@ -294,8 +321,9 @@ def flow_run_section_end_ys(
     for side, group in run_groups:
         side_asset_boxes = [box for a_side, box in unanchored_assets if a_side == side]
         prose_spans = [(float(run_bounds[r][0]), float(run_bounds[r][2])) for r in group if not run_is_heading[r]]
-        col_spans = prose_spans or [(float(run_bounds[r][0]), float(run_bounds[r][2])) for r in group]
-        disjoint_cols = _disjoint_column_clusters(col_spans)
+        heading_spans = [(float(run_bounds[r][0]), float(run_bounds[r][2])) for r in group if run_is_heading[r]]
+        col_spans = prose_spans or heading_spans
+        disjoint_cols = _disjoint_column_clusters(col_spans, bridge_spans=heading_spans if prose_spans else ())
         section_starts = [0]
         for pos in range(1, len(group)):
             r_idx = group[pos]

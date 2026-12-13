@@ -780,8 +780,16 @@ def _insert_out_of_flow_blocks(
         for run, rx0, rx2 in runs
         if not all(roles.get(flow[p]) == Role.HEADING or flow[p] in separators for p in run)
     ]
+    heading_spans = [
+        (rx0, rx2)
+        for run, rx0, rx2 in runs
+        if all(roles.get(flow[p]) == Role.HEADING or flow[p] in separators for p in run)
+    ]
     col_candidates = prose_runs or runs
-    disjoint_cols = _disjoint_column_clusters([(rx0, rx2) for _run, rx0, rx2 in col_candidates])
+    disjoint_cols = _disjoint_column_clusters(
+        [(rx0, rx2) for _run, rx0, rx2 in col_candidates],
+        bridge_spans=heading_spans if prose_runs else (),
+    )
     if len(disjoint_cols) >= 2:
         col_buckets: dict[int, list[int]] = {}
         for i in kind_ids:
@@ -862,7 +870,10 @@ def _insert_out_of_flow_blocks(
                 sec_prose_spans = [
                     (rx0, rx2) for offset, (_run, rx0, rx2) in enumerate(sec_runs) if not run_is_sep[sec_lo + offset]
                 ]
-                sec_cols = _disjoint_column_clusters(sec_prose_spans)
+                sec_heading_spans = [
+                    (rx0, rx2) for offset, (_run, rx0, rx2) in enumerate(sec_runs) if run_is_sep[sec_lo + offset]
+                ]
+                sec_cols = _disjoint_column_clusters(sec_prose_spans, bridge_spans=sec_heading_spans)
                 if len(sec_cols) >= 2:
                     hit_cols = [c for c in sec_cols if min(bx2, c[1]) > max(bx0, c[0])]
                     if len(hit_cols) == 1:

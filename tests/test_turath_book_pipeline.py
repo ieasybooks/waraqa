@@ -9316,3 +9316,66 @@ def test_later_left_column_subheading_does_not_push_right_table_past_left_column
 
     for anchored in (True, False):
         _run_case(anchored)
+
+
+def test_nonoverlapping_short_paragraphs_in_one_column_merge_into_single_column_cluster():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+    from waraqa.book.page import _disjoint_column_clusters
+    from waraqa.book.render import BookRenderer
+
+    class _NoCouplets:
+        def pairs(self, *_a):
+            return []
+
+    for b in (250, 285, 286, 550):
+        parts = [(650.0, 1100.0), (285.0, 550.0), (100.0, float(b)), (100.0, 550.0)]
+        assert _disjoint_column_clusters(parts) == [(650.0, 1100.0), (100.0, 550.0)], b
+
+    # Genuine three-column layout with a two-column spanning intro must stay three columns.
+    three_cols = [(100.0, 350.0), (420.0, 670.0), (740.0, 990.0), (100.0, 670.0)]
+    assert len(_disjoint_column_clusters(three_cols)) == 3
+
+    def _run_case(short_end: int) -> None:
+        boxes: list[tuple[int, int, int, int]] = []
+        texts: list[str] = []
+        regions: list[Region] = []
+
+        def _line(x0: int, x1: int, y: int, name: str, head: bool = False) -> None:
+            box = (x0, y, x1, y + 40)
+            boxes.append(box)
+            texts.append(name)
+            if head:
+                regions.append(Region("section_header", box, score=0.98))
+
+        for y in (100, 225, 350, 475, 710):
+            _line(650, 1100, y, f"R{y}")
+        regions.append(Region("table", (650, 785, 1100, 905), score=0.98))
+        _line(650, 1100, 805, "RIGHTCELL")
+        regions.append(Region("table", (100, 85, 550, 215), score=0.98))
+        _line(120, 210, 105, "LEFTCELL")
+        _line(360, 550, 240, "LEFTHEAD", head=True)
+        _line(285, 550, 310, "L310")
+        _line(100, 550, 425, "L425", head=True)
+        _line(100, short_end, 540, "L540")
+        _line(100, 550, 655, "L655", head=True)
+        _line(100, 550, 770, "L770")
+        _line(100, 1100, 960, "END")
+
+        page = build_page(
+            "p1", Image.new("L", (1200, 1600), 255), Detections(boxes, texts, texts, set(), regions), _NoCouplets()
+        ).page
+        for a in page.assets:
+            a.cells = [["RIGHT_TABLE" if a.box[0] > 600 else "LEFT_TABLE"]]
+        plain = " ".join(page.text.split())
+        html = " ".join(re.sub(r"<[^>]+>", " ", BookRenderer().render([page])[0]).split())
+        want = "R100 R225 R350 R475 R710 RIGHT_TABLE LEFT_TABLE LEFTHEAD L310 L425 L540 L655 L770 END"
+        assert plain == want, (short_end, plain)
+        assert html == want, (short_end, html)
+
+    for short_end in (285, 250, 286, 550):
+        _run_case(short_end)
