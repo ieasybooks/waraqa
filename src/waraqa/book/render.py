@@ -21,6 +21,7 @@ from .page import (
     Line,
     Page,
     flow_run_metadata,
+    flow_run_section_end_ys,
     plan_inline_assets,
     should_emit_unanchored,
     should_flush_on_run_change,
@@ -167,6 +168,7 @@ class BookRenderer:
             and lines[i].role not in (Role.MARGINALIA, Role.FOOTNOTE, Role.MATN)
         ]
         line_to_run, run_bounds, run_is_heading = flow_run_metadata(p.order, lines, flow_indices)
+        run_section_end_y = flow_run_section_end_ys(lines, flow_indices, line_to_run, run_bounds, run_is_heading)
         flow_pos = {idx: pos for pos, idx in enumerate(flow_indices)}
         flow_boxes = [lines[idx].box for idx in flow_indices]
         prev_run: int | None = None
@@ -241,6 +243,7 @@ class BookRenderer:
                         run_bounds[prev_run],
                         run_bounds[curr_run],
                         prev_is_heading=run_is_heading[prev_run],
+                        prev_section_end_y=run_section_end_y[prev_run],
                         future_bounds=future_runs,
                     ):
                         emit_asset(k)

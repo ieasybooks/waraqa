@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -77,6 +77,37 @@ def flow_run_metadata(
     return line_to_run, bounds, is_heading_run
 
 
+def flow_run_section_end_ys(
+    lines: Sequence[Line],
+    flow_indices: Sequence[int],
+    line_to_run: Mapping[int, int],
+    run_bounds: Sequence[tuple[int, int, int]],
+    run_is_heading: Sequence[bool],
+) -> list[int | None]:
+    """Return the vertical section end ``y0`` (next full-page section heading) for each flow run."""
+    n_runs = len(run_bounds)
+    run_y2 = [b[1] for b in run_bounds]
+    for i in flow_indices:
+        r = line_to_run[i]
+        run_y2[r] = max(run_y2[r], lines[i].box[3])
+    section_starts = [0]
+    for r_idx in range(1, n_runs):
+        if not run_is_heading[r_idx]:
+            continue
+        if run_is_heading[r_idx - 1] and section_starts[-1] == r_idx - 1:
+            continue
+        hy = run_bounds[r_idx][1]
+        if all(run_y2[j] <= hy for j in range(r_idx)) and all(run_bounds[j][1] >= hy for j in range(r_idx + 1, n_runs)):
+            section_starts.append(r_idx)
+    end_ys: list[int | None] = [None] * n_runs
+    for s_idx, start_r in enumerate(section_starts[:-1]):
+        next_start = section_starts[s_idx + 1]
+        sec_end_y = run_bounds[next_start][1]
+        for r in range(start_r, next_start):
+            end_ys[r] = sec_end_y
+    return end_ys
+
+
 def should_emit_unanchored(
     asset: Asset,
     line: Line,
@@ -96,10 +127,13 @@ def should_flush_on_run_change(
     curr_bounds: tuple[int, int, int],
     *,
     prev_is_heading: bool = False,
+    prev_section_end_y: int | None = None,
     future_bounds: Sequence[tuple[int, int, int]] = (),
 ) -> bool:
     """Return True when an unanchored asset belongs at the bottom of the finishing column/run."""
     if prev_is_heading:
+        return False
+    if prev_section_end_y is not None and asset.box[1] >= prev_section_end_y:
         return False
     prev_x0, prev_y0, prev_x2 = prev_bounds
     curr_x0, _, curr_x2 = curr_bounds
@@ -198,6 +232,7 @@ class Page:
             and self.lines[i].text.strip()
         ]
         line_to_run, run_bounds, run_is_heading = flow_run_metadata(order, self.lines, flow_indices)
+        run_section_end_y = flow_run_section_end_ys(self.lines, flow_indices, line_to_run, run_bounds, run_is_heading)
         flow_pos = {idx: pos for pos, idx in enumerate(flow_indices)}
         flow_boxes = [self.lines[idx].box for idx in flow_indices]
         prev_run: int | None = None
@@ -241,6 +276,7 @@ class Page:
                             run_bounds[prev_run],
                             run_bounds[curr_run],
                             prev_is_heading=run_is_heading[prev_run],
+                            prev_section_end_y=run_section_end_y[prev_run],
                             future_bounds=future_runs,
                         ):
                             _emit_table(k)

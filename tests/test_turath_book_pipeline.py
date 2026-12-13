@@ -3422,3 +3422,71 @@ def test_adjacent_tables_and_figures_across_section_heading_do_not_merge():
                 first_fig = html.index("<figure>")
                 second_fig = html.index("<figure>", first_fig + 1)
                 assert first_fig < h1_pos < second_fig, (label, x, html)
+
+
+def test_unanchored_asset_below_next_heading_stays_in_owning_section():
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+
+    class _NoCouplets:
+        def pairs(self, *_a):
+            return []
+
+    def _run_case(label: str, assets: list[tuple[int, int]], title: tuple[int, int]):
+        boxes: list[tuple[int, int, int, int]] = []
+        texts: list[str] = []
+        regions: list[Region] = []
+        for n, t in enumerate((0, 600)):
+            boxes.append((title[0], 25 + t, title[1], 70 + t))
+            texts.append(f"HEAD{n}")
+            regions.append(Region("section_header", boxes[-1], score=0.9))
+            for col_x, tag in ((680, "R"), (40, "L")):
+                for y in (145, 240, 380):
+                    boxes.append((col_x, t + y, col_x + 450, t + y + 40))
+                    texts.append(f"{tag}{n}-{y}")
+        for x, y in assets:
+            regions.append(Region(label, (x - 2, y - 3, x + 420, y + 43), score=0.9))
+        pg = build_page(
+            "p1",
+            Image.new("L", (1200, 1600), 255),
+            Detections(boxes, texts, texts, set(), regions),
+            _NoCouplets(),
+        ).page
+        if label == "table":
+            for k, a in enumerate(pg.assets):
+                a.cells = [[f"CELL{k}"]]
+        html = BookRenderer().render([pg])[0]
+        return pg.text.split(), html
+
+    for label in ("table", "picture"):
+        for title in ((100, 1100), (530, 660)):
+            # Right-column unanchored asset between HEAD1 and R1-145 must appear after HEAD1 and before R1-145.
+            tokens, html = _run_case(label, [(680, 685)], title)
+            if label == "table":
+                assert tokens.index("HEAD1") < tokens.index("CELL0") < tokens.index("R1-145"), (title, tokens)
+                assert html.index("HEAD1") < html.index("CELL0") < html.index("R1-145"), (title, html)
+            else:
+                assert html.index("HEAD1") < html.index("<figure>") < html.index("R1-145"), (title, html)
+
+            # Left-column unanchored asset between HEAD1 and L1-145 must appear after R1-380 and before L1-145.
+            tokens, html = _run_case(label, [(40, 685)], title)
+            if label == "table":
+                assert tokens.index("HEAD1") < tokens.index("R1-380") < tokens.index("CELL0") < tokens.index("L1-145")
+                assert html.index("HEAD1") < html.index("R1-380") < html.index("CELL0") < html.index("L1-145")
+            else:
+                assert html.index("HEAD1") < html.index("R1-380") < html.index("<figure>") < html.index("L1-145")
+
+        # Two unanchored right-column assets across HEAD1 must land in their respective sections.
+        tokens, html = _run_case(label, [(680, 535), (680, 685)], (100, 1100))
+        if label == "table":
+            assert tokens.index("R0-380") < tokens.index("CELL0") < tokens.index("L0-145")
+            assert tokens.index("HEAD1") < tokens.index("CELL1") < tokens.index("R1-145")
+            assert html.index("R0-380") < html.index("CELL0") < html.index("L0-145")
+            assert html.index("HEAD1") < html.index("CELL1") < html.index("R1-145")
+        else:
+            f0 = html.index("<figure>")
+            f1 = html.index("<figure>", f0 + 1)
+            assert html.index("R0-380") < f0 < html.index("L0-145")
+            assert html.index("HEAD1") < f1 < html.index("R1-145")
