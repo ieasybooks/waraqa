@@ -1949,6 +1949,16 @@ def _merge_oriented_line_runs_positioned(
                         for idx in range(sub_start, sub_end):
                             non_ltr_rtl_run[idx] = True
                     sub_start = sub_end
+                # Keep Latin/numeric spans sandwiched between two RTL runs inside the same RTL segment so
+                # mixed lines (e.g. 'ص A ج', 'المجلد II الصفحة 2') keep a shared baseline and extraction order.
+                rtl_positions = [
+                    idx
+                    for idx, pi in enumerate(grp)
+                    if any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in projected[pi][2])
+                ]
+                if len(rtl_positions) >= 2:
+                    for idx in range(rtl_positions[0], rtl_positions[-1] + 1):
+                        non_ltr_rtl_run[idx] = True
                 segments.append([grp[0]])
                 first0 = projected[grp[0]]
                 seg_punct0 = _is_punct_or_mark_text(first0[2])
