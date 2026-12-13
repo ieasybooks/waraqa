@@ -3761,3 +3761,55 @@ def test_table_only_sections_and_unhinted_separators_keep_blocks_in_owning_secti
             f1 = html.index("<figure>", f0 + 1)
             assert html.index("R0-380") < f0 < html.index("L0-145") < html.index("HEAD1")
             assert html.index("HEAD1") < f1 < html.index("R1-145")
+
+
+def test_spread_facing_page_preserves_unanchored_asset_section_boundaries():
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+
+    class _NoCouplets:
+        def pairs(self, *_a):
+            return []
+
+    shift = 1200
+    for label in ("table", "picture"):
+        boxes: list[tuple[int, int, int, int]] = []
+        texts: list[str] = []
+        regions: list[Region] = []
+        for k, t in enumerate((0, 600)):
+            boxes.append((shift + 100, 25 + t, shift + 1100, 70 + t))
+            texts.append(f"HEAD{k}")
+            regions.append(Region("section_header", boxes[-1], score=0.9))
+            for x, tag in ((680, "R"), (40, "L")):
+                for y in (145, 240, 380):
+                    boxes.append((shift + x, t + y, shift + x + 450, t + y + 40))
+                    texts.append(f"{tag}{k}-{y}")
+        for y in (145, 240, 380, 780, 910):
+            boxes.append((70, y, 1050, y + 40))
+            texts.append(f"NEXT-{y}")
+        for y in (535, 685):
+            regions.append(Region(label, (shift + 678, y - 3, shift + 1100, y + 43), score=0.9))
+
+        pg = build_page(
+            "p1",
+            Image.new("L", (2400, 1600), 255),
+            Detections(boxes, texts, texts, set(), regions),
+            _NoCouplets(),
+        ).page
+        if label == "table":
+            for i, a in enumerate(pg.assets):
+                a.cells = [[f"CELL{i}"]]
+            tokens = pg.text.split()
+            assert tokens.index("R0-380") < tokens.index("CELL0") < tokens.index("L0-145") < tokens.index("HEAD1")
+            assert tokens.index("HEAD1") < tokens.index("CELL1") < tokens.index("R1-145") < tokens.index("NEXT-145")
+        html = BookRenderer().render([pg])[0]
+        if label == "table":
+            assert html.index("R0-380") < html.index("CELL0") < html.index("L0-145") < html.index("HEAD1")
+            assert html.index("HEAD1") < html.index("CELL1") < html.index("R1-145") < html.index("NEXT-145")
+        else:
+            f0 = html.index("<figure>")
+            f1 = html.index("<figure>", f0 + 1)
+            assert html.index("R0-380") < f0 < html.index("L0-145") < html.index("HEAD1")
+            assert html.index("HEAD1") < f1 < html.index("R1-145") < html.index("NEXT-145")
