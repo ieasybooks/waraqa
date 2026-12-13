@@ -16,7 +16,9 @@ import pikepdf
 from pikepdf import Array, ContentStreamInstruction, Dictionary, Name, Operator, Stream
 from PIL import Image
 
-from .page import Page, Source
+from .page import Page, Source, _GlyphSlot
+
+_GlyphSlotInput = _GlyphSlot | tuple[str, float, float]
 
 FONT_KEY = "FGL"
 MAX_OPEN_SOURCE_PDFS = 8
@@ -124,7 +126,7 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
                     list[float],
                     str,
                     tuple[float, float, float, float],
-                    tuple[tuple[str, float, float], ...] | None,
+                    tuple[_GlyphSlot, ...] | None,
                 ]
             ] = []
             if rasterized:
@@ -703,7 +705,7 @@ def _add_text_layer(
             list[float],
             str,
             tuple[float, float, float, float],
-            tuple[tuple[str, float, float], ...] | None,
+            tuple[_GlyphSlotInput, ...] | None,
         ]
     ] = (),
 ):
@@ -817,7 +819,7 @@ def _visible_text_runs_for_raster(
             list[float],
             str,
             tuple[float, float, float, float],
-            tuple[tuple[str, float, float], ...] | None,
+            tuple[_GlyphSlot, ...] | None,
         ]
     ],
     list[tuple[float, float, float, float]],
@@ -1261,7 +1263,7 @@ def _overlaps_visible_text(
 
 
 def _slot_metrics(
-    glyph_slots: Sequence[tuple[str, float, float] | tuple[str, float, float, float, float]],
+    glyph_slots: Sequence[_GlyphSlotInput],
     t_shift: float,
     t_min: float,
     size: float,
@@ -1328,7 +1330,7 @@ def _run_oriented(
     basis: tuple[float, float, float, float],
     *,
     font_key: str = FONT_KEY,
-    glyph_slots: Sequence[tuple[str, float, float] | tuple[str, float, float, float, float]] | None = None,
+    glyph_slots: Sequence[_GlyphSlotInput] | None = None,
     var_builder: _VarWidthFontBuilder | None = None,
 ) -> str:
     """Emit an invisible native text run on an unrotated raster page using its destination ``(dbx, dby, dux, duy)``."""

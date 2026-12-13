@@ -9379,3 +9379,29 @@ def test_nonoverlapping_short_paragraphs_in_one_column_merge_into_single_column_
 
     for short_end in (285, 250, 286, 550):
         _run_case(short_end)
+
+
+def test_searchable_pdf_glyph_slot_type_annotations_match_five_field_source_slots():
+    import typing
+
+    from waraqa.book import searchable_pdf as sp
+    from waraqa.book import source as src
+
+    positioned_ret = typing.get_type_hints(src._visible_text_runs_positioned)["return"]
+    raster_ret = typing.get_type_hints(sp._visible_text_runs_for_raster)["return"]
+    assert raster_ret == positioned_ret, (raster_ret, positioned_ret)
+    assert sp._GlyphSlot == src._GlyphSlot == tuple[str, float, float, float, float]
+
+    five_slot = tuple[str, float, float, float, float]
+    three_slot = tuple[str, float, float]
+    for fn, param in (
+        (sp._add_text_layer, "prefix_runs"),
+        (sp._run_oriented, "glyph_slots"),
+        (sp._slot_metrics, "glyph_slots"),
+    ):
+        hint = typing.get_type_hints(fn)[param]
+        hint_str = str(hint)
+        assert "tuple[str, float, float, float, float]" in hint_str, (fn.__name__, param, hint)
+        assert "tuple[str, float, float]" in hint_str, (fn.__name__, param, hint)
+        assert five_slot in typing.get_args(sp._GlyphSlotInput)
+        assert three_slot in typing.get_args(sp._GlyphSlotInput)

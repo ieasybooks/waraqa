@@ -9,6 +9,8 @@ from typing import Any
 from .geometry import contains_center
 from .roles import OUT_OF_FLOW, Role
 
+_GlyphSlot = tuple[str, float, float, float, float]
+
 
 def _x_overlaps(a: Sequence[float], b: Sequence[float]) -> bool:
     return min(a[2], b[2]) > max(a[0], b[0])

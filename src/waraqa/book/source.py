@@ -15,7 +15,7 @@ import pypdfium2.raw as pdfium_c
 from PIL import Image
 
 from ..ocr import flatten_alpha, to_luma_image
-from .page import Source
+from .page import Source, _GlyphSlot
 
 DPI = 200
 MAX_SIDE = 2200  # pixels: enough for small print and diacritics, keeps big pages fast
@@ -1917,9 +1917,6 @@ def _reconstruct_segment_logical(
         prev_ci = ci
         prev_rect = rect
     return "".join(chars)
-
-
-_GlyphSlot = tuple[str, float, float, float, float]
 
 
 def _build_non_rtl_glyph_slots(
