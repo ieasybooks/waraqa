@@ -3548,3 +3548,37 @@ def test_benchmark_pages_rejects_hard_linked_duplicate_predictions(tmp_path: Pat
     os.link(first, second)
     assert benchmark.main(["pages", "--pred-dir", str(out), "--truth-dir", str(truth)]) == 1
     assert "Duplicate prediction mappings" in capsys.readouterr().err
+
+
+def test_visible_text_coverage_grid_avoids_quadratic_intersection_scans(tmp_path: Path, monkeypatch):
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+
+    from waraqa.book import source as src_mod
+
+    pdf_path = tmp_path / "margin_art.pdf"
+    n = 400
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(612, 792))
+        p.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        text = "".join(f"BT /F1 5 Tf {65 + (i % 32) * 14} {100 + 10 * (i // 32)} Td (ab) Tj ET " for i in range(n))
+        art = "".join(f"{5 if i % 2 == 0 else 580} {20 + (i % 740)} 8 1 re f " for i in range(n))
+        p.Contents = doc.make_stream((text + art).encode())
+        doc.save(pdf_path)
+
+    calls = 0
+    orig_intersect = src_mod._intersect_rects
+
+    def counting_intersect(a, b):
+        nonlocal calls
+        calls += 1
+        return orig_intersect(a, b)
+
+    monkeypatch.setattr(src_mod, "_intersect_rects", counting_intersect)
+    with closing(pdfium.PdfDocument(pdf_path)) as doc:
+        assert src_mod._visible_text_char_count(doc[0]) == 2 * n
+    # Only object clipping calls occur; never N*N = 160,000 text-vs-margin-art checks.
+    assert calls < 10 * n, f"expected O(N) rect checks, got {calls}"

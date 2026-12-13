@@ -476,32 +476,55 @@ def _analyze_visible_text(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, 
             include_clipped_out_types=frozenset({text_type}),
         )
     )
-    # Mark text objects overlapped by any later non-text artwork in paint order so render-diff verifies visibility.
+    # Mark text objects overlapped by any later non-text artwork in paint order using a 2D spatial grid
+    # so pages with many margin vector paths stay O(N) instead of scanning all later covers per text object.
+    bx0, by0, bx1, by1 = page.get_bbox()
+    px0, px1 = min(bx0, bx1), max(bx0, bx1)
+    py0, py1 = min(by0, by1), max(by0, by1)
+    grid_n = 32
+    inv_cw = grid_n / max(1e-3, px1 - px0)
+    inv_ch = grid_n / max(1e-3, py1 - py0)
+
+    def _grid_span(r: tuple[float, float, float, float]) -> tuple[int, int, int, int]:
+        gx0 = max(0, min(grid_n - 1, int((r[0] - px0) * inv_cw)))
+        gx1 = max(0, min(grid_n - 1, int((r[2] - px0) * inv_cw)))
+        gy0 = max(0, min(grid_n - 1, int((r[1] - py0) * inv_ch)))
+        gy1 = max(0, min(grid_n - 1, int((r[3] - py0) * inv_ch)))
+        return gx0, gx1, gy0, gy1
+
     covered_indices: set[int] = set()
-    later_covers: list[tuple[float, float, float, float]] = []
-    later_bbox: tuple[float, float, float, float] | None = None
+    cover_grid: dict[tuple[int, int], list[tuple[float, float, float, float]]] = {}
+    large_covers: list[tuple[float, float, float, float]] = []
     for idx in range(len(entries) - 1, -1, -1):
         otype, _, rect, _, _ = entries[idx]
         if rect is None or _is_empty_rect(rect):
             continue
         if otype in cover_types:
-            later_covers.append(rect)
-            later_bbox = (
-                rect
-                if later_bbox is None
-                else (
-                    min(later_bbox[0], rect[0]),
-                    min(later_bbox[1], rect[1]),
-                    max(later_bbox[2], rect[2]),
-                    max(later_bbox[3], rect[3]),
-                )
-            )
-        elif (
-            later_bbox is not None
-            and not _is_empty_rect(_intersect_rects(rect, later_bbox))
-            and any(not _is_empty_rect(_intersect_rects(rect, cover_rect)) for cover_rect in later_covers)
-        ):
-            covered_indices.add(idx)
+            gx0, gx1, gy0, gy1 = _grid_span(rect)
+            if (gx1 - gx0 + 1) * (gy1 - gy0 + 1) > 16:
+                large_covers.append(rect)
+            else:
+                for gx in range(gx0, gx1 + 1):
+                    for gy in range(gy0, gy1 + 1):
+                        cover_grid.setdefault((gx, gy), []).append(rect)
+        else:
+            if large_covers and any(not _is_empty_rect(_intersect_rects(rect, cr)) for cr in large_covers):
+                covered_indices.add(idx)
+                continue
+            if not cover_grid:
+                continue
+            gx0, gx1, gy0, gy1 = _grid_span(rect)
+            hit_cover = False
+            for gx in range(gx0, gx1 + 1):
+                for gy in range(gy0, gy1 + 1):
+                    cell = cover_grid.get((gx, gy))
+                    if cell and any(not _is_empty_rect(_intersect_rects(rect, cr)) for cr in cell):
+                        hit_cover = True
+                        break
+                if hit_cover:
+                    break
+            if hit_cover:
+                covered_indices.add(idx)
 
     count = 0
     boxes: list[tuple[float, float, float, float]] = []
