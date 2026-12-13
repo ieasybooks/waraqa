@@ -434,13 +434,15 @@ def _strip_stream_and_forms(
     initial_state: tuple[int, float, float],
     depth: int,
     ancestors: frozenset,
+    inherited_resources=None,
 ) -> tuple[bytes, Dictionary | None]:
     """Strip invisible OCR text from ``content`` and clone any invoked Form XObjects per caller paint state."""
-    kept, do_calls = _strip_invisible_instructions(content, initial_state=initial_state, resources=resources)
-    if not do_calls or resources is None or Name.XObject not in resources:
+    effective_res = resources if resources is not None else inherited_resources
+    kept, do_calls = _strip_invisible_instructions(content, initial_state=initial_state, resources=effective_res)
+    if not do_calls or effective_res is None or Name.XObject not in effective_res:
         return pikepdf.unparse_content_stream(kept), None
 
-    raw_xobjs = resources.XObject
+    raw_xobjs = effective_res.XObject
     form_calls: list[tuple[int, str, tuple[int, float, float], object]] = []
     for instr_idx, name, caller_state in do_calls:
         xobj = raw_xobjs.get(Name("/" + name))
@@ -452,7 +454,7 @@ def _strip_stream_and_forms(
     if depth >= 8:
         raise _UnsafeMixedTextBlock("form XObject nesting exceeds maximum depth")
 
-    new_res = Dictionary(resources)
+    new_res = Dictionary(effective_res)
     new_xobjs = Dictionary(raw_xobjs)
     used_keys = {str(k).lstrip("/") for k in new_xobjs}
 
@@ -475,6 +477,7 @@ def _strip_stream_and_forms(
                 initial_state=caller_state,
                 depth=depth + 1,
                 ancestors=next_ancestors,
+                inherited_resources=effective_res,
             )
             cloned_stream = _clone_form_xobject(out, xobj, form_bytes, form_res)
             if len(states_per_name[name]) == 1:

@@ -2309,3 +2309,38 @@ def test_zero_opacity_text_counts_as_invisible_and_is_stripped(tmp_path: Path):
         txt = pdf[0].get_textpage().get_text_bounded()
         assert "NEWSCAN" in txt
         assert "ONLY INVISIBLE OCR" not in txt
+
+
+def test_nested_form_xobject_inherits_parent_resources_for_stripping(tmp_path: Path):
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Array, Dictionary, Name
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    inherit_pdf = tmp_path / "inherit.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(400, 600))
+        fonts = Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        outer = doc.make_stream(b"/Inner Do", Type=Name.XObject, Subtype=Name.Form, BBox=Array([0, 0, 400, 600]))
+        inner = doc.make_stream(
+            b"BT /F1 20 Tf 10 50 Td (STALE) Tj ET",
+            Type=Name.XObject,
+            Subtype=Name.Form,
+            BBox=Array([0, 0, 400, 600]),
+            Resources=Dictionary(Font=fonts),
+        )
+        p.Resources = Dictionary(XObject=Dictionary(Outer=outer, Inner=inner), Font=fonts)
+        p.Contents = doc.make_stream(b"q 3 Tr /Outer Do Q")
+        doc.save(inherit_pdf)
+
+    src = list(iter_pages(inherit_pdf))[0].source
+    src.scale = 1.0
+    out_pdf = tmp_path / "inherit_out.pdf"
+    pg = Page("p0001", 400, 600, [Line((9, 530, 95, 554), "SCAN", "SCAN")], [0], [], [], source=src)
+    assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+    with pdfium.PdfDocument(out_pdf) as pdf:
+        txt = pdf[0].get_textpage().get_text_bounded()
+        assert "SCAN" in txt
+        assert "STALE" not in txt
