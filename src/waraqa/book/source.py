@@ -805,6 +805,29 @@ def _filter_opaque_backdrop_span(
                 end -= 1
         kept_per_tok[t_idx] = tok_k[start:end]
 
+    # Also drop any contiguous run of >= 6 non-contributing glyphs within a single surviving token
+    # (such as a tightly spaced hidden prefix/suffix over a solid matching banner), while keeping
+    # short 1–5 glyph smudges over textured scan backdrops intact.
+    min_hidden_run = 6
+    for t_idx, tok_k in enumerate(kept_per_tok):
+        if not tok_k:
+            continue
+        filtered: list[int] = []
+        pos = 0
+        m = len(tok_k)
+        while pos < m:
+            if flags[tok_k[pos]]:
+                filtered.append(tok_k[pos])
+                pos += 1
+            else:
+                run_end = pos + 1
+                while run_end < m and not flags[tok_k[run_end]]:
+                    run_end += 1
+                if run_end - pos < min_hidden_run:
+                    filtered.extend(tok_k[pos:run_end])
+                pos = run_end
+        kept_per_tok[t_idx] = filtered
+
     kept_set = {i for tok_k in kept_per_tok for i in tok_k}
     if not kept_set:
         return [], False

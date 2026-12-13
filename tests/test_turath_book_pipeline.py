@@ -5246,3 +5246,75 @@ def test_single_tj_array_gap_does_not_suppress_intervening_ocr_on_either_export_
         assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0, hidden
         assert "BOOK" in extracted and "REAL" in extracted, (hidden, extracted)
         assert "A" in extracted and "Z" in extracted, (hidden, extracted)
+
+
+def test_single_token_hidden_suffix_over_black_banner_is_trimmed_and_triggers_ocr(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import _analyze_visible_text, _visible_text_runs_view, iter_pages
+
+    scan_img = Image.new("L", (400, 300), 255)
+    ImageDraw.Draw(scan_img).text((5, 45), "REAL SCAN", 0, font=ImageFont.load_default(size=38))
+
+    for scan_h in (300, 600):
+        for shift in (0, 50, 100):
+            for tag, hidden_tail in (
+                ("one", "SUPERSEDEDEDITIONNUMBER"),
+                ("serial", "123456789012345678901234"),
+            ):
+                pdf_path = tmp_path / f"{tag}_{scan_h}_{shift}.pdf"
+                with pikepdf.Pdf.new() as doc:
+                    p = doc.add_blank_page(page_size=(400, 600))
+                    im = doc.make_stream(
+                        scan_img.tobytes(),
+                        Type=Name.XObject,
+                        Subtype=Name.Image,
+                        ColorSpace=Name.DeviceGray,
+                        BitsPerComponent=8,
+                        Width=400,
+                        Height=300,
+                    )
+                    p.Resources = Dictionary(
+                        XObject=Dictionary(Im=im),
+                        Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                    )
+                    stream = (
+                        f"q 400 0 0 {scan_h} 0 0 cm /Im Do Q\n"
+                        "q 0 g 49 510 351 50 re f Q\n"
+                        f"q 0 g BT /F1 12 Tf 25 520 Td 0 Tr [(VOL) -{shift} ({hidden_tail})] TJ ET Q\n"
+                    ).encode()
+                    p.Contents = doc.make_stream(stream)
+                    doc.save(pdf_path)
+
+                with closing(pdfium.PdfDocument(pdf_path)) as doc:
+                    vis_count, _, has_unstripped = _analyze_visible_text(doc[0], need_boxes=False)
+                    runs, _ = _visible_text_runs_view(doc[0])
+                assert vis_count == 3, (tag, scan_h, shift, vis_count)
+                assert has_unstripped is True, (tag, scan_h, shift)
+                assert [text for _, text in runs] == ["VOL"], (tag, scan_h, shift, runs)
+
+                info = next(iter_pages(pdf_path))
+                assert info.source is not None and info.source.has_text is False, (tag, scan_h, shift)
+                pg = Page(
+                    "p0001",
+                    *info.image.size,
+                    [Line((40, 260, 220, 290), "REAL SCAN", "REAL SCAN")],
+                    [0],
+                    [],
+                    [],
+                    source=info.source,
+                )
+                out_pdf = tmp_path / f"{tag}_{scan_h}_{shift}_out.pdf"
+                assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+                with closing(pdfium.PdfDocument(pdf_path)) as sdoc, closing(pdfium.PdfDocument(out_pdf)) as odoc:
+                    src_arr = np.asarray(sdoc[0].render(scale=info.source.scale).to_pil().convert("RGB"))
+                    out_arr = np.asarray(odoc[0].render(scale=info.source.scale).to_pil().convert("RGB"))
+                    txt = odoc[0].get_textpage().get_text_bounded()
+                assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0, (tag, scan_h, shift)
+                assert "VOL" in txt and "REAL SCAN" in txt, (tag, scan_h, shift, txt)
+                assert hidden_tail not in txt, (tag, scan_h, shift, txt)
