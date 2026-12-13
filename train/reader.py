@@ -657,6 +657,25 @@ def save_checkpoint(
     onnx.save(proto, str(path))
 
 
+def split_real_lines(
+    all_real: list[tuple[np.ndarray, list[int], str]],
+    val_split: float,
+    *,
+    has_external_val: bool = False,
+) -> tuple[list[tuple[np.ndarray, list[int], str]], list[tuple[np.ndarray, list[int], str]]]:
+    """Split ``all_real`` into ``(train_real, val_lines)``, honoring ``val_split == 0`` cleanly."""
+    if not 0.0 <= val_split < 1.0:
+        raise ValueError(f"--val-split must be in [0.0, 1.0), got {val_split}")
+    if has_external_val or val_split == 0.0 or not all_real:
+        return list(all_real), []
+    if len(all_real) < 2:
+        raise ValueError(
+            "cannot carve out a validation split from fewer than 2 real lines; pass --val-split 0 or --val-data"
+        )
+    n_val = min(len(all_real) - 1, max(1, int(len(all_real) * val_split)))
+    return all_real[n_val:], all_real[:n_val]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Train or warm-start the Waraqa Arabic line reader.")
     parser.add_argument("--base", default="v9", help="'v9' (Ketab OCR warm-start), 'scratch', or .safetensors path")
@@ -731,11 +750,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  loaded {len(loaded):6d} real lines from {folder}", flush=True)
             all_real.extend(loaded)
         random.shuffle(all_real)
-        if args.val_data:
-            train_real = all_real
-        else:
-            n_val = max(1, int(len(all_real) * args.val_split))
-            val_lines, train_real = all_real[:n_val], all_real[n_val:]
+        train_real, val_lines = split_real_lines(all_real, args.val_split, has_external_val=bool(args.val_data))
     if args.val_data:
         val_lines = load_tsv_lines(args.val_data, alphabet, args.line_height, args.max_width)
         if not val_lines:
@@ -760,6 +775,9 @@ def main(argv: list[str] | None = None) -> int:
             pin_memory=(device == "cuda"),
         )
         synth_iter = iter(loader)
+
+    if not train_real and synth_iter is None:
+        raise ValueError("no usable training samples found in --data or --synth-corpus")
 
     print(
         f"train_real={len(train_real)}, synth_corpus={len(synth_corpus)}, "

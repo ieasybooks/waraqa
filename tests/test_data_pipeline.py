@@ -292,3 +292,28 @@ def test_synth_batch_stream_rejects_unencodable_corpus_and_bounds_render_failure
     monkeypatch.setattr(synth_lines.ArabicLineRenderer, "render_line", lambda *args, **kwargs: None)
     with pytest.raises(RuntimeError, match="failed to produce a valid sample"):
         next(iter(stream))
+
+
+def test_reader_split_real_lines_honors_zero_val_split_and_rejects_empty_train():
+    import numpy as np
+    import pytest
+
+    pytest.importorskip("torch")
+    from train.reader import split_real_lines
+
+    one = [(np.zeros((64, 40), dtype=np.uint8), [1, 2], "اب")]
+    # --val-split 0 keeps the single training line instead of stealing it for validation
+    train_real, val_lines = split_real_lines(one, 0.0)
+    assert len(train_real) == 1 and len(val_lines) == 0
+
+    # Non-zero val_split on a 1-line dataset fails explicitly instead of leaving train_real empty
+    with pytest.raises(ValueError, match="fewer than 2 real lines"):
+        split_real_lines(one, 0.1)
+
+    # Out-of-range val_split rejected
+    with pytest.raises(ValueError, match="val-split"):
+        split_real_lines(one * 4, 1.0)
+
+    # Normal split always retains >= 1 train line and >= 1 val line
+    train_real, val_lines = split_real_lines(one * 5, 0.2)
+    assert len(train_real) == 4 and len(val_lines) == 1
