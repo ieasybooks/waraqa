@@ -2466,6 +2466,15 @@ def test_staggered_two_column_layout_with_multiple_narrow_gutter_headings():
     res = layout(staggered, ["نص"] * len(staggered), 1000, 1400, hints={})
     assert res.order == list(range(10))
 
+    # Spacing sweep across wider line leading (steps 70..120 px for 30 px line height).
+    for step in (70, 75, 80, 90, 96, 99, 100, 103, 105, 110, 120):
+        swept: list[tuple[int, int, int, int]] = []
+        for base in (40, 390):
+            swept.append((470, base, 530, base + 32))
+            for x0, x1, y in ((540, 900, base + 70), (100, 460, base + 70 + step // 2)):
+                swept.extend([(x0, y, x1, y + 30), (x0, y + step, x1, y + step + 30)])
+        assert layout(swept, ["نص"] * len(swept), 1000, 1400, hints={}).order == list(range(10)), f"step={step}"
+
 
 def test_16bit_grayscale_in_analyze_page_and_big_endian_to_gray():
     import numpy as np

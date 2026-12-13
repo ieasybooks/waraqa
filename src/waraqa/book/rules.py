@@ -442,8 +442,13 @@ def _order_flow(
             ]
             if len(filtered) < 2:
                 # Staggered multi-column pages may have no strict line-to-line y overlap; accept
-                # columns whose lines interleave closely between consecutive lines of another column.
+                # columns whose lines interleave within another column's normal within-column line gap.
                 sorted_cols = [sorted(c, key=lambda idx: eff[idx][1]) for c in cols]
+                col_step_limit = []
+                for sc in sorted_cols:
+                    pos_gaps = [eff[j2][1] - eff[j1][3] for j1, j2 in zip(sc, sc[1:]) if eff[j2][1] >= eff[j1][3]]
+                    base_gap = min(pos_gaps) if pos_gaps else 0.0
+                    col_step_limit.append(max(2.4 * hm, 1.35 * base_gap))
 
                 def _interleaves_with(col_idx: int) -> bool:
                     for i in sorted_cols[col_idx]:
@@ -451,14 +456,10 @@ def _order_flow(
                         for other_idx, other in enumerate(sorted_cols):
                             if other_idx == col_idx:
                                 continue
+                            limit = col_step_limit[other_idx]
                             for j1, j2 in zip(other, other[1:]):
                                 gap = eff[j2][1] - eff[j1][3]
-                                if (
-                                    eff[j1][3] <= y0
-                                    and y1 <= eff[j2][1]
-                                    and gap <= 2.4 * hm
-                                    and min(y0 - eff[j1][3], eff[j2][1] - y1) <= 0.7 * hm
-                                ):
+                                if eff[j1][3] <= y0 and y1 <= eff[j2][1] and gap <= limit:
                                     return True
                     return False
 
