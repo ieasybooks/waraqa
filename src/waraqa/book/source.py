@@ -312,6 +312,31 @@ def _is_text_obj_visible(obj) -> bool:
     return True
 
 
+def _text_needs_render_check(obj) -> bool:
+    """Return True when painted text uses near-white, translucent, or non-RGB fill/stroke that may blend into paper."""
+    mode = int(pdfium_c.FPDFTextObj_GetTextRenderMode(obj))
+    fr, fg, fb, fa = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
+    sr, sg, sb, sa = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
+    ok_f = bool(
+        pdfium_c.FPDFPageObj_GetFillColor(obj, ctypes.byref(fr), ctypes.byref(fg), ctypes.byref(fb), ctypes.byref(fa))
+    )
+    ok_s = bool(
+        pdfium_c.FPDFPageObj_GetStrokeColor(obj, ctypes.byref(sr), ctypes.byref(sg), ctypes.byref(sb), ctypes.byref(sa))
+    )
+    fill_uncertain = (not ok_f) or fa.value < 255 or min(fr.value, fg.value, fb.value) >= 240
+    stroke_uncertain = (not ok_s) or sa.value < 255 or min(sr.value, sg.value, sb.value) >= 240
+    if mode in (int(pdfium_c.FPDF_TEXTRENDERMODE_FILL), int(pdfium_c.FPDF_TEXTRENDERMODE_FILL_CLIP)):
+        return fill_uncertain
+    if mode in (int(pdfium_c.FPDF_TEXTRENDERMODE_STROKE), int(pdfium_c.FPDF_TEXTRENDERMODE_STROKE_CLIP)):
+        return stroke_uncertain
+    if mode in (
+        int(pdfium_c.FPDF_TEXTRENDERMODE_FILL_STROKE),
+        int(pdfium_c.FPDF_TEXTRENDERMODE_FILL_STROKE_CLIP),
+    ):
+        return fill_uncertain and stroke_uncertain
+    return False
+
+
 def _text_obj_nonws_text(obj, tp) -> str:
     n_bytes = int(pdfium_c.FPDFTextObj_GetText(obj, tp, None, 0))
     if n_bytes <= 2:
@@ -539,7 +564,7 @@ def _analyze_visible_text(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, 
             if is_nonclip and _text_obj_nonws_count(obj, tp) > 0:
                 has_unstripped_nonclip = True
             continue
-        if in_zero_alpha_form or has_clip or idx in covered_indices:
+        if in_zero_alpha_form or has_clip or idx in covered_indices or _text_needs_render_check(obj):
             ambiguous.append((obj, rect, is_nonclip))
             continue
         n_chars = _text_obj_nonws_count(obj, tp)

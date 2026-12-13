@@ -3582,3 +3582,60 @@ def test_visible_text_coverage_grid_avoids_quadratic_intersection_scans(tmp_path
         assert src_mod._visible_text_char_count(doc[0]) == 2 * n
     # Only object clipping calls occur; never N*N = 160,000 text-vs-margin-art checks.
     assert calls < 10 * n, f"expected O(N) rect checks, got {calls}"
+
+
+def test_white_on_white_text_is_invisible_while_white_on_dark_stays_visible(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book import source as src_mod
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+
+    def _run(name: str, extra_ops: bytes, height: int = 300):
+        image = Image.new("L", (400, height), 255)
+        top = (600 - height) // 2
+        ImageDraw.Draw(image).text((25, 200 - top), "REAL SCAN", 0, font=ImageFont.load_default(size=36))
+        ys, xs = np.nonzero(np.asarray(image) < 150)
+        box = (int(xs.min()), int(ys.min()) + top, int(xs.max()) + 1, int(ys.max()) + top + 1)
+        pdf_path = tmp_path / f"{name}.pdf"
+        with pikepdf.Pdf.new() as doc:
+            p = doc.add_blank_page(page_size=(400, 600))
+            im_stream = doc.make_stream(
+                image.tobytes(),
+                Type=Name.XObject,
+                Subtype=Name.Image,
+                ColorSpace=Name.DeviceGray,
+                BitsPerComponent=8,
+                Width=400,
+                Height=height,
+            )
+            p.Resources = Dictionary(
+                XObject=Dictionary(Im=im_stream),
+                Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+            )
+            display = f"q 400 0 0 {height} 0 {top} cm /Im Do Q ".encode()
+            p.Contents = doc.make_stream(display + extra_ops)
+            doc.save(pdf_path)
+        item = next(src_mod.iter_pages(pdf_path))
+        with closing(pdfium.PdfDocument(pdf_path)) as d:
+            vis_count, _, residual = src_mod._analyze_visible_text(d[0])
+        line = Line(tuple(round(c * item.source.scale) for c in box), "REAL SCAN", "REAL SCAN")
+        pg = Page("p0001", *item.image.size, [line], [0], [], [], source=item.source)
+        out_pdf = tmp_path / f"{name}_out.pdf"
+        written = write_searchable_pdf([pg], tmp_path, out_pdf)
+        out_txt = ""
+        if written:
+            with closing(pdfium.PdfDocument(out_pdf)) as out_doc:
+                out_txt = out_doc[0].get_textpage().get_text_bounded().strip()
+        return vis_count, residual, item.source.has_text, written, out_txt
+
+    white_txt = b"q 1 g BT /F1 19 Tf 25 520 Td 0 Tr (STALE OLD OCR OF EARLIER EDITION) Tj ET Q "
+    # 1. White text on white margin (half-page & full-page) must be treated as invisible and stripped.
+    assert _run("white_part", white_txt, height=300) == (0, True, False, 1, "REAL SCAN")
+    assert _run("white_full", white_txt, height=600) == (0, True, False, 1, "REAL SCAN")
+    # 2. White text over a dark background banner remains genuinely visible.
+    dark_bg = b"q 0 g 0 510 400 50 re f Q "
+    assert _run("white_on_dark", dark_bg + white_txt, height=300) == (27, False, True, 0, "")
