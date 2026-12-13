@@ -154,30 +154,22 @@ def _clip_path_bounds(
     return acc
 
 
-def _is_zero_opacity_form(obj) -> bool:
-    """Return True when a Form XObject (including a Transparency Group) paints with zero opacity."""
+def _form_has_zero_fill_alpha(obj) -> bool:
+    """Return True when a Form XObject is entered with zero non-stroking alpha (``ca == 0``)."""
     fr, fg, fb, fa = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
-    sr, sg, sb, sa = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
     ok_f = bool(
         pdfium_c.FPDFPageObj_GetFillColor(obj, ctypes.byref(fr), ctypes.byref(fg), ctypes.byref(fb), ctypes.byref(fa))
     )
-    if not ok_f or fa.value != 0:
-        return False
-    ok_s = bool(
-        pdfium_c.FPDFPageObj_GetStrokeColor(obj, ctypes.byref(sr), ctypes.byref(sg), ctypes.byref(sb), ctypes.byref(sa))
-    )
-    if not ok_s or sa.value == 0:
-        return True
-    return bool(pdfium_c.FPDFPageObj_HasTransparency(obj))
+    return ok_f and fa.value == 0
 
 
-def _iter_page_objects_with_bounds(
+def _iter_page_objects_info(
     page: pdfium.PdfPage,
     obj_type: int,
     *,
     max_depth: int = 8,
-) -> Iterator[tuple[object, tuple[float, float, float, float]]]:
-    """Yield ``(raw_pageobj, (x0, y0, x1, y1))`` in page user space, composing Form CTMs, opacity, and clips."""
+) -> Iterator[tuple[object, tuple[float, float, float, float], bool]]:
+    """Yield ``(raw_pageobj, (x0, y0, x1, y1), in_zero_alpha_form)`` in page user space."""
     identity = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
     bx0, by0, bx1, by1 = page.get_bbox()
     page_clip: tuple[float, float, float, float] = (min(bx0, bx1), min(by0, by1), max(bx0, bx1), max(by0, by1))
@@ -186,15 +178,17 @@ def _iter_page_objects_with_bounds(
         obj,
         parent_m: tuple[float, float, float, float, float, float],
         parent_clip: tuple[float, float, float, float] | None,
+        in_zero_alpha_form: bool,
         depth: int,
     ):
         otype = int(pdfium_c.FPDFPageObj_GetType(obj))
         if otype == int(pdfium_c.FPDF_PAGEOBJ_FORM):
-            if depth >= max_depth or _is_zero_opacity_form(obj):
+            if depth >= max_depth:
                 return
             form_clip = _intersect_rects(parent_clip, _clip_path_bounds(obj, parent_m))
             if _is_empty_rect(form_clip):
                 return
+            child_zero_alpha = in_zero_alpha_form or _form_has_zero_fill_alpha(obj)
             m = pdfium_c.FS_MATRIX()
             if not pdfium_c.FPDFPageObj_GetMatrix(obj, ctypes.byref(m)):
                 return
@@ -211,7 +205,7 @@ def _iter_page_objects_with_bounds(
             for idx in range(n_sub):
                 sub = pdfium_c.FPDFFormObj_GetObject(obj, idx)
                 if sub:
-                    yield from _walk(sub, composed, form_clip, depth + 1)
+                    yield from _walk(sub, composed, form_clip, child_zero_alpha, depth + 1)
         elif otype == obj_type:
             left = ctypes.c_float()
             bottom = ctypes.c_float()
@@ -234,13 +228,24 @@ def _iter_page_objects_with_bounds(
             clipped = _intersect_rects(obj_rect, effective_clip)
             if clipped is None or _is_empty_rect(clipped):
                 return
-            yield obj, clipped
+            yield obj, clipped, in_zero_alpha_form
 
     n_objs = int(pdfium_c.FPDFPage_CountObjects(page))
     for i in range(n_objs):
         obj = pdfium_c.FPDFPage_GetObject(page, i)
         if obj:
-            yield from _walk(obj, identity, page_clip, 0)
+            yield from _walk(obj, identity, page_clip, False, 0)
+
+
+def _iter_page_objects_with_bounds(
+    page: pdfium.PdfPage,
+    obj_type: int,
+    *,
+    max_depth: int = 8,
+) -> Iterator[tuple[object, tuple[float, float, float, float]]]:
+    """Yield ``(raw_pageobj, (x0, y0, x1, y1))`` in page user space, composing Form CTMs and clips."""
+    for obj, rect, _ in _iter_page_objects_info(page, obj_type, max_depth=max_depth):
+        yield obj, rect
 
 
 def _is_text_obj_visible(obj) -> bool:
@@ -273,24 +278,102 @@ def _is_text_obj_visible(obj) -> bool:
     return True
 
 
-def _visible_text_char_count(page: pdfium.PdfPage) -> int:
-    """Count non-whitespace characters belonging to visible (painted, non-zero-opacity) text objects."""
+def _text_obj_nonws_count(obj, tp) -> int:
+    n_bytes = int(pdfium_c.FPDFTextObj_GetText(obj, tp, None, 0))
+    if n_bytes <= 2:
+        return 0
+    buf = (ctypes.c_ushort * (n_bytes // 2))()
+    written = int(pdfium_c.FPDFTextObj_GetText(obj, tp, buf, n_bytes))
+    if written <= 2:
+        return 0
+    text = ctypes.string_at(buf, written - 2).decode("utf-16-le", errors="ignore")
+    return sum(1 for ch in text if not ch.isspace())
+
+
+def _page_rect_to_device_box(
+    page: pdfium.PdfPage,
+    img_w: int,
+    img_h: int,
+    rect: tuple[float, float, float, float],
+) -> tuple[int, int, int, int]:
+    x0, y0, x1, y1 = rect
+    dxs: list[int] = []
+    dys: list[int] = []
+    dx, dy = ctypes.c_int(), ctypes.c_int()
+    for px, py in ((x0, y0), (x0, y1), (x1, y0), (x1, y1)):
+        pdfium_c.FPDF_PageToDevice(page, 0, 0, img_w, img_h, 0, px, py, ctypes.byref(dx), ctypes.byref(dy))
+        dxs.append(dx.value)
+        dys.append(dy.value)
+    return (
+        max(0, min(dxs)),
+        max(0, min(dys)),
+        min(img_w, max(dxs) + 1),
+        min(img_h, max(dys) + 1),
+    )
+
+
+def _rendered_text_diff_mask(page: pdfium.PdfPage, candidate_objs: Sequence[object]) -> np.ndarray:
+    """Render ``page`` with and without ``candidate_objs`` painted, returning a boolean mask of changed pixels."""
+    w, h = page.get_size()
+    probe_scale = min(2.0, 1600.0 / max(1.0, max(w, h)))
+    before = np.asarray(page.render(scale=probe_scale).to_pil().convert("RGB"))
+    saved: list[tuple[object, int]] = []
+    try:
+        for obj in candidate_objs:
+            tr = int(pdfium_c.FPDFTextObj_GetTextRenderMode(obj))
+            saved.append((obj, tr))
+            if tr in (0, 1, 2):
+                pdfium_c.FPDFTextObj_SetTextRenderMode(obj, int(pdfium_c.FPDF_TEXTRENDERMODE_INVISIBLE))
+            elif tr in (4, 5, 6):
+                pdfium_c.FPDFTextObj_SetTextRenderMode(obj, int(pdfium_c.FPDF_TEXTRENDERMODE_CLIP))
+        after = np.asarray(page.render(scale=probe_scale).to_pil().convert("RGB"))
+    finally:
+        for obj, tr in saved:
+            pdfium_c.FPDFTextObj_SetTextRenderMode(obj, tr)
+    return np.any(before != after, axis=-1)
+
+
+def _visible_text_stats(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, float, float, float]]]:
+    """Return ``(visible_nonws_chars, visible_text_boxes)`` for ``page``, handling plain vs transparency-group forms."""
     tp = page.get_textpage()
     if tp.count_chars() == 0:
-        return 0
+        return 0, []
     count = 0
-    for obj, _ in _iter_page_objects_with_bounds(page, int(pdfium_c.FPDF_PAGEOBJ_TEXT), max_depth=8):
+    boxes: list[tuple[float, float, float, float]] = []
+    ambiguous: list[tuple[object, tuple[float, float, float, float]]] = []
+    for obj, rect, in_zero_alpha_form in _iter_page_objects_info(page, int(pdfium_c.FPDF_PAGEOBJ_TEXT), max_depth=8):
         if not _is_text_obj_visible(obj):
             continue
-        n_bytes = int(pdfium_c.FPDFTextObj_GetText(obj, tp, None, 0))
-        if n_bytes <= 2:
+        if in_zero_alpha_form:
+            ambiguous.append((obj, rect))
             continue
-        buf = (ctypes.c_ushort * (n_bytes // 2))()
-        written = int(pdfium_c.FPDFTextObj_GetText(obj, tp, buf, n_bytes))
-        if written <= 2:
-            continue
-        text = ctypes.string_at(buf, written - 2).decode("utf-16-le", errors="ignore")
-        count += sum(1 for ch in text if not ch.isspace())
+        n_chars = _text_obj_nonws_count(obj, tp)
+        if n_chars > 0:
+            count += n_chars
+            if rect[2] > rect[0] and rect[3] > rect[1]:
+                boxes.append(rect)
+
+    if ambiguous:
+        # Plain Form XObjects can reset opacity or paint strokes under ca=0 while Transparency Groups
+        # with ca=0 composite invisibly; render-diff verifies which candidate text objects actually paint.
+        diff_mask = _rendered_text_diff_mask(page, [obj for obj, _ in ambiguous])
+        if diff_mask.any():
+            ih, iw = diff_mask.shape
+            for obj, rect in ambiguous:
+                dx0, dy0, dx1, dy1 = _page_rect_to_device_box(page, iw, ih, rect)
+                if dx1 <= dx0 or dy1 <= dy0 or not diff_mask[dy0:dy1, dx0:dx1].any():
+                    continue
+                n_chars = _text_obj_nonws_count(obj, tp)
+                if n_chars > 0:
+                    count += n_chars
+                    if rect[2] > rect[0] and rect[3] > rect[1]:
+                        boxes.append(rect)
+    return count, boxes
+
+
+def _visible_text_char_count(page: pdfium.PdfPage) -> int:
+    """Count non-whitespace characters belonging to visible (painted, non-zero-opacity) text objects."""
+    count, _ = _visible_text_stats(page)
     return count
 
 

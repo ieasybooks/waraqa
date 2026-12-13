@@ -2794,3 +2794,58 @@ def test_searchable_pdf_honors_transparency_group_entry_semantics(tmp_path: Path
             txt = d_out[0].get_textpage().get_text_bounded()
         assert int(np.any(raw != got, axis=-1).sum()) == 0
         assert "STALE" not in txt and "REAL SCAN" in txt
+
+
+def test_plain_forms_under_zero_fill_alpha_are_not_pruned_as_invisible(tmp_path: Path):
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Array, Dictionary, Name
+
+    from waraqa.book.searchable_pdf import _visible_text_boxes
+    from waraqa.book.source import _visible_text_char_count, iter_pages
+
+    def make_case(name: str, *, group: bool, fill: float, stroke: float, tr: int, form_start: bytes = b"") -> Path:
+        path = tmp_path / f"{name}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            p = pdf.add_blank_page(page_size=(400, 600))
+            fonts = Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+            gs = Dictionary(GS=Dictionary(ca=fill, CA=stroke), Reset=Dictionary(ca=1, CA=1))
+            form = pdf.make_stream(
+                form_start + f" BT /F1 15 Tf 26 375 Td {tr} Tr (VISIBLE DIGITAL BODY TEXT HERE) Tj ET".encode(),
+                Type=Name.XObject,
+                Subtype=Name.Form,
+                BBox=Array([0, 0, 400, 600]),
+            )
+            form.Resources = Dictionary(Font=fonts, ExtGState=gs)
+            if group:
+                form.Group = Dictionary(S=Name.Transparency, CS=Name.DeviceRGB)
+            p.Resources = Dictionary(XObject=Dictionary(Fm=form), ExtGState=gs, Font=fonts)
+            p.Contents = pdf.make_stream(b"q /GS gs /Fm Do Q")
+            pdf.save(path)
+        return path
+
+    # Plain forms that restore opacity or paint opaque strokes under ca=0 are visible digital text.
+    for name, kwargs in (
+        ("plain_override", {"group": False, "fill": 0, "stroke": 0, "tr": 0, "form_start": b"/Reset gs"}),
+        ("plain_stroke", {"group": False, "fill": 0, "stroke": 1, "tr": 1}),
+        ("group_stroke_alpha", {"group": True, "fill": 1, "stroke": 0, "tr": 1}),
+    ):
+        pdf_path = make_case(name, **kwargs)
+        src = next(iter_pages(pdf_path))
+        assert src.source is not None and src.source.has_text is True, f"{name} should be digital"
+        with pdfium.PdfDocument(pdf_path) as doc:
+            assert _visible_text_char_count(doc[0]) == 26
+        assert len(_visible_text_boxes(str(pdf_path), 0)) == 1
+
+    # Transparency groups entered with ca=0 composite invisibly even with internal /Reset gs or outer CA=1.
+    for name, kwargs in (
+        ("group_zero", {"group": True, "fill": 0, "stroke": 0, "tr": 0}),
+        ("group_inner_reset", {"group": True, "fill": 0, "stroke": 0, "tr": 0, "form_start": b"/Reset gs"}),
+        ("group_fill_zero_stroke_opaque", {"group": True, "fill": 0, "stroke": 1, "tr": 0}),
+    ):
+        pdf_path = make_case(name, **kwargs)
+        src = next(iter_pages(pdf_path))
+        assert src.source is not None and src.source.has_text is False, f"{name} should stay invisible"
+        with pdfium.PdfDocument(pdf_path) as doc:
+            assert _visible_text_char_count(doc[0]) == 0
+        assert _visible_text_boxes(str(pdf_path), 0) == []
