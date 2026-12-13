@@ -156,12 +156,15 @@ def heading_levels(toc: Sequence[TocEntry]) -> dict[str, int]:
 # ---------------------------------------------------------------- Markdown
 
 _MD_SPECIAL = re.compile(r"([\\`*_\[\]<>|])")
-_MD_BLOCK_START = re.compile(r"^(\s*)([#>+\-=]|[0-9]+[.)])")
+_MD_BLOCK_START = re.compile(r"^(\s*)(?:([#>+\-=])|([0-9]+)([.)]))")
 
 
 def _md(text: str) -> str:
     text = _MD_SPECIAL.sub(r"\\\1", " ".join(text.split()))
-    return _MD_BLOCK_START.sub(lambda m: m.group(1) + "\\" + m.group(2), text)
+    return _MD_BLOCK_START.sub(
+        lambda m: f"{m.group(1)}\\{m.group(2)}" if m.group(2) else f"{m.group(1)}{m.group(3)}\\{m.group(4)}",
+        text,
+    )
 
 
 def markdown(items: Sequence[Block], levels: dict[str, int] | None = None, title: str | None = None) -> str:

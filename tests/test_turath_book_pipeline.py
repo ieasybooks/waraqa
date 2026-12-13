@@ -2141,3 +2141,19 @@ def test_resolve_model_paths_never_falls_back_reader_to_auxiliary_hub(monkeypatc
     resolved = resolve_model_paths(version="v1", repo_id="ieasybooks-org/waraqa", aux_repo_id="iw4p/ketab-ocr")
     assert resolved.reader == "/fake/ieasybooks-org/waraqa/models/v1.onnx"
     assert resolved.lines == "/fake/iw4p/ketab-ocr/book/lines.onnx"
+
+
+def test_markdown_escapes_list_delimiter_not_digits():
+    from waraqa.book.export import Block, markdown
+
+    md = markdown(
+        [
+            Block("paragraph", text="1. مثال أول"),
+            Block("paragraph", text="12) مثال ثان"),
+            Block("paragraph", text="# ليس عنوانا"),
+        ]
+    )
+    assert "1\\. مثال أول" in md
+    assert "\\1." not in md
+    assert "12\\) مثال ثان" in md
+    assert "\\# ليس عنوانا" in md
