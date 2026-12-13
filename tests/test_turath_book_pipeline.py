@@ -9102,3 +9102,68 @@ def test_slanted_rule_filter_preserves_tall_scanned_digits_in_gaps_and_margins(t
             with closing(pdfium.PdfDocument(out_pdf)) as doc:
                 extracted = doc[0].get_textpage().get_text_bounded()
             assert d in extracted, (d, hidden, extracted)
+
+
+def test_overlap_area_and_span_shortcuts_preserve_scanned_outer_suffixes(tmp_path: Path):
+    from contextlib import closing
+
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    font_path = Path("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
+
+    def _font(px: int):
+        return ImageFont.truetype(str(font_path), px) if font_path.is_file() else ImageFont.load_default(size=px)
+
+    cases = [
+        # (tag, label, digit, font_pt, digit_x, low, high)
+        ("area_abc_9", "ABC", "9", 36, 224, 305, 697),
+        ("area_abc_8", "ABC", "8", 36, 224, 305, 697),
+        ("span_iii_1_319", "I I I", "1", 32, 186, 319, 567),
+        ("span_iii_1_320", "I I I", "1", 32, 186, 320, 567),
+        ("span_iii_9_340", "I I I", "9", 38, 188, 340, 585),
+    ]
+    for tag, label, d, fs, dx, low, high in cases:
+        for hidden in (False, True):
+            pdf_path = tmp_path / f"{tag}_{int(hidden)}.pdf"
+            im = Image.new("L", (1200, 1800), 255)
+            ImageDraw.Draw(im).text((dx * 3, 55 * 3), d, 0, anchor="ls", font=_font(fs * 3))
+            ops = (
+                "q 400 0 0 600 0 0 cm /Im Do Q "
+                "q 0.65 g 118 539 70 47 re f Q "
+                f"q 0 g BT /F1 48 Tf 120 545 Td ({label}) Tj ET Q "
+            )
+            if hidden:
+                ops += "q 1 g BT /F1 12 Tf 25 350 Td (HIDDEN OCR) Tj ET Q"
+            with pikepdf.Pdf.new() as pdf:
+                pg = pdf.add_blank_page(page_size=(400, 600))
+                img = pdf.make_stream(
+                    im.tobytes(),
+                    Type=Name.XObject,
+                    Subtype=Name.Image,
+                    ColorSpace=Name.DeviceGray,
+                    BitsPerComponent=8,
+                    Width=1200,
+                    Height=1800,
+                )
+                pg.Resources = Dictionary(
+                    XObject=Dictionary(Im=img),
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                )
+                pg.Contents = pdf.make_stream(ops.encode())
+                pdf.save(pdf_path)
+
+            it = next(iter_pages(pdf_path))
+            assert it.source is not None and it.source.scan
+            ocr = f"{label} {d}"
+            page = Page("p0001", *it.image.size, [Line((low, 33, high, 175), ocr, ocr)], [0], [], [], source=it.source)
+            out_pdf = tmp_path / f"out_{pdf_path.name}"
+            assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+            with closing(pdfium.PdfDocument(out_pdf)) as doc:
+                extracted = doc[0].get_textpage().get_text_bounded()
+            assert d in extracted, (tag, hidden, extracted)
