@@ -154,9 +154,12 @@ _WORKER_MODELS: Models | None = None
 
 def _worker_init(paths: ModelPaths) -> None:
     global _WORKER_MODELS
+    import cv2
+
     os.environ["OMP_NUM_THREADS"] = "1"
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
     os.environ["MKL_NUM_THREADS"] = "1"
+    cv2.setNumThreads(1)
     _WORKER_MODELS = load_models_from_paths(paths, threads=1)
 
 

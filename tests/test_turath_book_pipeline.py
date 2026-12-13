@@ -2157,3 +2157,17 @@ def test_markdown_escapes_list_delimiter_not_digits():
     assert "\\1." not in md
     assert "12\\) مثال ثان" in md
     assert "\\# ليس عنوانا" in md
+
+
+def test_worker_init_caps_opencv_threads(monkeypatch):
+    import importlib
+
+    import cv2
+
+    conv = importlib.import_module("waraqa.book.convert")
+    called_threads: list[int] = []
+    monkeypatch.setattr(cv2, "setNumThreads", lambda n: called_threads.append(n))
+    monkeypatch.setattr(conv, "load_models_from_paths", lambda paths, threads=None: ("stub", threads))
+    conv._worker_init(conv.ModelPaths("r", "l", "la", "c"))
+    assert called_threads == [1]
+    assert conv._WORKER_MODELS == ("stub", 1)
