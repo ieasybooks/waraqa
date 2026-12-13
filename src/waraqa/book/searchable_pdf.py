@@ -120,7 +120,8 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
             pdf_page = out.pages[-1]
             vb = _visible_box(pdf_page)
             pdf_rot = _page_rotation(pdf_page)
-            runs = _runs(page, src.scale)
+            runs_with_full = _runs_with_full_boxes(page, src.scale)
+            runs = [(box, text) for box, _full, text in runs_with_full]
             native_runs: list[
                 tuple[
                     list[float],
@@ -137,7 +138,7 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
                 gap_ink_checker = _make_gap_ink_checker(src.pdf, src.index, vb, pdf_rot)
                 native_spans: list[tuple[tuple[float, float, float, float], str]] | None = None
                 filtered_runs: list[tuple[list[float], str]] = []
-                for box, text in runs:
+                for box, full_box, text in runs_with_full:
                     if _overlaps_visible_text(
                         box,
                         vb,
@@ -145,6 +146,7 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
                         pdf_rot,
                         existing_visible,
                         gap_has_ink=gap_ink_checker,
+                        full_box=full_box,
                     ):
                         continue
                     if native_spans is None:
@@ -162,6 +164,7 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
                         existing_visible,
                         native_spans,
                         gap_has_ink=gap_ink_checker,
+                        full_box=full_box,
                     )
                     filtered_runs.append((trimmed_box, trimmed_text))
                 runs = filtered_runs
@@ -621,12 +624,12 @@ def _strip_stream_and_forms(
     return pikepdf.unparse_content_stream(filtered), new_res
 
 
-def _runs(page: Page, scale: float) -> list[tuple[list[float], str]]:
-    """Return text runs in rotated-image pixel coordinates scaled to PDF points."""
+def _runs_with_full_boxes(page: Page, scale: float) -> list[tuple[list[float], list[float], str]]:
+    """Return ``(placement_box, full_detected_box, text)`` runs in rotated-image PDF points."""
     order = list(page.order) + [i for i in range(len(page.lines)) if i not in set(page.order)]
     heights = sorted(x.box[3] - x.box[1] for x in page.lines) or [10]
     band = 0.5 * heights[len(heights) // 2]
-    runs = []
+    runs: list[tuple[list[float], list[float], str]] = []
     for line in (page.lines[i] for i in order):
         if not line.visual:
             continue
@@ -638,11 +641,17 @@ def _runs(page: Page, scale: float) -> list[tuple[list[float], str]]:
             x1 / scale,
             (middle + band / 2) / scale,
         ]
+        full_box = [x0 / scale, y0 / scale, x1 / scale, y1 / scale]
         text = line.visual
         if text.endswith("-"):
             text = text[:-1] + "‐"
-        runs.append((box, text))
+        runs.append((box, full_box, text))
     return runs
+
+
+def _runs(page: Page, scale: float) -> list[tuple[list[float], str]]:
+    """Return text runs in rotated-image pixel coordinates scaled to PDF points."""
+    return [(box, text) for box, _full, text in _runs_with_full_boxes(page, scale)]
 
 
 def _q_stack_balance(page: pikepdf.Page) -> tuple[int, int]:
@@ -1188,6 +1197,7 @@ def _overlaps_visible_text(
     existing_boxes: list[tuple[float, float, float, float]],
     *,
     gap_has_ink: Callable[[tuple[float, float, float, float], bool], bool] | None = None,
+    full_box: list[float] | None = None,
 ) -> bool:
     """Return True when ``box`` overlaps existing visible PDF text strongly enough to avoid duplication."""
     from .source import _rect_union_area
@@ -1283,8 +1293,18 @@ def _overlaps_visible_text(
             return False
         run_lo, run_hi = (rx0, rx1) if horizontal else (ry0, ry1)
         run_c0, run_c1 = (ry0, ry1) if horizontal else (rx0, rx1)
-        return _margin_has_scan_ink(run_lo, cov_lo, run_c0, run_c1, ref_ht) or _margin_has_scan_ink(
-            cov_hi, run_hi, run_c0, run_c1, ref_ht
+        native_c0 = min(run_c0, *(m[2] for m in merged)) if merged else run_c0
+        native_c1 = max(run_c1, *(m[3] for m in merged)) if merged else run_c1
+        bands: list[tuple[float, float]] = [(native_c0, native_c1)]
+        if full_box is not None:
+            fx0, fy0, fx1, fy1 = _run_user_box(full_box, visible_box, rotation, pdf_rotation)
+            fc0, fc1 = (fy0, fy1) if horizontal else (fx0, fx1)
+            full_c = (min(native_c0, fc0), max(native_c1, fc1))
+            if full_c != (native_c0, native_c1):
+                bands.append(full_c)
+        return any(
+            _margin_has_scan_ink(run_lo, cov_lo, c0, c1, ref_ht) or _margin_has_scan_ink(cov_hi, run_hi, c0, c1, ref_ht)
+            for c0, c1 in bands
         )
 
     # Require genuine unpadded overlap and blank intervening/outer regions before applying the area shortcut so
@@ -1370,6 +1390,7 @@ def _trim_covered_ocr_run(
     native_spans: Sequence[tuple[tuple[float, float, float, float], str]],
     *,
     gap_has_ink: Callable[[tuple[float, float, float, float], bool], bool] | None = None,
+    full_box: list[float] | None = None,
 ) -> tuple[list[float], str]:
     """Trim an OCR run to its uncovered outer margin when native text already covers and matches the other side."""
     if gap_has_ink is None or not native_spans or not existing_boxes:
@@ -1409,25 +1430,37 @@ def _trim_covered_ocr_run(
     cov_lo, cov_hi = merged[0][0], merged[-1][1]
     run_lo, run_hi = (rx0, rx1) if horizontal else (ry0, ry1)
     run_c0, run_c1 = (ry0, ry1) if horizontal else (rx0, rx1)
+    native_c0 = min(run_c0, *(m[2] for m in merged))
+    native_c1 = max(run_c1, *(m[3] for m in merged))
+    margin_bands: list[tuple[float, float]] = [(native_c0, native_c1)]
+    if full_box is not None:
+        fx0, fy0, fx1, fy1 = _run_user_box(full_box, visible_box, rotation, pdf_rotation)
+        fc0, fc1 = (fy0, fy1) if horizontal else (fx0, fx1)
+        full_c = (min(native_c0, fc0), max(native_c1, fc1))
+        if full_c != (native_c0, native_c1):
+            margin_bands.append(full_c)
 
-    def _margin_ink(m0: float, m1: float) -> bool:
+    def _margin_ink_in_band(m0: float, m1: float, c0: float, c1: float) -> bool:
         if m1 - m0 <= 2.0:
             return False
         win = max(ref_ht, 12.0)
         if m1 - m0 <= win * 1.25:
-            rect = (m0, run_c0, m1, run_c1) if horizontal else (run_c0, m0, run_c1, m1)
+            rect = (m0, c0, m1, c1) if horizontal else (c0, m0, c1, m1)
             return gap_has_ink(rect, horizontal)
         pos = m0
         stride = max(6.0, 0.5 * win)
         while pos < m1 - 2.0:
             hi_pos = min(m1, pos + win)
-            rect = (pos, run_c0, hi_pos, run_c1) if horizontal else (run_c0, pos, run_c1, hi_pos)
+            rect = (pos, c0, hi_pos, c1) if horizontal else (c0, pos, c1, hi_pos)
             if gap_has_ink(rect, horizontal):
                 return True
             if hi_pos >= m1:
                 break
             pos += stride
         return False
+
+    def _margin_ink(m0: float, m1: float) -> bool:
+        return any(_margin_ink_in_band(m0, m1, c0, c1) for c0, c1 in margin_bands)
 
     lo_ink = _margin_ink(run_lo, cov_lo)
     hi_ink = _margin_ink(cov_hi, run_hi)

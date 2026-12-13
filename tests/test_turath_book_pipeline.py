@@ -9578,3 +9578,78 @@ def test_shorter_straight_vertical_and_slanted_dividers_do_not_duplicate_native_
                     extracted = doc[0].get_textpage().get_text_bounded()
                 assert extracted.count("PART TWO") == 1, (pad, offset, hidden, extracted)
                 assert "REAL SCAN" in extracted, (pad, offset, hidden, extracted)
+
+
+def test_outer_margin_ink_check_uses_local_line_and_native_height_despite_small_body_lines(tmp_path: Path):
+    from contextlib import closing
+
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    font_path = Path("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
+
+    def _font(px: int):
+        return ImageFont.truetype(str(font_path), px) if font_path.is_file() else ImageFont.load_default(size=px)
+
+    for baseline in (55, 32):
+        for hidden in (False, True):
+            pdf_path = tmp_path / f"small_body_suffix_{baseline}_{int(hidden)}.pdf"
+            im = Image.new("L", (1200, 1800), 255)
+            draw = ImageDraw.Draw(im)
+            draw.text((220 * 3, baseline * 3), "9", 0, anchor="ls", font=_font(18 * 3))
+            extras: list[Line] = []
+            body_font = _font(36)
+            for u in (120, 150, 180, 210, 240):
+                draw.text((80 * 3, u * 3), "A SMALLER SCANNED LINE", 0, anchor="ls", font=body_font)
+                extras.append(
+                    Line(
+                        (
+                            round(76 * 200 / 72),
+                            round((u - 12) * 200 / 72),
+                            round(255 * 200 / 72),
+                            round((u + 3) * 200 / 72),
+                        ),
+                        "A SMALLER SCANNED LINE",
+                        "A SMALLER SCANNED LINE",
+                    )
+                )
+            ops = (
+                "q 400 0 0 600 0 0 cm /Im Do Q "
+                "q 0.65 g 118 539 70 47 re f Q "
+                "q 0 g BT /F1 48 Tf 120 545 Td (ABC) Tj ET Q "
+            )
+            if hidden:
+                ops += "q 1 g BT /F1 12 Tf 25 350 Td (HIDDEN OCR) Tj ET Q"
+            with pikepdf.Pdf.new() as pdf:
+                pg = pdf.add_blank_page(page_size=(400, 600))
+                img = pdf.make_stream(
+                    im.tobytes(),
+                    Type=Name.XObject,
+                    Subtype=Name.Image,
+                    ColorSpace=Name.DeviceGray,
+                    BitsPerComponent=8,
+                    Width=1200,
+                    Height=1800,
+                )
+                pg.Resources = Dictionary(
+                    XObject=Dictionary(Im=img),
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                )
+                pg.Contents = pdf.make_stream(ops.encode())
+                pdf.save(pdf_path)
+
+            it = next(iter_pages(pdf_path))
+            assert it.source is not None and it.source.scan
+            lines = [Line((305, 33, 680, 175), "ABC 9", "ABC 9"), *extras]
+            page = Page("p0001", *it.image.size, lines, list(range(len(lines))), [], [], source=it.source)
+            out_pdf = tmp_path / f"out_{pdf_path.name}"
+            assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+            with closing(pdfium.PdfDocument(out_pdf)) as doc:
+                extracted = doc[0].get_textpage().get_text_bounded()
+            assert "9" in extracted, (baseline, hidden, extracted)
+            assert extracted.count("ABC") == 1, (baseline, hidden, extracted)
