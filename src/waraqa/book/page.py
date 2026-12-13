@@ -52,15 +52,18 @@ def flow_run_metadata(
     runs: list[list[int]] = []
     prev_y0: int | None = None
     prev_h = 0
+    prev_heading = False
     for i in flow_indices:
         box = lines[i].box
-        if not runs or (prev_y0 is not None and box[1] < prev_y0 - 0.5 * max(prev_h, 1)):
+        is_heading = lines[i].role == Role.HEADING
+        if not runs or is_heading or prev_heading or (prev_y0 is not None and box[1] < prev_y0 - 0.5 * max(prev_h, 1)):
             runs.append([i])
         else:
             runs[-1].append(i)
         line_to_run[i] = len(runs) - 1
         prev_y0 = box[1]
         prev_h = max(box[3] - box[1], 1)
+        prev_heading = is_heading
     bounds = [
         (
             min(lines[idx].box[0] for idx in run),

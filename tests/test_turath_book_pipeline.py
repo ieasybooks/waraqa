@@ -2701,6 +2701,46 @@ def test_portrait_multicolumn_table_figure_and_spread_footnote_preserve_order():
         _NoCouplets(),
     ).page
     assert spread_fn.text.splitlines() == ["R1", "R2", "R3", "NOTE", "L1", "L2", "CELL", "L3"]
+    spread_html = BookRenderer().render([spread_fn])[0]
+    assert (
+        spread_html.index("R3")
+        < spread_html.index('<aside class="fn">NOTE</aside>')
+        < spread_html.index("L1")
+        < spread_html.index("<td>CELL</td>")
+        < spread_html.index("L3")
+    )
+
+    # Centered or full-width headings above portrait two-column layouts must not widen column bounds.
+    for heading_box, region_box in (
+        ((450, 20, 740, 70), (440, 15, 750, 75)),
+        ((100, 30, 1100, 70), (80, 20, 1120, 80)),
+    ):
+        for label in ("table", "picture"):
+            pg_h = build_page(
+                "p3",
+                Image.new("L", (1200, 1600), 255),
+                Detections(
+                    [*boxes, heading_box],
+                    [*texts, "HEAD"],
+                    [*texts, "HEAD"],
+                    set(),
+                    [
+                        Region(label, (30, 260, 510, 340), score=0.9),
+                        Region("section_header", region_box, score=0.9),
+                    ],
+                ),
+                _NoCouplets(),
+            ).page
+            assert pg_h.order == [7, 0, 1, 2, 3, 4, 5, 6], f"{label} {heading_box}: {pg_h.order}"
+            html_h = BookRenderer().render([pg_h])[0]
+            marker = "<td>CELL</td>" if label == "table" else "<figure>"
+            assert (
+                html_h.index("HEAD")
+                < html_h.index("R3")
+                < html_h.index("L2")
+                < html_h.index(marker)
+                < html_h.index("L3")
+            )
 
 
 def test_searchable_pdf_honors_transparency_group_entry_semantics(tmp_path: Path):

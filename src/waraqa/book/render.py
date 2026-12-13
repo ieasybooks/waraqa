@@ -170,6 +170,7 @@ class BookRenderer:
         flow_pos = {idx: pos for pos, idx in enumerate(flow_indices)}
         flow_boxes = [lines[idx].box for idx in flow_indices]
         prev_run: int | None = None
+        seen_side_note = False
         done: set[int] = set()
 
         def flush() -> None:
@@ -208,10 +209,16 @@ class BookRenderer:
                 continue
             if line.role == Role.MARGINALIA:
                 self._margin(line)
+                seen_side_note = True
                 continue
             if line.role == Role.FOOTNOTE:
                 self._note(line)
+                seen_side_note = True
                 continue
+            if seen_side_note:
+                close_code()
+                flush()
+                seen_side_note = False
             if line.role == Role.MATN:
                 close_code()
                 if self._flow.para:

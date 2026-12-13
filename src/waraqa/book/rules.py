@@ -596,19 +596,30 @@ def order_page(
     return order
 
 
-def _flow_runs(flow: list[int], boxes: Boxes) -> list[tuple[list[int], float, float]]:
-    """Split ``flow`` into monotonic-y column runs returning ``(positions, min_x0, max_x2)``."""
+def _flow_runs(
+    flow: list[int],
+    boxes: Boxes,
+    roles: Mapping[int, Role] | None = None,
+) -> list[tuple[list[int], float, float]]:
+    """Split ``flow`` into monotonic-y column runs returning ``(positions, min_x0, max_x2)``.
+
+    Section headings start/end their own runs so centered or full-width headings above a
+    multi-column section cannot widen a single column's horizontal bounds into another column.
+    """
     runs: list[list[int]] = []
     prev_y0: float | None = None
     prev_h = 0.0
+    prev_heading = False
     for pos, idx in enumerate(flow):
         b = boxes[idx]
-        if not runs or (prev_y0 is not None and b[1] < prev_y0 - 0.5 * max(prev_h, 1.0)):
+        is_heading = roles is not None and roles.get(idx) == Role.HEADING
+        if not runs or is_heading or prev_heading or (prev_y0 is not None and b[1] < prev_y0 - 0.5 * max(prev_h, 1.0)):
             runs.append([pos])
         else:
             runs[-1].append(pos)
         prev_y0 = b[1]
         prev_h = max(b[3] - b[1], 1.0)
+        prev_heading = is_heading
     return [(run, min(boxes[flow[p]][0] for p in run), max(boxes[flow[p]][2] for p in run)) for run in runs]
 
 
@@ -622,10 +633,11 @@ def _insert_out_of_flow_blocks(
     """Insert table/figure-text blocks into ``flow`` within their owning column/run."""
     if not kind_ids:
         return
-    # Group side-by-side tables/figures by column when flow has horizontally disjoint columns.
-    runs = _flow_runs(flow, boxes)
+    # Group side-by-side tables/figures by column when flow has horizontally disjoint prose columns.
+    runs = _flow_runs(flow, boxes, roles)
+    prose_runs = [(run, rx0, rx2) for run, rx0, rx2 in runs if not all(roles.get(flow[p]) == Role.HEADING for p in run)]
     disjoint_cols: list[tuple[float, float]] = []
-    for _, rx0, rx2 in runs:
+    for _, rx0, rx2 in prose_runs or runs:
         if not any(min(rx2, cx2) > max(rx0, cx0) for cx0, cx2 in disjoint_cols):
             disjoint_cols.append((rx0, rx2))
     if len(disjoint_cols) >= 2:
@@ -645,8 +657,23 @@ def _insert_out_of_flow_blocks(
             y0 = min(boxes[i][1] for i in block)
             bx0 = min(boxes[i][0] for i in block)
             bx2 = max(boxes[i][2] for i in block)
-            cur_runs = _flow_runs(flow, boxes)
-            matching_runs = [run for run, rx0, rx2 in cur_runs if min(bx2, rx2) > max(bx0, rx0)]
+            cur_runs = _flow_runs(flow, boxes, roles)
+            non_heading_matching = [
+                run
+                for run, rx0, rx2 in cur_runs
+                if min(bx2, rx2) > max(bx0, rx0) and not all(roles.get(flow[p]) == Role.HEADING for p in run)
+            ]
+            matching_runs = non_heading_matching or [run for run, rx0, rx2 in cur_runs if min(bx2, rx2) > max(bx0, rx0)]
+            if len(matching_runs) > 1:
+                # Prefer runs whose individual lines actually overlap the block horizontally (so an
+                # unhinted full-width line at the top/bottom of one run cannot steal another column's block).
+                narrow_matches = [
+                    run
+                    for run in matching_runs
+                    if sum(1 for p in run if min(bx2, boxes[flow[p]][2]) > max(bx0, boxes[flow[p]][0])) > len(run) / 2
+                ]
+                if narrow_matches:
+                    matching_runs = narrow_matches
             if matching_runs:
                 at = next(
                     (
