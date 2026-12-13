@@ -16,6 +16,39 @@ from .page import Page, Source
 FONT_KEY = "FGL"
 TEXT_SHOW_OPS = {"Tj", "TJ", "'", '"'}
 TEXT_RESET_OPS = {"Td", "TD", "Tm", "T*"}
+PERSISTENT_STATE_OPS = {
+    "q",
+    "Q",
+    "cm",
+    "w",
+    "J",
+    "j",
+    "M",
+    "d",
+    "ri",
+    "i",
+    "gs",
+    "CS",
+    "cs",
+    "SC",
+    "SCN",
+    "sc",
+    "scn",
+    "G",
+    "g",
+    "RG",
+    "rg",
+    "K",
+    "k",
+    "Tc",
+    "Tw",
+    "Tz",
+    "TL",
+    "Tf",
+    "Tr",
+    "Ts",
+}
+MARKED_CONTENT_OPS = {"MP", "DP", "BMC", "BDC", "EMC"}
 
 
 class _UnsafeMixedTextBlock(Exception):
@@ -154,11 +187,9 @@ def _strip_invisible_text(content) -> bytes:
             elif has_visible or not has_invisible:
                 kept.extend(block)
             else:
-                # Pure-invisible BT..ET dropped: preserve any Tr/q/Q state transition for later blocks.
-                if any(str(inst.operator) in ("q", "Q") for inst in block):
-                    kept.extend(inst for inst in block if str(inst.operator) in ("q", "Q", "Tr"))
-                elif tr_stack[-1] != bt_tr_stack[-1]:
-                    kept.append(ContentStreamInstruction([tr_stack[-1]], Operator("Tr")))
+                # Pure-invisible BT..ET dropped: preserve all persistent text/graphics state
+                # operators (Tf, Tz, Tc, Tw, TL, Ts, Tr, colors, q/Q) that later blocks inherit.
+                kept.extend(_extract_persistent_state(block))
             block = []
         elif inside:
             if op in TEXT_SHOW_OPS:
@@ -173,6 +204,29 @@ def _strip_invisible_text(content) -> bytes:
     if block:
         kept.extend(block)
     return pikepdf.unparse_content_stream(kept)
+
+
+def _extract_persistent_state(block: list) -> list:
+    """Keep graphics/text state changes from a dropped pure-invisible BT..ET block."""
+    state: list = []
+    for instruction in block:
+        op = str(instruction.operator)
+        if op in ("BT", "ET", "Td", "Tm", "T*", "Tj", "TJ", "'") or op in MARKED_CONTENT_OPS:
+            continue
+        if op == "TD":
+            if len(instruction.operands) < 2:
+                raise _UnsafeMixedTextBlock("malformed TD operator in invisible text block")
+            state.append(ContentStreamInstruction([-instruction.operands[1]], Operator("TL")))
+        elif op == '"':
+            if len(instruction.operands) < 3:
+                raise _UnsafeMixedTextBlock("malformed double-quote operator in invisible text block")
+            state.append(ContentStreamInstruction([instruction.operands[0]], Operator("Tw")))
+            state.append(ContentStreamInstruction([instruction.operands[1]], Operator("Tc")))
+        elif op in PERSISTENT_STATE_OPS:
+            state.append(instruction)
+        else:
+            raise _UnsafeMixedTextBlock(f"unsupported operator {op!r} inside dropped invisible text block")
+    return state
 
 
 def _filter_mixed_bt_block(block: list, initial_tr_stack: list[int]) -> list:

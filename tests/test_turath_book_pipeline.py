@@ -734,6 +734,50 @@ def test_searchable_pdf_mixed_bt_without_leading_tr_and_invisible_prefix_preserv
     assert abs(out_x0 - orig_x0) <= 2 and abs(out_x1 - orig_x1) <= 2
 
 
+def test_searchable_pdf_preserves_inherited_text_state_across_dropped_invisible_bt(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+
+    src_pdf = tmp_path / "inherited_state.pdf"
+    stream = b"BT /F1 18 Tf 50 Tz 3 Tr 70 640 Td (StaleOCR) Tj ET\nBT 0 Tr 72 500 Td (VISIBLE) Tj ET\n"
+    with pikepdf.Pdf.new() as pdf:
+        _make_pdf_page(pdf, 600, 800, stream, add_helvetica=True)
+        pdf.save(src_pdf)
+
+    orig_box = _text_token_box(src_pdf, "VISIBLE")
+    page = Page(
+        "p0001",
+        600,
+        800,
+        [Line((100, 200, 480, 240), "نص حديث", "ثيدح صن", Role.BODY)],
+        [0],
+        [],
+        [],
+        source=Source(str(src_pdf), 0, 1.0, has_text=False, scan=True),
+    )
+    out_pdf = tmp_path / "out_inherited.pdf"
+    assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+
+    doc = pdfium.PdfDocument(out_pdf)
+    try:
+        extracted = doc[0].get_textpage().get_text_bounded()
+        rendered = np.asarray(doc[0].render(scale=1.0).to_pil().convert("L"))
+    finally:
+        doc.close()
+
+    assert "VISIBLE" in extracted
+    assert "StaleOCR" not in extracted
+    # Visible ink must exist in the VISIBLE band (y_pdf=500 -> y_img ~ 300) and width must stay 50 Tz
+    assert (rendered[270:320, 65:160] < 200).any()
+    out_box = _text_token_box(out_pdf, "VISIBLE")
+    for a, b in zip(out_box, orig_box):
+        assert abs(a - b) <= 0.5, f"inherited Tf/Tz altered VISIBLE box: {out_box} vs {orig_box}"
+
+
 def test_searchable_pdf_rotation_maps_90_and_270_boxes_to_page_coordinates(tmp_path: Path):
     import pikepdf
     import pypdfium2 as pdfium
