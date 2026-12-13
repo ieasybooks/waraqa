@@ -12,6 +12,7 @@ checkpoints/
 data/*
 !data/__init__.py
 !data/*.py
+!data/benchmark_exclusions.bin.gz
 *.onnx
 *.safetensors
 *.pt

@@ -14,10 +14,13 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import gzip
+import hashlib
 import io
 import json
 import random
 import re
+import struct
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -37,6 +40,10 @@ DEFAULT_EVAL_DIRS: tuple[Path, ...] = (
     REPO_ROOT / "data" / "eval",
     REPO_ROOT / "out" / "vlm_bench",
 )
+DEFAULT_EXCLUSION_DIGEST: Path = REPO_ROOT / "data" / "benchmark_exclusions.bin.gz"
+_DIGEST_MAGIC = b"WQEX0001"
+_DIGEST_HEADER = struct.Struct(">8sHIII")
+_DIGEST_BYTES = 8
 ALLOWED = set(DEFAULT_ALPHABET)
 ARABIC_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
 MULTI_SPACE = re.compile(r"\s+")
@@ -70,6 +77,10 @@ def _word_ngrams(words: list[str], n: int = 5) -> set[tuple[str, ...]]:
     return {tuple(words[i : i + n]) for i in range(len(words) - n + 1)}
 
 
+def _digest_str(text: str) -> bytes:
+    return hashlib.blake2b(text.encode("utf-8"), digest_size=_DIGEST_BYTES).digest()
+
+
 @dataclass
 class BenchmarkExclusionIndex:
     """Normalized n-gram and short-line index for excluding held-out eval benchmarks from training corpora."""
@@ -77,8 +88,12 @@ class BenchmarkExclusionIndex:
     ngram_size: int = 5
     ngrams: set[tuple[str, ...]] = field(default_factory=set)
     short_lines: set[str] = field(default_factory=set)
+    ngram_digests: set[bytes] = field(default_factory=set)
+    short_line_digests: set[bytes] = field(default_factory=set)
     eval_dirs: list[str] = field(default_factory=list)
     indexed_files: int = 0
+    digest_paths: list[str] = field(default_factory=list)
+    digest_indexed_files: int = 0
 
     @classmethod
     def from_eval_dirs(
@@ -86,8 +101,11 @@ class BenchmarkExclusionIndex:
         eval_dirs: Sequence[Path],
         *,
         ngram_size: int = 5,
+        digest_path: Path | None = None,
     ) -> BenchmarkExclusionIndex:
         idx = cls(ngram_size=ngram_size)
+        if digest_path is not None and digest_path.is_file():
+            idx.load_digest(digest_path)
         seen_files: set[Path] = set()
         for raw_dir in eval_dirs:
             root = Path(raw_dir)
@@ -116,38 +134,75 @@ class BenchmarkExclusionIndex:
                 idx.indexed_files += 1
         return idx
 
+    def save_digest(self, path: Path) -> Path:
+        """Persist hashed 5-grams and short-line digests to a compact gzipped binary table (no raw text)."""
+        ng = sorted(self.ngram_digests)
+        sl = sorted(self.short_line_digests)
+        header = _DIGEST_HEADER.pack(_DIGEST_MAGIC, self.ngram_size, self.indexed_files, len(ng), len(sl))
+        payload = header + b"".join(ng) + b"".join(sl)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(gzip.compress(payload, compresslevel=9, mtime=0))
+        return path
+
+    def load_digest(self, path: Path) -> None:
+        raw = gzip.decompress(path.read_bytes())
+        if len(raw) < _DIGEST_HEADER.size:
+            raise ValueError(f"corrupt exclusion digest header in {path}")
+        magic, n_size, file_count, n_ngrams, n_short = _DIGEST_HEADER.unpack_from(raw, 0)
+        if magic != _DIGEST_MAGIC:
+            raise ValueError(f"unexpected exclusion digest magic in {path}: {magic!r}")
+        if n_size != self.ngram_size:
+            raise ValueError(f"exclusion digest ngram_size {n_size} != requested {self.ngram_size}")
+        expected_len = _DIGEST_HEADER.size + (n_ngrams + n_short) * _DIGEST_BYTES
+        if len(raw) != expected_len:
+            raise ValueError(f"corrupt exclusion digest length in {path}: {len(raw)} != {expected_len}")
+        offset = _DIGEST_HEADER.size
+        ng_end = offset + n_ngrams * _DIGEST_BYTES
+        for pos in range(offset, ng_end, _DIGEST_BYTES):
+            self.ngram_digests.add(raw[pos : pos + _DIGEST_BYTES])
+        for pos in range(ng_end, expected_len, _DIGEST_BYTES):
+            self.short_line_digests.add(raw[pos : pos + _DIGEST_BYTES])
+        self.digest_paths.append(str(path))
+        self.digest_indexed_files += file_count
+
     def _add_text(self, text: str) -> None:
         words = _norm_eval_words(text)
         if not words:
             return
         if len(words) >= self.ngram_size:
-            self.ngrams.update(_word_ngrams(words, self.ngram_size))
+            grams = _word_ngrams(words, self.ngram_size)
+            self.ngrams.update(grams)
+            self.ngram_digests.update(_digest_str(" ".join(g)) for g in grams)
         else:
             joined = " ".join(words)
             if len(joined) >= 12:
                 self.short_lines.add(joined)
+                self.short_line_digests.add(_digest_str(joined))
         for raw_line in text.splitlines():
             lw = _norm_eval_words(raw_line)
             if not lw:
                 continue
             if len(lw) >= self.ngram_size:
-                self.ngrams.update(_word_ngrams(lw, self.ngram_size))
+                grams = _word_ngrams(lw, self.ngram_size)
+                self.ngrams.update(grams)
+                self.ngram_digests.update(_digest_str(" ".join(g)) for g in grams)
             else:
                 joined = " ".join(lw)
                 if len(joined) >= 12:
                     self.short_lines.add(joined)
+                    self.short_line_digests.add(_digest_str(joined))
 
     @property
     def is_empty(self) -> bool:
-        return not self.ngrams and not self.short_lines
+        return not self.ngram_digests and not self.short_line_digests
 
     def document_ngram_hits(self, text: str) -> int:
-        if not self.ngrams:
+        if not self.ngram_digests:
             return 0
         words = _norm_eval_words(text)
         if len(words) < self.ngram_size:
             return 0
-        return len(_word_ngrams(words, self.ngram_size) & self.ngrams)
+        return sum(1 for g in _word_ngrams(words, self.ngram_size) if _digest_str(" ".join(g)) in self.ngram_digests)
 
     def matches_document(self, text: str, *, min_ngram_hits: int = 3) -> bool:
         if self.is_empty:
@@ -161,8 +216,8 @@ class BenchmarkExclusionIndex:
         if not words:
             return False
         if len(words) >= self.ngram_size:
-            return bool(_word_ngrams(words, self.ngram_size) & self.ngrams)
-        return " ".join(words) in self.short_lines
+            return any(_digest_str(" ".join(g)) in self.ngram_digests for g in _word_ngrams(words, self.ngram_size))
+        return _digest_str(" ".join(words)) in self.short_line_digests
 
 
 HONORIFIC_TEMPLATES = [
@@ -331,9 +386,11 @@ def build_corpus(
     seed: int = 42,
     *,
     exclude_eval_dirs: Sequence[Path] | None = None,
+    exclusion_digest_path: Path | None = None,
     exclusion_manifest_path: Path | None = None,
     ngram_size: int = 5,
     doc_min_ngram_hits: int = 3,
+    allow_empty_exclusions: bool = False,
 ) -> Path:
     rng = random.Random(seed)
     n_shamela = int(max_lines * 0.35)
@@ -341,12 +398,25 @@ def build_corpus(
     n_hindawi = int(max_lines * 0.35)
     n_special = max_lines - (n_shamela + n_tashkeela + n_hindawi)
 
-    eval_dirs = DEFAULT_EVAL_DIRS if exclude_eval_dirs is None else exclude_eval_dirs
-    exclusion = (
-        BenchmarkExclusionIndex.from_eval_dirs(eval_dirs, ngram_size=ngram_size)
-        if eval_dirs
-        else BenchmarkExclusionIndex(ngram_size=ngram_size)
+    explicitly_disabled = (
+        exclude_eval_dirs is not None and len(exclude_eval_dirs) == 0 and exclusion_digest_path is None
     )
+    if explicitly_disabled:
+        exclusion = BenchmarkExclusionIndex(ngram_size=ngram_size)
+    else:
+        eval_dirs = DEFAULT_EVAL_DIRS if exclude_eval_dirs is None else exclude_eval_dirs
+        digest_to_load = (
+            DEFAULT_EXCLUSION_DIGEST
+            if (exclude_eval_dirs is None and exclusion_digest_path is None)
+            else exclusion_digest_path
+        )
+        exclusion = BenchmarkExclusionIndex.from_eval_dirs(eval_dirs, ngram_size=ngram_size, digest_path=digest_to_load)
+        if exclusion.is_empty and not allow_empty_exclusions:
+            raise FileNotFoundError(
+                "no held-out benchmark exclusion data found "
+                f"(eval_dirs={[str(d) for d in eval_dirs]}, digest={digest_to_load}); "
+                "populate benchmark eval dirs, provide --exclusion-digest, or pass --no-exclude-eval explicitly"
+            )
     source_stats: dict[str, dict] = {}
     lines: list[str] = []
 
@@ -519,8 +589,10 @@ def build_corpus(
         "doc_min_ngram_hits": doc_min_ngram_hits,
         "eval_dirs": exclusion.eval_dirs,
         "indexed_eval_files": exclusion.indexed_files,
-        "indexed_ngrams": len(exclusion.ngrams),
-        "indexed_short_lines": len(exclusion.short_lines),
+        "digest_paths": exclusion.digest_paths,
+        "digest_indexed_files": exclusion.digest_indexed_files,
+        "indexed_ngrams": len(exclusion.ngram_digests),
+        "indexed_short_lines": len(exclusion.short_line_digests),
         "sources": source_stats,
     }
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -574,6 +646,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Additional held-out benchmark directory to exclude from the training corpus (repeatable).",
     )
     parser.add_argument(
+        "--exclusion-digest",
+        type=Path,
+        default=DEFAULT_EXCLUSION_DIGEST,
+        help="Path to compact gzipped held-out benchmark digest table (default: data/benchmark_exclusions.bin.gz).",
+    )
+    parser.add_argument(
         "--no-exclude-eval",
         action="store_true",
         help="Disable benchmark overlap exclusion when building the training corpus.",
@@ -596,11 +674,13 @@ def main(argv: list[str] | None = None) -> int:
         excl_dirs = (
             () if args.no_exclude_eval else [args.eval_dir, REPO_ROOT / "out" / "vlm_bench", *args.exclude_eval_dir]
         )
+        digest_path = None if args.no_exclude_eval else args.exclusion_digest
         build_corpus(
             args.out_corpus,
             max_lines=args.max_lines,
             seed=args.seed,
             exclude_eval_dirs=excl_dirs,
+            exclusion_digest_path=digest_path,
             exclusion_manifest_path=args.exclusion_manifest,
         )
     return 0

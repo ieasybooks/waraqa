@@ -542,3 +542,75 @@ def test_build_corpus_excludes_whole_shamela_books_and_uses_safe_defaults(tmp_pa
     assert "فصل آخر من الكتاب الشاملي" not in text2
     m2 = json.loads(out2.with_suffix(".exclusions.json").read_text(encoding="utf-8"))
     assert m2["indexed_eval_files"] == 1
+
+
+def test_clean_checkout_uses_tracked_exclusion_digest_and_fails_loudly_when_empty(tmp_path: Path, monkeypatch):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    import pytest
+
+    import data.build_corpus as bc
+
+    assert bc.DEFAULT_EXCLUSION_DIGEST.is_file(), "tracked benchmark exclusion digest must exist in repo"
+    loaded = bc.BenchmarkExclusionIndex()
+    loaded.load_digest(bc.DEFAULT_EXCLUSION_DIGEST)
+    assert loaded.digest_indexed_files >= 400
+    assert len(loaded.ngram_digests) >= 50_000
+
+    # Round-trip save/load digest matches exact 5-grams and short lines without storing raw text.
+    ev = tmp_path / "eval"
+    ev.mkdir()
+    held_long = "هذا سطر اختبار فريد من مجموعة التقييم يجب حجبه على النسخة النظيفة"
+    held_short = "عنوان اختباري قصير"
+    (ev / "sample.txt").write_text(f"{held_long}\n{held_short}\n", encoding="utf-8")
+    digest_file = tmp_path / "custom.bin.gz"
+    bc.BenchmarkExclusionIndex.from_eval_dirs([ev]).save_digest(digest_file)
+    rt = bc.BenchmarkExclusionIndex.from_eval_dirs([], digest_path=digest_file)
+    assert rt.matches_line(held_long)
+    assert rt.matches_line(held_short)
+    assert not rt.matches_line("نص عربي مستقل تماما لا يطابق أي سطر محجوب")
+
+    sh = tmp_path / "sh.parquet"
+    ta = tmp_path / "ta.parquet"
+    hi = tmp_path / "hi.parquet"
+    pq.write_table(
+        pa.table({"title": ["كتاب نظيف"], "text": ["هذا نص تدريبي نظيف تماما عن علوم اللغة العربية وآدابها."]}),
+        sh,
+    )
+    pq.write_table(pa.table({"text": [""], "diacratized": [""]}), ta)
+    pq.write_table(
+        pa.table(
+            {
+                "BookName": ["كتاب مسرب", "كتاب نظيف"],
+                "ChapterText": [held_long, "وهذا كتاب حديث مستقل في تاريخ العلوم والهندسة."],
+            }
+        ),
+        hi,
+    )
+    monkeypatch.setattr(
+        bc,
+        "hf_hub_download",
+        lambda repo, *a, **kw: str(sh if "shamela" in repo else ta if "tashkeela" in repo else hi),
+    )
+
+    # 1. Clean checkout (no local eval dirs at all) still enforces the digest automatically.
+    missing_a = tmp_path / "missing_eval"
+    missing_b = tmp_path / "missing_vlm"
+    monkeypatch.setattr(bc, "DEFAULT_EVAL_DIRS", (missing_a, missing_b))
+    monkeypatch.setattr(bc, "DEFAULT_EXCLUSION_DIGEST", digest_file)
+    out_clean = tmp_path / "clean_corpus.txt"
+    bc.build_corpus(out_clean, max_lines=20, seed=7)
+    assert held_long not in out_clean.read_text(encoding="utf-8")
+    manifest = json.loads(out_clean.with_suffix(".exclusions.json").read_text(encoding="utf-8"))
+    assert manifest["digest_indexed_files"] == 1
+    assert manifest["sources"]["hindawi"]["excluded_books"] == 1
+
+    # 2. Missing eval dirs AND missing digest must raise loudly unless explicitly disabled via exclude_eval_dirs=().
+    monkeypatch.setattr(bc, "DEFAULT_EXCLUSION_DIGEST", tmp_path / "does_not_exist.bin.gz")
+    with pytest.raises(FileNotFoundError, match="no held-out benchmark exclusion data found"):
+        bc.build_corpus(tmp_path / "fail_corpus.txt", max_lines=20, seed=7)
+
+    # Explicit opt-out still succeeds intentionally.
+    out_unfiltered = tmp_path / "unfiltered.txt"
+    bc.build_corpus(out_unfiltered, max_lines=20, seed=7, exclude_eval_dirs=())
+    assert out_unfiltered.exists()
