@@ -985,7 +985,37 @@ def _make_gap_ink_checker(
         hi = int(light_ext.max())
         in_band = (light_along_bg <= hi - 40) | (light_ext <= hi - 40)
         work = light_ext if axis_cross == 0 else light_ext.T
-        band = in_band if axis_cross == 0 else in_band.T
+        band = (in_band if axis_cross == 0 else in_band.T).copy()
+        along_bg_w = light_along_bg if axis_cross == 0 else light_along_bg.T
+        core_a0, core_a1 = (core_x0, core_x1) if axis_cross == 0 else (core_y0, core_y1)
+        # Exclude full-width darker horizontal border rules (and their 1-px anti-aliased edge) from
+        # enclosing a blank white paper gap between separate highlights.
+        band_rows = band.any(axis=1)
+        n_rows = work.shape[0]
+        r = 0
+        while r < n_rows:
+            if not band_rows[r]:
+                r += 1
+                continue
+            r0 = r
+            while r < n_rows and band_rows[r]:
+                r += 1
+            r1 = r
+            seg_bg = along_bg_w[r0:r1, core_a0:core_a1]
+            dark_bg = seg_bg[seg_bg <= hi - 40]
+            if dark_bg.size == 0:
+                continue
+            band_bg = int(np.percentile(dark_bg, 80))
+            border_rows = np.array([int(work[k].max()) <= band_bg - 30 for k in range(r0, r1)], dtype=bool)
+            if border_rows.any():
+                expanded = border_rows.copy()
+                seg_len = r1 - r0
+                for j in range(seg_len):
+                    if not border_rows[j]:
+                        near_border = (j > 0 and border_rows[j - 1]) or (j + 1 < seg_len and border_rows[j + 1])
+                        if near_border and int(along_bg_w[r0 + j, core_a0:core_a1].max()) <= band_bg - 15:
+                            expanded[j] = True
+                band[r0:r1][expanded] = False
         top_min_full = np.full_like(work, hi)
         cur = np.full(work.shape[1], hi, dtype=work.dtype)
         for i in range(work.shape[0]):
