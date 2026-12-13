@@ -1619,10 +1619,17 @@ def _unmirror_visual_rtl_chars(text: str, *, next_kind: str | None = None) -> st
     return "".join(out)
 
 
-def _encode_rtl_for_pdfium(logical: str, *, overall_rtl: bool | None = None) -> str:
-    """Invert PDFium's ``CFX_BidiString`` segment reversal so a single ``Tj`` re-extracts ``logical`` identically."""
+def _encode_rtl_for_pdfium_with_slots(
+    logical: str,
+    slots: Sequence[_GlyphSlot] | None,
+    *,
+    overall_rtl: bool | None = None,
+    seg_h: float = 12.0,
+) -> tuple[str, tuple[_GlyphSlot, ...] | None]:
+    """Invert PDFium's ``CFX_BidiString`` reversal while keeping per-glyph baseline slots aligned."""
+    use_slots = slots is not None and len(slots) == len(logical) and len(slots) >= 2
     if not any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in logical):
-        return logical
+        return logical, (tuple(slots) if use_slots and slots is not None else None)
     tokens = _bidi_tokens(logical)
     if overall_rtl is None:
         r_count = sum(1 for kind, _ in tokens if kind == "R")
@@ -1631,22 +1638,184 @@ def _encode_rtl_for_pdfium(logical: str, *, overall_rtl: bool | None = None) -> 
         is_rtl = (r_count > l_count) if hasattr(pdfium_c, "FPDFText_GetTextObject") else (r_count >= l_count)
     else:
         is_rtl = overall_rtl
+
+    tok_slices: list[tuple[str, str, list[_GlyphSlot]]] = []
+    pos = 0
+    for kind, tok in tokens:
+        sl = list(slots[pos : pos + len(tok)]) if (use_slots and slots is not None) else []
+        tok_slices.append((kind, tok, sl))
+        pos += len(tok)
+
+    out_text: list[str]
+    out_slots: list[_GlyphSlot] = []
     if is_rtl:
-        vis_tokens = list(reversed(tokens))
-        out: list[str] = [""] * len(vis_tokens)
+        vis_slices = list(reversed(tok_slices))
+        out_text = [""] * len(vis_slices)
+        out_slot_groups: list[list[_GlyphSlot]] = [[] for _ in vis_slices]
         following: str | None = None
-        for idx in range(len(vis_tokens) - 1, -1, -1):
-            kind, tok = vis_tokens[idx]
+        for idx in range(len(vis_slices) - 1, -1, -1):
+            kind, tok, sl = vis_slices[idx]
             if kind == "R":
-                out[idx] = tok[::-1]
+                out_text[idx] = tok[::-1]
+                if use_slots:
+                    out_slot_groups[idx] = list(reversed(sl))
                 following = "R"
             elif kind == "O":
-                out[idx] = tok if following == "L" else tok.translate(_PDFIUM_MIRROR_TABLE)
+                if following == "L":
+                    out_text[idx] = tok
+                    if use_slots:
+                        out_slot_groups[idx] = sl
+                else:
+                    out_text[idx] = tok.translate(_PDFIUM_MIRROR_TABLE)
+                    if use_slots:
+                        out_slot_groups[idx] = [(ch.translate(_PDFIUM_MIRROR_TABLE), gt0, gt1) for ch, gt0, gt1 in sl]
             else:
-                out[idx] = tok
+                out_text[idx] = tok
+                if use_slots:
+                    out_slot_groups[idx] = sl
                 following = kind
-        return "".join(out)
-    return "".join(tok[::-1] if kind == "R" else tok for kind, tok in tokens)
+        if use_slots:
+            for grp_sl in out_slot_groups:
+                out_slots.extend(grp_sl)
+    else:
+        out_text = []
+        for kind, tok, sl in tok_slices:
+            if kind == "R":
+                out_text.append(tok[::-1])
+                if use_slots:
+                    out_slots.extend(reversed(sl))
+            else:
+                out_text.append(tok)
+                if use_slots:
+                    out_slots.extend(sl)
+
+    if use_slots:
+        resolved_slots: list[_GlyphSlot] = []
+        for idx, (ch, gt0, gt1) in enumerate(out_slots):
+            if ch.isspace():
+                if (
+                    0 < idx < len(out_slots) - 1
+                    and not out_slots[idx - 1][0].isspace()
+                    and not out_slots[idx + 1][0].isspace()
+                    and out_slots[idx + 1][1] > out_slots[idx - 1][2] + 0.1
+                    and out_slots[idx + 1][1] - out_slots[idx - 1][2] <= 2.5 * max(seg_h, 1.0)
+                ):
+                    resolved_slots.append((" ", out_slots[idx - 1][2], out_slots[idx + 1][1]))
+                else:
+                    resolved_slots.append((" ", math.nan, math.nan))
+            else:
+                resolved_slots.append((ch, gt0, gt1))
+        return "".join(out_text), tuple(resolved_slots)
+    return "".join(out_text), None
+
+
+def _encode_rtl_for_pdfium(logical: str, *, overall_rtl: bool | None = None) -> str:
+    """Invert PDFium's ``CFX_BidiString`` segment reversal so a single ``Tj`` re-extracts ``logical`` identically."""
+    return _encode_rtl_for_pdfium_with_slots(logical, None, overall_rtl=overall_rtl)[0]
+
+
+def _reconstruct_segment_logical_with_slots(
+    page: pdfium.PdfPage,
+    seg_entries: Sequence[tuple],
+    tp,
+    basis: tuple[float, float, float, float],
+    page_height: float,
+    unit: float,
+) -> tuple[str, tuple[_GlyphSlot, ...] | None] | None:
+    """Reconstruct a merged segment's logical text and exact per-glyph baseline intervals from its own glyphs."""
+    glyph_by_ci: dict[int, tuple[str, tuple[float, float, float, float]]] = {}
+    for entry in seg_entries:
+        glyphs: tuple[_GlyphItem, ...] = entry[12]
+        if not glyphs:
+            return None
+        for ch, rect, ci in glyphs:
+            if ci < 0:
+                return None
+            glyph_by_ci[ci] = (ch, rect)
+    if not glyph_by_ci:
+        return None
+    dbx, dby, _, _ = basis
+    ordered_cis = sorted(glyph_by_ci)
+    chars: list[str] = []
+    raw_slots: list[_GlyphSlot] = []
+    slots_ok = True
+    prev_ci = -1
+    prev_rect: tuple[float, float, float, float] | None = None
+    for ci in ordered_cis:
+        ch, rect = glyph_by_ci[ci]
+        if prev_ci >= 0 and prev_rect is not None:
+            gap_ci = ci - prev_ci
+            if gap_ci > 1:
+                need_space = False
+                if gap_ci <= 8:
+                    all_ws = True
+                    any_ws = False
+                    for k in range(prev_ci + 1, ci):
+                        uc = int(pdfium_c.FPDFText_GetUnicode(tp, k))
+                        if uc != 0 and chr(uc).isspace():
+                            any_ws = True
+                        elif uc != 0:
+                            all_ws = False
+                            break
+                    if all_ws and any_ws:
+                        need_space = True
+                    elif not all_ws:
+                        dx = max(0.0, max(prev_rect[0], rect[0]) - min(prev_rect[2], rect[2]))
+                        dy = max(0.0, max(prev_rect[1], rect[1]) - min(prev_rect[3], rect[3]))
+                        need_space = max(dx, dy) > 0.35 * unit
+                else:
+                    dx = max(0.0, max(prev_rect[0], rect[0]) - min(prev_rect[2], rect[2]))
+                    dy = max(0.0, max(prev_rect[1], rect[1]) - min(prev_rect[3], rect[3]))
+                    need_space = max(dx, dy) > 0.35 * unit
+                if need_space:
+                    chars.append(" ")
+                    if slots_ok:
+                        raw_slots.append((" ", math.nan, math.nan))
+        chars.append(ch)
+        if slots_ok:
+            gvb = _page_rect_to_view_box(page, rect)
+            if gvb[2] <= gvb[0] or gvb[3] <= gvb[1]:
+                slots_ok = False
+            else:
+                corners = (
+                    (gvb[0], page_height - gvb[1]),
+                    (gvb[2], page_height - gvb[1]),
+                    (gvb[2], page_height - gvb[3]),
+                    (gvb[0], page_height - gvb[3]),
+                )
+                ts = [px * dbx + py * dby for px, py in corners]
+                raw_slots.append((ch, min(ts), max(ts)))
+        prev_ci = ci
+        prev_rect = rect
+    text = "".join(chars)
+    if slots_ok and len(raw_slots) == len(text) and len(raw_slots) >= 2:
+        # Subdivide multi-character ToUnicode expansions (e.g. '…' -> '...') that share identical charboxes
+        # so PDFium's duplicate-glyph filter does not collapse repeated characters placed at the exact same x.
+        i = 0
+        while i < len(raw_slots):
+            ch_i, a_i, b_i = raw_slots[i]
+            if ch_i.isspace() or math.isnan(a_i):
+                i += 1
+                continue
+            j = i + 1
+            while (
+                j < len(raw_slots)
+                and not raw_slots[j][0].isspace()
+                and not math.isnan(raw_slots[j][1])
+                and abs(raw_slots[j][1] - a_i) < 1e-3
+                and abs(raw_slots[j][2] - b_i) < 1e-3
+            ):
+                j += 1
+            count = j - i
+            if count >= 2:
+                span = max(b_i - a_i, 0.5 * count)
+                step = span / count
+                for offset in range(count):
+                    c_k = raw_slots[i + offset][0]
+                    raw_slots[i + offset] = (c_k, a_i + offset * step, a_i + (offset + 1) * step)
+            i = j
+        return text, tuple(raw_slots)
+    return text, None
 
 
 def _reconstruct_segment_logical(
@@ -1969,15 +2138,16 @@ def _merge_oriented_line_runs_positioned(
                         for idx in range(sub_start, sub_end):
                             non_ltr_rtl_run[idx] = True
                     sub_start = sub_end
-                # Keep Latin/numeric spans sandwiched between two RTL runs inside the same RTL segment so
-                # mixed lines (e.g. 'ص A ج', 'المجلد II الصفحة 2') keep a shared baseline and extraction order.
+                # Keep all gap-connected spans on an RTL-framed mixed line (at least two RTL spans) inside
+                # the same baseline segment while letting leading Latin words before a single trailing RTL
+                # word stay separate.
                 rtl_positions = [
                     idx
                     for idx, pi in enumerate(grp)
                     if any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in projected[pi][2])
                 ]
                 if len(rtl_positions) >= 2:
-                    for idx in range(rtl_positions[0], rtl_positions[-1] + 1):
+                    for idx in range(len(grp)):
                         non_ltr_rtl_run[idx] = True
                 segments.append([grp[0]])
                 first0 = projected[grp[0]]
@@ -2044,6 +2214,7 @@ def _merge_oriented_line_runs_positioned(
                     str,
                     tuple[_GlyphSlot, ...] | None,
                     bool,
+                    float,
                 ]
             ] = []
             for seg in segments:
@@ -2061,8 +2232,14 @@ def _merge_oriented_line_runs_positioned(
                     vb[2] = max(vb[2], cur[1][2])
                     vb[3] = max(vb[3], cur[1][3])
                     min_order = min(min_order, cur[0])
+                seg_h = max(max(e[9] for e in seg_entries) - min(e[8] for e in seg_entries), 1.0)
 
-                logical_seg = _reconstruct_segment_logical(seg_entries, tp, unit) if seg_has_rtl else None
+                logical_seg: str | None = None
+                logical_slots: tuple[_GlyphSlot, ...] | None = None
+                if seg_has_rtl:
+                    rec = _reconstruct_segment_logical_with_slots(page, seg_entries, tp, basis, page_height, unit)
+                    if rec is not None:
+                        logical_seg, logical_slots = rec
                 visual_ltr_slots: tuple[_GlyphSlot, ...] | None = None
                 plain_text = ""
                 if not logical_seg:
@@ -2102,7 +2279,7 @@ def _merge_oriented_line_runs_positioned(
                             prev = cur
                         plain_text = "".join(parts)
                 glyph_slots = (
-                    None
+                    logical_slots
                     if seg_has_rtl
                     else (
                         visual_ltr_slots
@@ -2112,13 +2289,13 @@ def _merge_oriented_line_runs_positioned(
                 )
                 is_rtl_visual_non_rtl = not seg_has_rtl and any(entry[10] for entry in seg_entries)
                 line_prepared.append(
-                    (min_order, vb, basis, logical_seg, plain_text, glyph_slots, is_rtl_visual_non_rtl)
+                    (min_order, vb, basis, logical_seg, plain_text, glyph_slots, is_rtl_visual_non_rtl, seg_h)
                 )
 
             line_r_count = 0
             line_l_count = 0
             seg_first_non_o: list[str | None] = []
-            for _, _, _, logical_seg, plain_text, _, _ in line_prepared:
+            for _, _, _, logical_seg, plain_text, _, _, _ in line_prepared:
                 toks = _bidi_tokens(logical_seg or plain_text)
                 first_kind: str | None = None
                 for kind, _ in toks:
@@ -2142,9 +2319,12 @@ def _merge_oriented_line_runs_positioned(
                 plain_text,
                 glyph_slots,
                 is_rtl_visual_non_rtl,
+                seg_h,
             ) in enumerate(line_prepared):
                 if logical_seg:
-                    merged_text = _encode_rtl_for_pdfium(logical_seg, overall_rtl=line_is_rtl)
+                    merged_text, glyph_slots = _encode_rtl_for_pdfium_with_slots(
+                        logical_seg, glyph_slots, overall_rtl=line_is_rtl, seg_h=seg_h
+                    )
                 elif is_rtl_visual_non_rtl and line_is_rtl:
                     next_kind = next((k for k in seg_first_non_o[seg_idx + 1 :] if k is not None), None)
                     merged_text = _unmirror_visual_rtl_chars(plain_text, next_kind=next_kind)

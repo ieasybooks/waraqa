@@ -7523,3 +7523,138 @@ def test_highlight_edge_and_vertical_rule_between_words_do_not_duplicate_native_
     with closing(pdfium.PdfDocument(out_pos)) as doc:
         got_pos = doc[0].get_textpage().get_text_bounded()
     assert "PART 1 TWO" in got_pos
+
+
+def test_mixed_rtl_ltr_runs_preserve_character_placement_and_extraction_order(tmp_path: Path):
+    from contextlib import closing
+
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Array, Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import _build_minimal_ttf, write_searchable_pdf
+
+    ttf = _build_minimal_ttf()
+    # Map GIDs 1..15 to Arabic letters used in "المجلد", "الصفحة", "من", "إلى".
+    arabic_chars = "المجدصفحةنإى"
+    bf_entries = "\n".join(f"<{idx:04X}> <{ord(ch):04X}>" for idx, ch in enumerate(arabic_chars, start=1))
+    gid_of = {ch: idx for idx, ch in enumerate(arabic_chars, start=1)}
+    tounicode = (
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        "/CMapName /ArabicTest def /CMapType 2 def\n"
+        "1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        f"{len(arabic_chars)} beginbfchar\n{bf_entries}\nendbfchar\n"
+        "endcmap CMapName currentdict /CMap defineresource pop end end\n"
+    ).encode()
+
+    def _arabic_rtl_tj(word: str) -> str:
+        # Step right-to-left (just like Cairo/Pango): glyph advance is 500, so +1000 moves left by 500 units.
+        return " 1000 ".join(f"<{gid_of[ch]:04X}>" for ch in word)
+
+    def _make_mixed_pdf(name: str, visible_ops: str) -> tuple[Path, Path]:
+        orig_path = tmp_path / f"{name}_orig.pdf"
+        mixed_path = tmp_path / f"{name}_mixed.pdf"
+        for path, extra in ((orig_path, ""), (mixed_path, " q 1 g BT /FH 14 Tf 25 300 Td (HIDDEN OCR) Tj ET Q")):
+            with pikepdf.Pdf.new() as pdf:
+                pg = pdf.add_blank_page(page_size=(400, 600))
+                ff = pdf.make_stream(ttf, Length1=len(ttf))
+                desc = pdf.make_indirect(
+                    Dictionary(
+                        Type=Name.FontDescriptor,
+                        FontName=Name("/ArTestFont"),
+                        Flags=4,
+                        FontBBox=Array([0, -200, 500, 800]),
+                        ItalicAngle=0,
+                        Ascent=800,
+                        Descent=-200,
+                        CapHeight=800,
+                        StemV=80,
+                        FontFile2=ff,
+                    )
+                )
+                cid_font = pdf.make_indirect(
+                    Dictionary(
+                        Type=Name.Font,
+                        Subtype=Name.CIDFontType2,
+                        BaseFont=Name("/ArTestFont"),
+                        CIDSystemInfo=Dictionary(Registry="Adobe", Ordering="Identity", Supplement=0),
+                        FontDescriptor=desc,
+                        CIDToGIDMap=pdf.make_stream(b"\x00\x00" + b"\x00\x01" * len(arabic_chars)),
+                        DW=500,
+                    )
+                )
+                t0 = pdf.make_indirect(
+                    Dictionary(
+                        Type=Name.Font,
+                        Subtype=Name.Type0,
+                        BaseFont=Name("/ArTestFont"),
+                        Encoding=Name("/Identity-H"),
+                        DescendantFonts=Array([cid_font]),
+                        ToUnicode=pdf.make_stream(tounicode),
+                    )
+                )
+                pg.Resources = Dictionary(
+                    Font=Dictionary(
+                        FH=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica),
+                        FA=t0,
+                    )
+                )
+                pg.Contents = pdf.make_stream((visible_ops + extra).encode())
+                pdf.save(path)
+        return orig_path, mixed_path
+
+    # Case 1: mixed Arabic + multi-word Latin + digits ("المجلد 1 Chapter One الصفحة 2")
+    ops_case1 = (
+        "q 0 g BT "
+        "/FH 18 Tf 25 535 Td (2) Tj "
+        f"/FA 18 Tf 60 0 Td [{_arabic_rtl_tj('الصفحة')}] TJ "
+        "/FH 18 Tf -45 0 Td [( ) -2800 (Chapter One 1)] TJ "
+        f"/FA 18 Tf 210 0 Td [{_arabic_rtl_tj('المجلد')}] TJ "
+        "ET Q"
+    )
+    # Case 2: trailing single-letter Latin on the left of a descender Arabic word ("من ABC إلى D")
+    ops_case2 = (
+        "q 0 g BT "
+        "/FH 18 Tf 25 535 Td (D) Tj "
+        f"/FA 22 Tf 34 -5 Td [{_arabic_rtl_tj('إلى')}] TJ "
+        "/FH 18 Tf -19 5 Td [( ) -1600 (ABC)] TJ "
+        f"/FA 18 Tf 90 -2 Td [{_arabic_rtl_tj('من')}] TJ "
+        "ET Q"
+    )
+
+    def _read_text_and_centers(path: Path):
+        with closing(pdfium.PdfDocument(path)) as doc:
+            pg = doc[0]
+            tp = pg.get_textpage()
+            boxes: dict[str, list[tuple[float, float]]] = {}
+            for ci in range(tp.count_chars()):
+                uc = pdfium.raw.FPDFText_GetUnicode(tp, ci)
+                if not uc:
+                    continue
+                ch = chr(uc)
+                if ch.isspace():
+                    continue
+                x0, _, x1, _ = tp.get_charbox(ci)
+                boxes.setdefault(ch, []).append((x0, x1))
+            arr = np.asarray(pg.render(scale=2.0).to_pil().convert("RGB"))
+            return tp.get_text_bounded(), boxes, arr
+
+    for tag, ops in (("mixed_chapter", ops_case1), ("mixed_trailing_d", ops_case2)):
+        orig_pdf, mixed_pdf = _make_mixed_pdf(tag, ops)
+        exp_text, exp_boxes, exp_arr = _read_text_and_centers(orig_pdf)
+        page = Page("p1", 800, 1200, [], [], [], [], source=Source(str(mixed_pdf), 0, 2.0, False, False))
+        out_pdf = tmp_path / f"{tag}_out.pdf"
+        assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+        got_text, got_boxes, got_arr = _read_text_and_centers(out_pdf)
+        assert int(np.any(exp_arr != got_arr, axis=-1).sum()) == 0
+        assert got_text == exp_text, (tag, exp_text, got_text)
+        for ch, src_list in exp_boxes.items():
+            if not (ch.isascii() and ch.isalnum()):
+                continue
+            dst_list = sorted(got_boxes.get(ch, []))
+            assert len(dst_list) == len(src_list), (tag, ch, src_list, dst_list)
+            for (a, b), (x, y) in zip(sorted(src_list), dst_list):
+                assert abs(0.5 * (x + y) - 0.5 * (a + b)) <= 1.0, (tag, ch, (a, b), (x, y))

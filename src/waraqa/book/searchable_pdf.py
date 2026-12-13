@@ -1027,13 +1027,27 @@ def _oriented_glyph_width(
     size: float,
 ) -> float:
     """Choose the uniform single-TJ glyph width preserving internal non-space adjacency."""
+    has_rtl = any(unicodedata.bidirectional(ch) in ("R", "AL") for ch, _, _ in glyph_slots)
     max_adj = 0.0
     for k in range(len(glyph_slots) - 1):
-        if not glyph_slots[k][0].isspace() and not glyph_slots[k + 1][0].isspace():
-            max_adj = max(max_adj, centers[k + 1] - centers[k])
+        c1, c2 = glyph_slots[k][0], glyph_slots[k + 1][0]
+        if c1.isspace() or c2.isspace():
+            continue
+        if math.isnan(centers[k]) or math.isnan(centers[k + 1]):
+            continue
+        step = centers[k + 1] - centers[k]
+        if has_rtl:
+            # RTL words step right-to-left (negative step); ignore large bidi jumps across words.
+            if abs(step) < 2.0 * size:
+                max_adj = max(max_adj, abs(step))
+        elif step > 0.0:
+            max_adj = max(max_adj, step)
     if max_adj > 0.0:
         return max(0.5 * size, max_adj)
-    min_w = min((gt1 - gt0 for ch, gt0, gt1 in glyph_slots if not ch.isspace()), default=0.5 * size)
+    min_w = min(
+        (gt1 - gt0 for ch, gt0, gt1 in glyph_slots if not ch.isspace() and not math.isnan(gt0) and not math.isnan(gt1)),
+        default=0.5 * size,
+    )
     return max(1.0, min(0.5 * size, min_w))
 
 
@@ -1108,7 +1122,7 @@ def _boundary_space_pads(
         padded_pairs: set[tuple[int, int]] = set()
         # First pass: attach trailing spaces to runs whose last glyph bleeds right into a same-line gap.
         for idx, _t0, _t1, s0, s1, ht, t_shift, slots in group:
-            if not slots or len(slots) < 2:
+            if not slots or len(slots) < 2 or any(unicodedata.bidirectional(ch) in ("R", "AL") for ch, _, _ in slots):
                 continue
             size = max(1.0, ht * 0.85)
             centers = [0.5 * (gt0 + gt1) + t_shift for _, gt0, gt1 in slots]
@@ -1135,7 +1149,7 @@ def _boundary_space_pads(
                     padded_pairs.add((idx, j_idx))
         # Second pass: attach leading spaces when a first glyph bleeds left and the left neighbor did not pad the gap.
         for idx, _t0, _t1, s0, s1, ht, t_shift, slots in group:
-            if not slots or len(slots) < 2:
+            if not slots or len(slots) < 2 or any(unicodedata.bidirectional(ch) in ("R", "AL") for ch, _, _ in slots):
                 continue
             size = max(1.0, ht * 0.85)
             centers = [0.5 * (gt0 + gt1) + t_shift for _, gt0, gt1 in slots]
@@ -1204,8 +1218,15 @@ def _run_oriented(
             emit_slots.insert(0, (" ", leading_space[0], leading_space[1]))
         if trailing_space is not None:
             emit_slots.append((" ", trailing_space[0], trailing_space[1]))
-        centers = [0.5 * (gt0 + gt1) + t_shift for _, gt0, gt1 in emit_slots]
+        centers = [
+            math.nan if (math.isnan(gt0) or math.isnan(gt1)) else (0.5 * (gt0 + gt1) + t_shift)
+            for _, gt0, gt1 in emit_slots
+        ]
         glyph_w = _oriented_glyph_width(emit_slots, centers, size)
+        for k, center in enumerate(centers):
+            if math.isnan(center):
+                prev_c = centers[k - 1] if k > 0 and not math.isnan(centers[k - 1]) else (t_min + 0.5 * glyph_w)
+                centers[k] = prev_c + glyph_w
         tz = 100.0 * glyph_w / (0.5 * size)
         starts = [center - 0.5 * glyph_w for center in centers]
         ox = starts[0] * dbx + s_base * pux
