@@ -276,7 +276,12 @@ def build_outputs(
     page_separator: str = DEFAULT_PAGE_SEPARATOR,
 ) -> Result:
     out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    pages_dir = out / "pages"
+    pages_dir.mkdir(parents=True, exist_ok=True)
     fix_book(pages)
+    for p in pages:
+        (pages_dir / f"{p.name}.json").write_text(json.dumps(p.to_dict(), ensure_ascii=False), encoding="utf-8")
     page_numbers = [p.page_number if p.page_number is not None else idx for idx, p in enumerate(pages, start=1)]
     renderer = BookRenderer(page_breaks=page_breaks)
     chunks = renderer.render(pages)

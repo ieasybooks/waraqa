@@ -1916,3 +1916,44 @@ def test_epub_renderer_avoids_empty_page1_chunk_and_splits_noncontiguous_pdf_pag
     assert len(chunks_gap) == 2
     assert "بداية فقرة طويلة" in chunks_gap[0] and "الثلاثين" not in chunks_gap[0]
     assert "الثلاثين" in chunks_gap[1] and "بداية فقرة طويلة" not in chunks_gap[1]
+
+
+def test_build_outputs_persists_post_fix_book_page_jsons_consistent_with_exports(tmp_path: Path):
+    from eval import benchmark
+    from waraqa.book.convert import build_outputs, load_pages
+
+    # Build 5 pages with a repeated running header at the top marked initially as Role.BODY.
+    # fix_book() reclassifies that repeated top line to Role.HEADER, which must be persisted to pages/*.json!
+    pages: list[Page] = []
+    truth_dir = tmp_path / "truth"
+    truth_dir.mkdir()
+    for i in range(5):
+        body_txt = f"متن الصفحة رقم {i + 1} من الكتاب التجريبي."
+        p = Page(
+            name=f"p{i + 1:04d}",
+            width=800,
+            height=1200,
+            lines=[
+                Line((250, 30, 550, 60), "كتاب التفسير الكبير", "", Role.BODY, start=True),
+                Line((100, 200, 700, 240), body_txt, "", Role.BODY, start=True),
+            ],
+            order=[0, 1],
+            pairs=[],
+            assets=[],
+            source_name=f"page_{i + 1:04d}",
+        )
+        pages.append(p)
+        (truth_dir / f"page_{i + 1:04d}.txt").write_text(body_txt + "\n", encoding="utf-8")
+
+    out_dir = tmp_path / "out"
+    build_outputs(pages, out_dir, "كتاب التفسير")
+
+    reloaded = load_pages(out_dir)
+    assert len(reloaded) == 5
+    for orig, loaded in zip(pages, reloaded):
+        assert loaded.lines[0].role == Role.HEADER
+        assert loaded.text == orig.text
+        assert "كتاب التفسير الكبير" not in loaded.text
+
+    # Evaluation against body-only truth must score 0% error (consistent with book.txt).
+    assert benchmark.main(["pages", "--pred-dir", str(out_dir), "--truth-dir", str(truth_dir)]) == 0
