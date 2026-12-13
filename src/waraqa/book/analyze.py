@@ -17,7 +17,7 @@ import numpy as np
 from PIL import Image
 
 from ..alphabet import ARABIC_WORD_RE, strip_diacritics
-from ..ocr import Waraqa, flatten_alpha
+from ..ocr import Waraqa, flatten_alpha, to_luma_image
 from . import rules
 from .couplets import CoupletModel
 from .english import EnglishReader, looks_english, maybe_english
@@ -100,12 +100,13 @@ class Detections:
 
 def analyze_page(models: Models, name: str, image: Image.Image, source: Source | None = None) -> AnalyzedPage:
     image = flatten_alpha(image)
-    gray = image.convert("L")
+    gray = to_luma_image(image)
     gray, boxes, angle = _auto_orient(models, gray)
     det = detect(models, gray, boxes=boxes)
     result = build_page(name, gray, det, models.couplets, source, models.tables)
     result.page.rotation = angle
-    if image.mode != "L":
+    is_grayscale = image.mode in ("1", "L", "I", "F") or image.mode.startswith("I;16")
+    if not is_grayscale:
         colour = image.convert("RGB")
         if angle == 90:
             colour = colour.transpose(Image.Transpose.ROTATE_90)

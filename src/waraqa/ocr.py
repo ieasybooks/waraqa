@@ -262,7 +262,7 @@ def to_gray(image: ImageLike) -> np.ndarray:
     if isinstance(image, (str, os.PathLike)):
         image = Image.open(image)
     if isinstance(image, np.ndarray):
-        if image.dtype == np.uint16:
+        if np.issubdtype(image.dtype, np.unsignedinteger) and image.dtype.itemsize == 2:
             scaled = np.clip(np.rint(image.astype(np.float32) / 257.0), 0, 255).astype(np.uint8)
         else:
             scaled = image.astype(np.uint8)

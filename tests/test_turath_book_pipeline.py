@@ -2449,3 +2449,41 @@ def test_staggered_two_column_layout_with_multiple_narrow_gutter_headings():
     ]
     res = layout(staggered, ["نص"] * len(staggered), 1000, 1400, hints={})
     assert res.order == list(range(10))
+
+
+def test_16bit_grayscale_in_analyze_page_and_big_endian_to_gray():
+    import numpy as np
+    from PIL import Image
+
+    from waraqa.book.analyze import Models, analyze_page
+    from waraqa.book.layout_detector import Region
+    from waraqa.ocr import to_gray
+
+    seen: list[set[int]] = []
+
+    class _Lines:
+        def detect(self, arr):
+            seen.append(set(arr.flatten().tolist()))
+            return []
+
+    class _Layout:
+        def detect(self, _img):
+            return [Region("picture", (10, 10, 60, 50), score=0.95)]
+
+    class _NoCouplets:
+        def pairs(self, *_args):
+            return []
+
+    arr = np.full((70, 80), 60000, dtype=np.uint16)
+    arr[18:33, 25:65] = 4000
+    res = analyze_page(Models(None, _Lines(), _Layout(), _NoCouplets()), "pg", Image.fromarray(arr))
+    assert seen and seen[0] == {16, 233}
+    # Asset crop must preserve the scaled 8-bit grayscale ink instead of clipping via 16-bit -> RGB.
+    crop_vals = set(np.asarray(next(iter(res.crops.values()))).flatten().tolist())
+    assert crop_vals == {16, 233}
+
+    # Big-endian and little-endian 16-bit NumPy arrays must produce identical 8-bit grayscale output.
+    le = np.array([[4000, 60000]], dtype="<u2")
+    be = np.array([[4000, 60000]], dtype=">u2")
+    assert to_gray(le).tolist() == [[16, 233]]
+    assert to_gray(be).tolist() == [[16, 233]]
