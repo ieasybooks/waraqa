@@ -928,7 +928,7 @@ def _build_minimal_ttf() -> bytes:
     cmap_sub = struct.pack(
         ">HHHHHHHHHHHHHH",
         4,  # format
-        28,  # length
+        32,  # length
         0,  # language
         4,  # segCountX2 (2 segments)
         4,  # searchRange
@@ -943,7 +943,7 @@ def _build_minimal_ttf() -> bytes:
         1,  # idDelta
     ) + struct.pack(">HH", 0, 0)  # idRangeOffset
     cmap = struct.pack(">HHHHI", 0, 1, 3, 1, 12) + cmap_sub
-    post = struct.pack(">IiiHIIII", 0x00030000, 0, -100, 50, 0, 0, 0, 0)
+    post = struct.pack(">IihhIIIII", 0x00030000, 0, -100, 50, 0, 0, 0, 0, 0)
 
     tables = sorted(
         (

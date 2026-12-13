@@ -4597,3 +4597,42 @@ def test_raster_fallback_preserves_isolated_and_split_arabic_and_indic_labels(tm
         assert "HIDDEN OCR" not in extracted, (name, extracted)
         if dup_ocr is not None:
             assert dup_ocr not in extracted, (name, extracted)
+
+
+def test_embedded_glyphless_ttf_tables_decompile_cleanly_with_fonttools(tmp_path: Path):
+    import io
+    import struct
+
+    import pikepdf
+    from fontTools.ttLib import TTFont
+    from PIL import Image
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+
+    scan_pdf = tmp_path / "scan.pdf"
+    Image.new("L", (200, 300), 255).save(scan_pdf)
+    pg = Page(
+        "p0001",
+        200,
+        300,
+        [Line((20, 40, 140, 65), "بسم الله", "بسم الله")],
+        [0],
+        [],
+        [],
+        source=Source(str(scan_pdf), 0, 1.0, has_text=False, scan=False),
+    )
+    out_pdf = tmp_path / "out.pdf"
+    assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+
+    with pikepdf.Pdf.open(out_pdf) as pdf:
+        descendant = pdf.pages[0].Resources.Font.FGL.DescendantFonts[0]
+        payload = descendant.FontDescriptor.FontFile2.read_bytes()
+
+    tt = TTFont(io.BytesIO(payload), checkChecksums=2, lazy=False)
+    tt.ensureDecompiled()
+    assert struct.unpack_from(">HH", tt.reader["cmap"], 12) == (4, len(tt.reader["cmap"]) - 12)
+    assert len(tt.reader["post"]) == 32
+    assert tt["post"].formatType == 3.0
+    assert tt.getBestCmap() == {0x0020: "space"}
+    assert tt["hmtx"].metrics == {".notdef": (500, 0), "space": (500, 0)}
