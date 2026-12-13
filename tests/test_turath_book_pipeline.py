@@ -6953,3 +6953,93 @@ def test_gap_ink_checker_caps_render_scale_on_large_pages(tmp_path, monkeypatch)
     with closing(pdfium.PdfDocument(out_pdf)) as doc:
         extracted = doc[0].get_textpage().get_text_bounded()
     assert "I I I" in extracted and "REAL SCAN" in extracted and "111" not in extracted, extracted
+
+
+def test_uniform_highlight_behind_native_text_does_not_trigger_duplicate_ocr(tmp_path):
+    from contextlib import closing
+
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    # 1. Flat gray (0.65) and solid black (0.0, white text) highlights with tight 1 pt padding over native "I I I"
+    #    must not look like scanned foreground ink in the inter-glyph gaps on either export path.
+    for color, hidden in ((0.65, False), (0.65, True), (0.0, False), (0.0, True)):
+        img = Image.new("L", (400, 600), 255)
+        ImageDraw.Draw(img).text((25, 200), "REAL SCAN", 0, font=ImageFont.load_default(size=36))
+        src_pdf = tmp_path / f"hl_{color}_{hidden}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            pg = pdf.add_blank_page(page_size=(400, 600))
+            im_stream = pdf.make_stream(
+                img.tobytes(),
+                Type=Name.XObject,
+                Subtype=Name.Image,
+                ColorSpace=Name.DeviceGray,
+                BitsPerComponent=8,
+                Width=400,
+                Height=600,
+            )
+            pg.Resources = Dictionary(
+                XObject=Dictionary(Im=im_stream),
+                Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+            )
+            fg = "1" if color == 0.0 else "0"
+            ops = (
+                "q 400 0 0 600 0 0 cm /Im Do Q "
+                f"q {color} g 100 544 110 36.5 re f Q "
+                f"q {fg} g BT /F1 48 Tf 120 545 Td (I I I) Tj ET Q "
+            )
+            if hidden:
+                ops += "q 1 g BT /F1 14 Tf 25 350 Td (HIDDEN OCR) Tj ET Q "
+            pg.Contents = pdf.make_stream(ops.encode())
+            pdf.save(src_pdf)
+
+        item = next(iter_pages(src_pdf))
+        sc = item.source.scale
+        line_i = Line(tuple(int(round(c * sc)) for c in (114, 14, 194, 64)), "I I I", "I I I")
+        line_scan = Line(tuple(int(round(c * sc)) for c in (20, 193, 270, 243)), "REAL SCAN", "REAL SCAN")
+        page = Page("p1", *item.image.size, [line_i, line_scan], [0, 1], [], [], source=item.source)
+        out_pdf = tmp_path / f"hl_{color}_{hidden}_out.pdf"
+        assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+        with closing(pdfium.PdfDocument(out_pdf)) as doc:
+            extracted = doc[0].get_textpage().get_text_bounded()
+        assert extracted.count("I") == 3, (color, hidden, extracted)
+        assert "REAL SCAN" in extracted
+
+    # 2. Control: a real scanned digit inside a highlighted native gap must still be preserved.
+    img_digit = Image.new("L", (800, 1200), 255)
+    draw = ImageDraw.Draw(img_digit)
+    draw.rectangle((40, 30, 260, 120), fill=190)
+    draw.text((130, 32), "8", 0, font=ImageFont.load_default(size=72))
+    ctrl_pdf = tmp_path / "hl_with_digit.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        pg = pdf.add_blank_page(page_size=(400, 600))
+        im_stream = pdf.make_stream(
+            img_digit.tobytes(),
+            Type=Name.XObject,
+            Subtype=Name.Image,
+            ColorSpace=Name.DeviceGray,
+            BitsPerComponent=8,
+            Width=800,
+            Height=1200,
+        )
+        pg.Resources = Dictionary(
+            XObject=Dictionary(Im=im_stream),
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+        )
+        ops = "q 400 0 0 600 0 0 cm /Im Do Q q 0 g BT /F1 48 Tf 30 545 Td [(A) -580 (Z)] TJ ET Q"
+        pg.Contents = pdf.make_stream(ops.encode())
+        pdf.save(ctrl_pdf)
+    item = next(iter_pages(ctrl_pdf))
+    sc = item.source.scale
+    line_d = Line(tuple(int(round(c * sc)) for c in (25, 22, 120, 56)), "A8Z", "A8Z")
+    page = Page("p1", *item.image.size, [line_d], [0], [], [], source=item.source)
+    out_ctrl = tmp_path / "hl_with_digit_out.pdf"
+    assert write_searchable_pdf([page], tmp_path, out_ctrl) == 1
+    with closing(pdfium.PdfDocument(out_ctrl)) as doc:
+        extracted = doc[0].get_textpage().get_text_bounded()
+    assert "8" in extracted, extracted

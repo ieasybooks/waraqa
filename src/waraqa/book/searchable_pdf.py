@@ -880,24 +880,15 @@ def _make_gap_ink_checker(
         if px1 - px0 < 2 or py1 - py0 < 2:
             return False
         patch = gray[py0:py1, px0:px1].astype(np.int16)
-        pad_px = max(4, int(round(4.0 * render_scale)))
-        borders: list[np.ndarray] = []
-        if view_horiz:
-            if py0 > 0:
-                borders.append(gray[max(0, py0 - pad_px) : py0, px0:px1].astype(np.int16).ravel())
-            if py1 < h_img:
-                borders.append(gray[py1 : min(h_img, py1 + pad_px), px0:px1].astype(np.int16).ravel())
-        else:
-            if px0 > 0:
-                borders.append(gray[py0:py1, max(0, px0 - pad_px) : px0].astype(np.int16).ravel())
-            if px1 < w_img:
-                borders.append(gray[py0:py1, px1 : min(w_img, px1 + pad_px)].astype(np.int16).ravel())
-        bg = float(np.median(np.concatenate(borders))) if borders else float(np.percentile(patch, 90))
-        ink = (patch < bg - 40.0) if bg >= 128.0 else (patch > bg + 40.0)
+        axis_along = 1 if view_horiz else 0
+        # Compare each scanline along the reading axis against its own median so uniform highlight bands
+        # (including tight-padded or inverted fills) never look like scanned foreground ink.
+        row_bg = np.median(patch, axis=axis_along, keepdims=True)
+        ink = np.abs(patch - row_bg) >= 40.0
         ink_count = int(ink.sum())
         if ink_count < 8 or float(ink.mean()) < 0.03:
             return False
-        cross_cov = float(ink.any(axis=1).mean()) if view_horiz else float(ink.any(axis=0).mean())
+        cross_cov = float(ink.any(axis=axis_along).mean())
         return cross_cov >= 0.25
 
     return _has_ink
