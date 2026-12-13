@@ -1375,8 +1375,8 @@ def _visible_text_runs_oriented(
             continue
         dst_basis = _page_basis_to_dst(page, user_rect, user_basis)
         span_items.append((order_idx, vb, stream_text, dst_basis, ci_min, ci_max))
+    dst_boxes = [(vb[0], h - vb[3], vb[2], h - vb[1]) for _, vb, _, _, _, _ in span_items]
     merged = _merge_oriented_line_runs(span_items, tp, h)
-    dst_boxes = [(vb[0], h - vb[3], vb[2], h - vb[1]) for vb, _, _ in merged]
     return merged, dst_boxes
 
 

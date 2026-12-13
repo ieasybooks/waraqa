@@ -4749,3 +4749,59 @@ def test_anchored_asset_flushes_eligible_same_column_unanchored_predecessors():
     order_tokens = ["R1", "u1.png", "K1_ROW", "R2", "L1", "u2.png", "K2_ROW", "L2"]
     positions = [html_cols.index(tok) for tok in order_tokens]
     assert positions == sorted(positions), (order_tokens, positions, html_cols)
+
+
+def test_raster_fallback_native_run_merging_does_not_suppress_ocr_in_gap(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    for x_right in (105, 129):
+        src_pdf = tmp_path / f"gap_{x_right}.pdf"
+        image = Image.new("L", (400, 600), 255)
+        ImageDraw.Draw(image).text((64, 55), "42", 0, font=ImageFont.load_default(size=25))
+        ys, xs = np.nonzero(np.asarray(image) < 200)
+        box = (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+        with pikepdf.Pdf.new() as doc:
+            p = doc.add_blank_page(page_size=(400, 600))
+            img_stream = doc.make_stream(
+                image.tobytes(),
+                Type=Name.XObject,
+                Subtype=Name.Image,
+                ColorSpace=Name.DeviceGray,
+                BitsPerComponent=8,
+                Width=400,
+                Height=600,
+            )
+            p.Resources = Dictionary(
+                XObject=Dictionary(Im=img_stream),
+                Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+            )
+            ops = (
+                f"q 400 0 0 600 0 0 cm /Im Do Q "
+                f"BT /F1 48 Tf 25 520 Td (A) Tj ET "
+                f"BT /F1 48 Tf {x_right} 520 Td (Z) Tj ET "
+                f"q 1 g BT /F1 12 Tf 25 300 Td (HIDDEN OCR) Tj ET Q"
+            )
+            p.Contents = doc.make_stream(ops.encode())
+            doc.save(src_pdf)
+
+        item = next(iter_pages(src_pdf))
+        assert item.source is not None and item.source.has_text is False
+        scaled_box = tuple(round(coord * item.source.scale) for coord in box)
+        pg = Page("p0001", *item.image.size, [Line(scaled_box, "42", "42")], [0], [], [], source=item.source)
+        out_pdf = tmp_path / f"gap_{x_right}_out.pdf"
+        assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+        with closing(pdfium.PdfDocument(src_pdf)) as sdoc, closing(pdfium.PdfDocument(out_pdf)) as odoc:
+            src_arr = np.asarray(sdoc[0].render(scale=item.source.scale).to_pil().convert("RGB"))
+            out_arr = np.asarray(odoc[0].render(scale=item.source.scale).to_pil().convert("RGB"))
+            extracted = odoc[0].get_textpage().get_text_bounded()
+        assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0, x_right
+        assert "42" in extracted, (x_right, extracted)
+        assert "A" in extracted and "Z" in extracted, (x_right, extracted)
+        assert "HIDDEN OCR" not in extracted, (x_right, extracted)
