@@ -2114,11 +2114,14 @@ def _merge_oriented_line_runs_positioned(
             # Detect RTL/Arabic-Indic presence per gap-connected run ahead of time so left-hand numeric/punctuation
             # fragments preceding an Arabic word on the right are not prematurely split off as separate LTR words.
             gap_groups: list[list[int]] = [[ordered[0]]]
+            group_max_t1 = projected[ordered[0]][7]
             for pi in ordered[1:]:
-                if projected[pi][6] - projected[gap_groups[-1][-1]][7] <= 1.5 * unit:
+                if projected[pi][6] - group_max_t1 <= 1.5 * unit:
                     gap_groups[-1].append(pi)
+                    group_max_t1 = max(group_max_t1, projected[pi][7])
                 else:
                     gap_groups.append([pi])
+                    group_max_t1 = projected[pi][7]
             segments: list[list[int]] = []
             for grp in gap_groups:
                 # Restrict RTL/numeric lookahead to contiguous non-LTR sub-runs so separately positioned

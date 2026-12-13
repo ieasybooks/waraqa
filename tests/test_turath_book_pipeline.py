@@ -7892,3 +7892,96 @@ def test_white_scanned_digits_on_medium_gray_backgrounds_stay_searchable_while_h
         got = doc[0].get_textpage().get_text_bounded()
     assert got.count("PART TWO") == 1, got
     assert "REAL SCAN" in got
+
+
+def test_nested_span_does_not_create_false_gap_in_mixed_rtl_line(tmp_path: Path):
+    from contextlib import closing
+
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Array, Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import _build_minimal_ttf, write_searchable_pdf
+
+    ttf = _build_minimal_ttf()
+    chars = "صج١٢"
+    bf_entries = "\n".join(f"<{idx:04X}> <{ord(ch):04X}>" for idx, ch in enumerate(chars, start=1))
+    gid_of = {ch: idx for idx, ch in enumerate(chars, start=1)}
+    tounicode = (
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        "/CMapName /NestedSpanTest def /CMapType 2 def\n"
+        "1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        f"{len(chars)} beginbfchar\n{bf_entries}\nendbfchar\n"
+        "endcmap CMapName currentdict /CMap defineresource pop end end\n"
+    ).encode()
+
+    # Reproduce a Cairo/Pango-style straddling Latin/punctuation span (': A') with an Arabic
+    # span ('ج') nested inside its horizontal extent, followed closely by 'ص' (within 1.5*unit
+    # of 'A', but > 1.5*unit from the nested 'ج').
+    visible_ops = (
+        "q 0 g BT "
+        f"/FA 14 Tf 100 Tz 22 530 Td [<{gid_of['١']:04X}><{gid_of['٢']:04X}> -1200 <{gid_of['ج']:04X}>] TJ "
+        "/FH 14 Tf 260 Tz 20 0 Td (: A) Tj "
+        f"/FA 14 Tf 100 Tz 53 0 Td <{gid_of['ص']:04X}> Tj "
+        "ET Q"
+    )
+    orig_path = tmp_path / "nested_orig.pdf"
+    mixed_path = tmp_path / "nested_mixed.pdf"
+    for path, extra in ((orig_path, ""), (mixed_path, " q 1 g BT /FH 12 Tf 25 300 Td (HIDDEN OCR) Tj ET Q")):
+        with pikepdf.Pdf.new() as pdf:
+            pg = pdf.add_blank_page(page_size=(300, 600))
+            ff = pdf.make_stream(ttf, Length1=len(ttf))
+            desc = pdf.make_indirect(
+                Dictionary(
+                    Type=Name.FontDescriptor,
+                    FontName=Name("/NestedArFont"),
+                    Flags=4,
+                    FontBBox=Array([0, -200, 500, 800]),
+                    ItalicAngle=0,
+                    Ascent=800,
+                    Descent=-200,
+                    CapHeight=800,
+                    StemV=80,
+                    FontFile2=ff,
+                )
+            )
+            cid_font = pdf.make_indirect(
+                Dictionary(
+                    Type=Name.Font,
+                    Subtype=Name.CIDFontType2,
+                    BaseFont=Name("/NestedArFont"),
+                    CIDSystemInfo=Dictionary(Registry="Adobe", Ordering="Identity", Supplement=0),
+                    FontDescriptor=desc,
+                    CIDToGIDMap=pdf.make_stream(b"\x00\x00" + b"\x00\x01" * len(chars)),
+                    DW=500,
+                )
+            )
+            t0 = pdf.make_indirect(
+                Dictionary(
+                    Type=Name.Font,
+                    Subtype=Name.Type0,
+                    BaseFont=Name("/NestedArFont"),
+                    Encoding=Name("/Identity-H"),
+                    DescendantFonts=Array([cid_font]),
+                    ToUnicode=pdf.make_stream(tounicode),
+                )
+            )
+            pg.Resources = Dictionary(
+                Font=Dictionary(
+                    FH=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica),
+                    FA=t0,
+                )
+            )
+            pg.Contents = pdf.make_stream((visible_ops + extra).encode())
+            pdf.save(path)
+
+    with closing(pdfium.PdfDocument(orig_path)) as doc:
+        expected = " ".join(doc[0].get_textpage().get_text_bounded().split())
+    out_pdf = tmp_path / "nested_out.pdf"
+    page = Page("p1", 600, 1200, [], [], [], [], source=Source(str(mixed_path), 0, 2.0, False, True))
+    assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+    with closing(pdfium.PdfDocument(out_pdf)) as doc:
+        actual = " ".join(doc[0].get_textpage().get_text_bounded().split())
+    assert actual == expected, (expected, actual)
