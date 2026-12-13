@@ -308,18 +308,20 @@ def _disjoint_column_clusters(
                                 any(iv[1] <= by[0] for iv in all_hit_ys) and any(iv[0] >= by[1] for iv in all_hit_ys)
                             ):
                                 continue
-                    other_widths = [ox2 - ox0 for ox0, ox2 in others]
-                    other_widths.extend(sx2 - sx0 for sx0, sx2 in spans if min(mx2, sx2) <= max(mx0, sx0))
-                    ref_other_w = max(other_widths, default=0.0)
-                    if ref_other_w > 0.0 and (mx2 - mx0) <= 1.6 * ref_other_w:
-                        clusters[hits[0]] = [mx0, mx2]
-                        for k in hits[1:]:
-                            cluster_members[hits[0]].update(cluster_members[k])
-                        for k in reversed(hits[1:]):
-                            del clusters[k]
-                            del cluster_members[k]
-                        changed = True
-                        break
+                    if not has_ys:
+                        other_widths = [ox2 - ox0 for ox0, ox2 in others]
+                        other_widths.extend(sx2 - sx0 for sx0, sx2 in spans if min(mx2, sx2) <= max(mx0, sx0))
+                        ref_other_w = max(other_widths, default=0.0)
+                        if not (ref_other_w > 0.0 and (mx2 - mx0) <= 1.6 * ref_other_w):
+                            continue
+                    clusters[hits[0]] = [mx0, mx2]
+                    for k in hits[1:]:
+                        cluster_members[hits[0]].update(cluster_members[k])
+                    for k in reversed(hits[1:]):
+                        del clusters[k]
+                        del cluster_members[k]
+                    changed = True
+                    break
     return [(c[0], c[1]) for c in clusters]
 
 

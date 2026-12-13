@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..alphabet import strip_diacritics
-from .geometry import line_height
+from .geometry import area, contains_center, line_height
 from .page import _disjoint_column_clusters
 from .roles import Role
 
@@ -619,6 +619,8 @@ def order_page(
     roles: Mapping[int, Role] | Sequence[Role],
     pairs: Sequence[tuple[int, int]] = (),
     entries: Sequence[tuple[int, int]] = (),
+    *,
+    asset_boxes: Mapping[Role, Boxes] | None = None,
 ) -> list[int]:
     """Compute reading order from finalized line roles, couplet pairs, and contents entries."""
     if not boxes:
@@ -630,7 +632,7 @@ def order_page(
     for ids in spread or [list(range(len(boxes)))]:
         id_set = set(ids)
         side_pairs = [(a, b) for a, b in (*pairs, *entries) if a in id_set and b in id_set]
-        order.extend(_order(ids, boxes, texts, role_map, side_pairs, hm))
+        order.extend(_order(ids, boxes, texts, role_map, side_pairs, hm, asset_boxes=asset_boxes))
     return order
 
 
@@ -769,13 +771,29 @@ def _insert_out_of_flow_blocks(
     hm: float,
     *,
     separators: set[int] | frozenset[int] = frozenset(),
+    region_boxes: Boxes = (),
 ) -> None:
     """Insert table/figure-text blocks into ``flow`` within their owning column/run."""
     if not kind_ids:
         return
+    line_region: dict[int, tuple[float, float, float, float]] = {}
+    if region_boxes:
+        for i in kind_ids:
+            enclosing_hits = [rb for rb in region_boxes if contains_center(rb, boxes[i])]
+            if enclosing_hits:
+                best = min(enclosing_hits, key=area)
+                line_region[i] = (float(best[0]), float(best[1]), float(best[2]), float(best[3]))
+
+    def _item_box(i: int) -> tuple[float, float, float, float]:
+        b = boxes[i]
+        rb = line_region.get(i)
+        if rb is None:
+            return (float(b[0]), float(b[1]), float(b[2]), float(b[3]))
+        return (min(float(b[0]), rb[0]), min(float(b[1]), rb[1]), max(float(b[2]), rb[2]), max(float(b[3]), rb[3]))
+
     # Group side-by-side tables/figures by column when flow has horizontally disjoint prose columns.
     runs = _flow_runs(flow, boxes, roles, separators)
-    block_boxes = [boxes[i] for i in kind_ids]
+    block_boxes = [_item_box(i) for i in kind_ids]
     prose_runs = [
         (run, rx0, rx2)
         for run, rx0, rx2 in runs
@@ -803,7 +821,8 @@ def _insert_out_of_flow_blocks(
     if len(disjoint_cols) >= 2:
         col_buckets: dict[int, list[int]] = {}
         for i in kind_ids:
-            bx0, bx2 = boxes[i][0], boxes[i][2]
+            ib = _item_box(i)
+            bx0, bx2 = ib[0], ib[2]
             hits = [idx for idx, (cx0, cx2) in enumerate(disjoint_cols) if min(bx2, cx2) > max(bx0, cx0)]
             key = hits[0] if len(hits) == 1 else -1
             col_buckets.setdefault(key, []).append(i)
@@ -849,6 +868,12 @@ def _insert_out_of_flow_blocks(
                 y0 = min(boxes[i][1] for i in block)
                 bx0 = min(boxes[i][0] for i in block)
                 bx2 = max(boxes[i][2] for i in block)
+                block_regions = {line_region.get(i) for i in block}
+                if len(block_regions) == 1:
+                    enclosing = next(iter(block_regions))
+                    if enclosing is not None:
+                        bx0 = min(bx0, enclosing[0])
+                        bx2 = max(bx2, enclosing[2])
                 cur_runs = _flow_runs(flow, boxes, roles, separators)
                 section_starts, run_y0, run_is_sep = _section_starts(
                     cur_runs,
@@ -993,7 +1018,7 @@ def _insert_out_of_flow_blocks(
                 flow[at:at] = seq
 
 
-def _order(ids, boxes, texts, roles, pairs, hm) -> list[int]:
+def _order(ids, boxes, texts, roles, pairs, hm, *, asset_boxes: Mapping[Role, Boxes] | None = None) -> list[int]:
     """Reading order per page:
     Header -> Matn (RTL columns) -> Sharh/Body/Headings/Poetry (with tables & figure text inline)
     -> Marginalia (RTL columns) -> Footnotes (numbered or RTL columns) -> Page numbers.
@@ -1036,7 +1061,15 @@ def _order(ids, boxes, texts, roles, pairs, hm) -> list[int]:
     ]
     flow, separators = _order_flow(main, boxes, roles, hm, left_of)
     for kind in (Role.TABLE, Role.FIGURE_TEXT):
-        _insert_out_of_flow_blocks(flow, [i for i in ids if roles[i] == kind], boxes, roles, hm, separators=separators)
+        _insert_out_of_flow_blocks(
+            flow,
+            [i for i in ids if roles[i] == kind],
+            boxes,
+            roles,
+            hm,
+            separators=separators,
+            region_boxes=asset_boxes.get(kind, ()) if asset_boxes else (),
+        )
     marginalia = [
         i
         for col in columns([i for i in ids if roles[i] == Role.MARGINALIA], boxes, hm)

@@ -9718,3 +9718,68 @@ def test_two_column_heading_does_not_merge_concurrent_columns_when_third_column_
         for span in ("full", "partial"):
             for anchor in (True, False):
                 _run_case(rw, span, anchor)
+
+
+def test_unequal_columns_merge_nonconcurrent_prose_fragments_and_respect_table_region():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+    from waraqa.book.render import BookRenderer
+
+    class _NoCouplets:
+        def pairs(self, *_a):
+            return []
+
+    def _run_case(right: int, short_end: int, *, full_l770: bool = True, headings_span: bool = True) -> None:
+        boxes: list[tuple[int, int, int, int]] = []
+        texts: list[str] = []
+        regions: list[Region] = []
+
+        def _line(x0: int, x1: int, y: int, name: str, head: bool = False) -> None:
+            box = (x0, y, x1, y + 40)
+            boxes.append(box)
+            texts.append(name)
+            if head:
+                regions.append(Region("section_header", box, score=0.98))
+
+        for y in (100, 225, 350, 475, 710):
+            _line(right, 1100, y, f"R{y}")
+        regions.append(Region("table", (right, 785, 1100, 905), score=0.98))
+        _line(right, 1100, 805, "RIGHTCELL")
+        regions.append(Region("table", (100, 85, 550, 215), score=0.98))
+        _line(120, 210, 105, "LEFTCELL")
+        _line(360, 550, 240, "LEFTHEAD", head=True)
+        _line(285, 550, 310, "L310")
+        _line(100 if headings_span else 285, 550, 425, "L425", head=True)
+        _line(100, short_end, 540, "L540")
+        _line(100 if headings_span else 285, 550, 655, "L655", head=True)
+        _line(100 if full_l770 else 285, 550, 770, "L770")
+        _line(100, 1100, 960, "END")
+
+        page = build_page(
+            "p1",
+            Image.new("L", (1200, 1600), 255),
+            Detections(boxes, texts, texts, set(), regions),
+            _NoCouplets(),
+        ).page
+        for a in page.assets:
+            a.cells = [["RIGHT_TABLE" if a.box[0] > 600 else "LEFT_TABLE"]]
+        plain = " ".join(page.text.split())
+        html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([page])[0]).split())
+        want = (
+            "R100 R225 R350 R475 R710 RIGHT_TABLE LEFT_TABLE LEFTHEAD L310 L425 L540 L655 L770 END"
+            if (full_l770 or headings_span)
+            else "R100 R225 R350 R475 R710 RIGHT_TABLE LEFT_TABLE LEFTHEAD L310 L425 L655 L770 L540 END"
+        )
+        assert plain == want, (right, short_end, full_l770, headings_span, plain)
+        assert html == want, (right, short_end, full_l770, headings_span, html)
+
+    for right in (650, 770, 818, 819, 820, 850):
+        for short_end in (250, 285, 286, 550):
+            _run_case(right, short_end)
+
+    # Even when no left-column prose or heading spans the full column, the enclosing table region matches its column.
+    _run_case(850, 250, full_l770=False, headings_span=False)

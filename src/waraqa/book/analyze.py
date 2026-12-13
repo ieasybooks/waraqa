@@ -260,7 +260,11 @@ def structure(
         starts.add(a)
     if Role.MATN not in roles:
         roles = [Role.BODY if r == Role.SHARH else r for r in roles]
-    order = rules.order_page(boxes, texts, width, height, roles, pairs, base.entries)
+    order_asset_boxes = {
+        Role.TABLE: [r.box for r in regions if r.label == "table" and r.score >= ASSET_MIN_SCORE],
+        Role.FIGURE_TEXT: [r.box for r in regions if r.label == "picture" and r.score >= ASSET_MIN_SCORE],
+    }
+    order = rules.order_page(boxes, texts, width, height, roles, pairs, base.entries, asset_boxes=order_asset_boxes)
     return PageStructure(roles=roles, order=order, starts=starts, pairs=pairs, entries=base.entries)
 
 
