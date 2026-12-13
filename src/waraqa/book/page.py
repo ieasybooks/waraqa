@@ -110,30 +110,76 @@ def flow_run_metadata(
         prev_heading = is_heading
         prev_side = side
 
-    # If a run starts with leading spanning prose (e.g. a full-width introduction) that overlaps a
-    # subsequent rewound column run on the same spread side while its trailing lines stay disjoint
-    # from that column, separate the leading spanning prefix into its own run so column bounds stay tight.
-    split_runs: list[list[int]] = []
-    for r_idx, run in enumerate(runs):
-        r_side = run_x_spans[r_idx][0]
-        if r_idx + 1 < len(runs) and run_x_spans[r_idx + 1][0] == r_side and len(run) >= 2:
-            nxt_run = runs[r_idx + 1]
-            nxt_x0, nxt_x2 = run_x_spans[r_idx + 1][1], run_x_spans[r_idx + 1][2]
-            nxt_y0 = min(lines[idx].box[1] for idx in nxt_run)
-            cur_y2 = max(lines[idx].box[3] for idx in run)
-            if nxt_y0 < cur_y2:
-                suffix_start = len(run)
-                while suffix_start > 0:
-                    b = lines[run[suffix_start - 1]].box
-                    if min(b[2], nxt_x2) > max(b[0], nxt_x0):
-                        break
-                    suffix_start -= 1
-                if 0 < suffix_start < len(run):
-                    split_runs.append(run[:suffix_start])
-                    split_runs.append(run[suffix_start:])
-                    continue
-        split_runs.append(run)
-    runs = split_runs
+    # Separate leading/trailing spanning prose around rewound side-by-side columns on the same
+    # spread side so each column keeps tight horizontal bounds even when both an introduction
+    # and a full-width continuation appear around the columns.
+    work: list[tuple[int, list[int]]] = [(run_x_spans[idx][0], run) for idx, run in enumerate(runs)]
+    r_idx = 0
+    while r_idx + 1 < len(work):
+        side_a, run_a = work[r_idx]
+        side_b, run_b = work[r_idx + 1]
+        if side_a != side_b:
+            r_idx += 1
+            continue
+        first_b_box = lines[run_b[0]].box
+        last_a_box = lines[run_a[-1]].box
+        a_y2 = max(lines[idx].box[3] for idx in run_a)
+        if first_b_box[1] >= a_y2 or _x_overlaps(last_a_box, first_b_box):
+            r_idx += 1
+            continue
+        bx0, bx2 = first_b_box[0], first_b_box[2]
+        for idx in run_b[1:]:
+            b = lines[idx].box
+            if b[1] >= a_y2 or _x_overlaps(last_a_box, b):
+                break
+            bx0 = min(bx0, b[0])
+            bx2 = max(bx2, b[2])
+        b_seed = (bx0, 0, bx2, 0)
+        suffix_start = len(run_a)
+        ax0, ax2 = last_a_box[0], last_a_box[2]
+        while suffix_start > 0:
+            b = lines[run_a[suffix_start - 1]].box
+            if _x_overlaps(b, b_seed):
+                break
+            ax0 = min(ax0, b[0])
+            ax2 = max(ax2, b[2])
+            suffix_start -= 1
+        a_span = (ax0, 0, ax2, 0)
+        prefix_end = 0
+        bx0, bx2 = first_b_box[0], first_b_box[2]
+        while prefix_end < len(run_b):
+            b = lines[run_b[prefix_end]].box
+            if _x_overlaps(b, a_span):
+                break
+            bx0 = min(bx0, b[0])
+            bx2 = max(bx2, b[2])
+            prefix_end += 1
+        a_is_heading = all(lines[idx].role == Role.HEADING for idx in run_a)
+        b_is_heading = all(lines[idx].role == Role.HEADING for idx in run_b)
+        split_a = not a_is_heading and 0 < suffix_start < len(run_a)
+        split_b = not b_is_heading and 0 < prefix_end < len(run_b)
+        if (
+            0 <= suffix_start < len(run_a)
+            and 0 < prefix_end <= len(run_b)
+            and min(ax2, bx2) <= max(ax0, bx0)
+            and (split_a or split_b)
+        ):
+            replacement: list[tuple[int, list[int]]] = []
+            if split_a:
+                replacement.append((side_a, run_a[:suffix_start]))
+                replacement.append((side_a, run_a[suffix_start:]))
+            else:
+                replacement.append((side_a, run_a))
+            if split_b:
+                replacement.append((side_b, run_b[:prefix_end]))
+                replacement.append((side_b, run_b[prefix_end:]))
+            else:
+                replacement.append((side_b, run_b))
+            work[r_idx : r_idx + 2] = replacement
+            r_idx += len(replacement) - 1
+            continue
+        r_idx += 1
+    runs = [run for _, run in work]
     line_to_run = {idx: r_idx for r_idx, run in enumerate(runs) for idx in run}
     bounds = [
         (
@@ -233,6 +279,31 @@ def should_emit_unanchored(
 ) -> bool:
     """Return True when an unanchored asset belongs immediately before ``line`` in reading order."""
     return should_emit_unanchored_before_box(asset, line.box, remaining_boxes)
+
+
+def column_continuation_end_y(
+    prev_bounds: tuple[int, int, int],
+    curr_bounds: tuple[int, int, int],
+    future_items: Sequence[tuple[int, int, int] | tuple[int, int, int, int]],
+    *,
+    section_end_y: int | None = None,
+) -> int | None:
+    """Return the vertical boundary for a column transition, capping at any spanning continuation."""
+    prev_x0, prev_y0, prev_x2 = prev_bounds
+    curr_x0, curr_y0, curr_x2 = curr_bounds
+    end_y = section_end_y
+    if min(prev_x2, curr_x2) <= max(prev_x0, curr_x0):
+        min_y = max(prev_y0, curr_y0)
+        for item in future_items:
+            ix0, iy0, ix2 = item[0], item[1], item[2]
+            if (
+                iy0 > min_y
+                and min(ix2, prev_x2) > max(ix0, prev_x0)
+                and min(ix2, curr_x2) > max(ix0, curr_x0)
+                and (end_y is None or iy0 < end_y)
+            ):
+                end_y = iy0
+    return end_y
 
 
 def should_flush_on_run_change(
@@ -421,13 +492,19 @@ class Page:
                 )
                 if is_section_end or is_col_transition:
                     prev_span = (prev_x0, 0, prev_x2, 0)
+                    anchor_bounds = (anchor_box[0], anchor_box[1], anchor_box[2])
+                    effective_sec_end = column_continuation_end_y(
+                        run_bounds[prev_run],
+                        anchor_bounds,
+                        future_boxes,
+                        section_end_y=sec_end,
+                    )
                     col_future_boxes = [
                         fb
                         for fb in future_boxes
-                        if (sec_end is None or fb[1] < sec_end)
+                        if (effective_sec_end is None or fb[1] < effective_sec_end)
                         and not (_x_overlaps(prev_span, fb) and _x_overlaps(anchor_box, fb))
                     ]
-                    anchor_bounds = (anchor_box[0], anchor_box[1], anchor_box[2])
                     future_run_bounds = [(fb[0], fb[1], fb[2]) for fb in col_future_boxes]
                     for u in unanchored:
                         if (
@@ -439,7 +516,7 @@ class Page:
                                 run_bounds[prev_run],
                                 anchor_bounds,
                                 prev_is_heading=run_is_heading[prev_run],
-                                prev_section_end_y=sec_end,
+                                prev_section_end_y=effective_sec_end,
                                 future_bounds=future_run_bounds,
                             )
                         ):
@@ -495,10 +572,26 @@ class Page:
                             if k not in emitted and table_sides[k] == prev_side:
                                 _emit_table(k)
                     else:
+                        continuation_candidates = [
+                            run_bounds[r] for r in range(curr_run + 1, len(run_bounds)) if run_sides[r] == prev_side
+                        ]
+                        continuation_candidates.extend(
+                            (tables[m].box[0], tables[m].box[1], tables[m].box[2])
+                            for m in anchored_indices
+                            if m not in emitted and table_sides[m] == prev_side
+                        )
+                        effective_sec_end = column_continuation_end_y(
+                            run_bounds[prev_run],
+                            run_bounds[curr_run],
+                            continuation_candidates,
+                            section_end_y=run_section_end_y[prev_run],
+                        )
                         future_runs = [
                             run_bounds[r]
                             for r in range(curr_run + 1, len(run_bounds))
-                            if not run_is_heading[r] and run_sides[r] == prev_side
+                            if not run_is_heading[r]
+                            and run_sides[r] == prev_side
+                            and (effective_sec_end is None or run_bounds[r][1] < effective_sec_end)
                         ]
                         for k in unanchored:
                             if (
@@ -509,7 +602,7 @@ class Page:
                                     run_bounds[prev_run],
                                     run_bounds[curr_run],
                                     prev_is_heading=run_is_heading[prev_run],
-                                    prev_section_end_y=run_section_end_y[prev_run],
+                                    prev_section_end_y=effective_sec_end,
                                     future_bounds=future_runs,
                                 )
                             ):

@@ -6030,3 +6030,70 @@ def test_full_width_body_introduction_before_two_columns_preserves_right_table_b
             for label, out in (("plain", plain), ("html", html)):
                 pos = [out.index(tok) for tok in expected]
                 assert pos == sorted(pos), (mode, anchored, label, out)
+
+
+def test_table_below_full_width_summary_block_stays_after_left_column_and_summary():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+
+    class _NoCouplets:
+        def pairs(self, *args, **kwargs):
+            return []
+
+    for mode in ("full", "summary", "summary-more", "summary-uneven", "summary-centered", "intro-summary"):
+        for anchored in (False, True):
+            bs: list[tuple[int, int, int, int]] = []
+            ts: list[str] = []
+            rs: list[Region] = []
+            if mode == "intro-summary":
+                bs.append((100, 22, 1100, 62))
+                ts.append("INTRO")
+            for y in (100, 225, 350, 475, 600):
+                bs.append((650, y, 1100, y + 40))
+                ts.append(f"R{y}")
+            rs.append(Region("table", (650, 700, 1100, 850), score=0.98))
+            rs.append(Region("table", (100, 85, 550, 215), score=0.98))
+            if anchored:
+                bs.append((100, 130, 550, 170))
+                ts.append("LEFT_TABLE")
+            for y in (240, 365, 490, 615, 740):
+                bs.append((100, y, 550, y + 40))
+                ts.append(f"L{y}")
+            if mode == "summary-centered":
+                bs.append((400, 960, 800, 1000))
+            else:
+                bs.append((100, 960, 1100, 1000))
+            ts.append("SUMMARY")
+            if mode == "full":
+                rs.append(Region("section_header", (100, 960, 1100, 1000), score=0.98))
+            if mode == "summary-more":
+                bs.append((100, 1050, 1100, 1090))
+                ts.append("MORE")
+            elif mode == "summary-uneven":
+                bs.append((650, 1050, 1100, 1090))
+                ts.append("MORE")
+            late_box = (850, 1140, 1100, 1330) if mode == "summary-centered" else (650, 1140, 1100, 1330)
+            rs.append(Region("table", late_box, score=0.98))
+            bs.append((100, 1430, 1100, 1470))
+            ts.append("END")
+
+            p = build_page(
+                "p1", Image.new("L", (1200, 1600), 255), Detections(bs, ts, ts, set(), rs), _NoCouplets()
+            ).page
+            for a in p.assets:
+                a.cells = [["LATE" if a.box[1] > 1000 else "RIGHT_TABLE" if a.box[0] > 600 else "LEFT_TABLE"]]
+
+            plain = " ".join(p.text.split())
+            html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([p])[0]).split())
+            expected = ["R600", "RIGHT_TABLE", "LEFT_TABLE", "L240", "L740", "SUMMARY"]
+            if mode == "intro-summary":
+                expected = ["INTRO", *expected]
+            if mode in ("summary-more", "summary-uneven"):
+                expected.append("MORE")
+            expected.extend(["LATE", "END"])
+            for label, out in (("plain", plain), ("html", html)):
+                pos = [out.index(tok) for tok in expected]
+                assert pos == sorted(pos), (mode, anchored, label, out)
