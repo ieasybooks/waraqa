@@ -1252,11 +1252,12 @@ def _slot_metrics(
             glyf_ws[k] = raw_w
             adv_ws[k] = raw_w
 
-    max_bridge = 1.5 * size if has_rtl else 4.0 * size
     for k in range(n - 1):
         c1, c2 = glyph_slots[k][0], glyph_slots[k + 1][0]
         if c1.isspace() or c2.isspace() or not is_finite[k] or not is_finite[k + 1]:
             continue
+        ref_u = max(size, glyf_ws[k], glyf_ws[k + 1])
+        max_bridge = 1.5 * ref_u if has_rtl else 12.0 * ref_u
         gap_fwd = starts[k + 1] - (starts[k] + glyf_ws[k])
         if 0.0 < gap_fwd <= max_bridge:
             adv_ws[k] = max(adv_ws[k], starts[k + 1] - starts[k])

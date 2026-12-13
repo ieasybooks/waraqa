@@ -301,6 +301,28 @@ def _text_obj_user_basis(
     return nbx, nby, nux, nuy
 
 
+def _text_obj_effective_scales(
+    obj,
+    parent_m: tuple[float, float, float, float, float, float],
+) -> tuple[float, float]:
+    """Return effective ``(x_scale, y_scale)`` EM extents of ``obj`` in source page user space."""
+    fs = ctypes.c_float()
+    if not pdfium_c.FPDFTextObj_GetFontSize(obj, ctypes.byref(fs)) or fs.value <= 0.0:
+        return 0.0, 0.0
+    m = pdfium_c.FS_MATRIX()
+    if pdfium_c.FPDFPageObj_GetMatrix(obj, ctypes.byref(m)):
+        pa, pb, pc, pd, _, _ = parent_m
+        bx = pa * m.a + pc * m.b
+        by = pb * m.a + pd * m.b
+        ux = pa * m.c + pc * m.d
+        uy = pb * m.c + pd * m.d
+    else:
+        bx, by, ux, uy = parent_m[0], parent_m[1], parent_m[2], parent_m[3]
+    sx = max(abs(bx), abs(ux))
+    sy = max(abs(by), abs(uy))
+    return float(fs.value) * (sx if sx > 1e-9 else 1.0), float(fs.value) * (sy if sy > 1e-9 else 1.0)
+
+
 def _text_obj_effective_font_size(
     obj,
     parent_m: tuple[float, float, float, float, float, float],
@@ -910,6 +932,7 @@ def _split_glyph_spans_with_glyphs(
     *,
     full_raw_text: str | None = None,
     gap_factor: float = 1.5,
+    scale_xy: tuple[float, float] = (0.0, 0.0),
 ) -> list[tuple[tuple[float, float, float, float], str, int, int, tuple[_GlyphItem, ...]]]:
     """Group ``(char, rect, char_index)`` glyphs into ``(rect, logical_text, ci_min, ci_max, items)`` spans."""
     spans: list[tuple[tuple[float, float, float, float], list[str], int, int, list[_GlyphItem]]] = []
@@ -920,6 +943,7 @@ def _split_glyph_spans_with_glyphs(
     cur_ci_max = -1
     prev_rect: tuple[float, float, float, float] | None = None
     prev_ci = -1
+    scale_x, scale_y = scale_xy
     for ch, rect, ci in glyphs:
         if rect[2] <= rect[0] or rect[3] <= rect[1]:
             continue
@@ -936,7 +960,27 @@ def _split_glyph_spans_with_glyphs(
         dx = max(0.0, max(prev_rect[0], rect[0]) - min(prev_rect[2], rect[2]))
         dy = max(0.0, max(prev_rect[1], rect[1]) - min(prev_rect[3], rect[3]))
         unit = max(prev_rect[3] - prev_rect[1], rect[3] - rect[1], prev_rect[2] - prev_rect[0], rect[2] - rect[0], 1.0)
-        if dx > gap_factor * unit or dy > gap_factor * unit:
+        unit_x = max(unit, scale_x)
+        unit_y = max(unit, scale_y)
+        has_ws = False
+        consecutive = prev_ci >= 0 and ci == prev_ci + 1
+        all_real_ws = False
+        if prev_ci >= 0 and ci > prev_ci + 1:
+            all_real_ws = (ci - prev_ci) <= 4
+            for k in range(prev_ci + 1, min(ci, prev_ci + 8)):
+                uc = int(pdfium_c.FPDFText_GetUnicode(tp, k))
+                if uc != 0 and chr(uc).isspace():
+                    has_ws = True
+                    if pdfium_c.FPDFText_IsGenerated(tp, k):
+                        all_real_ws = False
+                elif uc != 0:
+                    all_real_ws = False
+                    break
+            if not has_ws:
+                all_real_ws = False
+        aligned_axis = min(dx, dy) <= 0.5 * min(unit_x, unit_y)
+        run_factor = max(gap_factor, 3.0) if (aligned_axis and (consecutive or all_real_ws)) else gap_factor
+        if dx > run_factor * unit_x or dy > run_factor * unit_y:
             spans.append((cur_rect, cur_chars, cur_ci_min, cur_ci_max, cur_items))
             cur_rect = rect
             cur_chars = [ch]
@@ -944,15 +988,7 @@ def _split_glyph_spans_with_glyphs(
             cur_ci_min = ci
             cur_ci_max = ci
         else:
-            has_ws = False
-            consecutive = prev_ci >= 0 and ci == prev_ci + 1
-            if ci > prev_ci + 1:
-                for k in range(prev_ci + 1, min(ci, prev_ci + 8)):
-                    uc = int(pdfium_c.FPDFText_GetUnicode(tp, k))
-                    if uc != 0 and chr(uc).isspace():
-                        has_ws = True
-                        break
-            if has_ws or (not consecutive and dx > 0.25 * unit):
+            if has_ws or (not consecutive and dx > 0.25 * unit_x):
                 cur_chars.append(" ")
             cur_chars.append(ch)
             cur_items.append(item)
@@ -1291,8 +1327,11 @@ def _analyze_visible_text_full(
             if need_runs:
                 basis = _text_obj_user_basis(obj, parent_m)
                 font_size = _text_obj_effective_font_size(obj, parent_m)
+                scale_xy = _text_obj_effective_scales(obj, parent_m)
                 if clipped_items:
-                    span_runs = _split_glyph_spans_with_glyphs(clipped_items, tp, full_raw_text=raw_text)
+                    span_runs = _split_glyph_spans_with_glyphs(
+                        clipped_items, tp, full_raw_text=raw_text, scale_xy=scale_xy
+                    )
                 else:
                     norm = " ".join(raw_text.split())
                     span_runs = [(obj_rect, norm, -1, -1, ())] if norm else []
@@ -1424,11 +1463,12 @@ def _analyze_visible_text_full(
                             if need_runs:
                                 basis = _text_obj_user_basis(obj, parent_m)
                                 font_size = _text_obj_effective_font_size(obj, parent_m)
+                                scale_xy = _text_obj_effective_scales(obj, parent_m)
                                 sub_idx = 0
                                 for span_items in contributing_spans:
                                     full_text = raw_text if (all_contributed and len(contributing_spans) == 1) else None
                                     for sr, st, ci_min, ci_max, s_glyphs in _split_glyph_spans_with_glyphs(
-                                        span_items, tp, full_raw_text=full_text
+                                        span_items, tp, full_raw_text=full_text, scale_xy=scale_xy
                                     ):
                                         obj_runs.append(
                                             (entry_idx, sub_idx, sr, st, basis, ci_min, ci_max, font_size, s_glyphs)
@@ -1459,12 +1499,13 @@ def _analyze_visible_text_full(
                         if need_runs and intact_spans:
                             basis = _text_obj_user_basis(obj, parent_m)
                             font_size = _text_obj_effective_font_size(obj, parent_m)
+                            scale_xy = _text_obj_effective_scales(obj, parent_m)
                             all_intact = len(intact_spans) == len(all_spans) and obj_visible == raw_chars
                             sub_idx = 0
                             for span_items in intact_spans:
                                 full_text = raw_text if (all_intact and len(intact_spans) == 1) else None
                                 for sr, st, ci_min, ci_max, s_glyphs in _split_glyph_spans_with_glyphs(
-                                    span_items, tp, full_raw_text=full_text
+                                    span_items, tp, full_raw_text=full_text, scale_xy=scale_xy
                                 ):
                                     obj_runs.append(
                                         (entry_idx, sub_idx, sr, st, basis, ci_min, ci_max, font_size, s_glyphs)

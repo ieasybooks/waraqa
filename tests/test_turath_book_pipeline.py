@@ -8824,3 +8824,56 @@ def test_varwidth_glyph_slots_preserve_vertical_boxes_for_periods_and_commas_acr
                         assert hit == ch, (label, angle, ch, hit, rect)
                     if orig_sel == ch:
                         assert sel == ch, (label, angle, ch, sel, rect)
+
+
+def test_stretched_captions_and_ellipses_preserve_word_order_and_spacing(tmp_path: Path):
+    from contextlib import closing
+
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Array, Dictionary, Name
+
+    from waraqa.book import searchable_pdf as sp
+    from waraqa.book.page import Source
+
+    cases = [
+        ("Vol. IV", 180, 250, 0, "Helvetica"),
+        ("Fig. 1.2", 180, 250, 0, "Helvetica"),
+        ("W. I", 180, 250, 0, "Helvetica"),
+        ("...", 0, 100, 0, "Helvetica"),
+        ("...", 180, 250, 0, "Helvetica"),
+        ("...", 0, 100, 7, "Courier"),
+        ("TEXT ... END", 180, 250, 0, "Helvetica"),
+    ]
+    for idx, (label, angle, tz, tc, style) in enumerate(cases):
+        orig = tmp_path / f"orig-{idx}.pdf"
+        mix = tmp_path / f"mix-{idx}.pdf"
+        out = tmp_path / f"out-{idx}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            pg = pdf.add_blank_page(page_size=(400, 260))
+            pg.Rotate = angle
+            pg.CropBox = Array([10, 10, 386, 250])
+            pg.Resources = Dictionary(
+                Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name(f"/{style}")))
+            )
+            pg.Contents = pdf.make_stream(f"q BT /F1 17 Tf {tz} Tz {tc} Tc 25 195 Td ({label}) Tj ET Q ".encode())
+            pdf.save(orig)
+            pg.contents_add(b"q 1 g BT /F1 13 Tf 50 50 Td (HIDDEN OCR) Tj ET Q")
+            pdf.save(mix)
+
+        with closing(pdfium.PdfDocument(orig)) as doc:
+            pg = doc[0]
+            w, h = pg.get_size()
+            orig_text = pg.get_textpage().get_text_bounded().strip()
+            before = np.array(pg.render(scale=2).to_pil().convert("RGB"))
+
+        page = Page("p0001", int(w * 2), int(h * 2), [], [], [], [], source=Source(str(mix), 0, 2.0, False, False))
+        assert sp.write_searchable_pdf([page], tmp_path, out) == 1
+
+        with closing(pdfium.PdfDocument(out)) as doc:
+            pg = doc[0]
+            out_text = pg.get_textpage().get_text_bounded().strip()
+            after = np.array(pg.render(scale=2).to_pil().convert("RGB"))
+        assert int(np.any(before != after, axis=-1).sum()) == 0
+        assert out_text == orig_text, (label, angle, tz, orig_text, out_text)
