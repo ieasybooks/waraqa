@@ -69,9 +69,9 @@ def resolve_model_paths(
     layout_path: str | Path | None = None,
     english: bool = True,
 ) -> ModelPaths:
-    """Resolve local or Hugging Face Hub ONNX paths (tries ``repo_id`` first, falls back to ``aux_repo_id``)."""
+    """Resolve local or Hugging Face Hub ONNX paths (auxiliary book models may fall back to ``aux_repo_id``)."""
 
-    def resolve(name: str, preferred_repo: str = repo_id) -> str:
+    def resolve(name: str, preferred_repo: str = repo_id, *, allow_aux_fallback: bool = False) -> str:
         if model_dir is not None:
             local = Path(model_dir) / name
             if local.exists():
@@ -81,19 +81,21 @@ def resolve_model_paths(
         try:
             return hf_hub_download(preferred_repo, name)
         except Exception:
-            if preferred_repo != aux_repo_id:
+            if allow_aux_fallback and preferred_repo != aux_repo_id:
                 return hf_hub_download(aux_repo_id, name)
             raise
 
     if model_dir is None:
         hub_config(repo_id)
 
-    reader_file = str(reader_path) if reader_path else resolve(f"models/{version}.onnx", repo_id)
-    layout_file = str(layout_path) if layout_path else resolve(BOOK_MODELS["layout"], repo_id)
-    lines_file = resolve(BOOK_MODELS["lines"], repo_id)
-    couplets_file = resolve(BOOK_MODELS["couplets"], repo_id)
-    english_file = resolve(BOOK_MODELS["english"], repo_id) if english else None
-    tables_file = _optional(lambda: resolve(BOOK_MODELS["tables"], repo_id))
+    reader_file = (
+        str(reader_path) if reader_path else resolve(f"models/{version}.onnx", repo_id, allow_aux_fallback=False)
+    )
+    layout_file = str(layout_path) if layout_path else resolve(BOOK_MODELS["layout"], repo_id, allow_aux_fallback=True)
+    lines_file = resolve(BOOK_MODELS["lines"], repo_id, allow_aux_fallback=True)
+    couplets_file = resolve(BOOK_MODELS["couplets"], repo_id, allow_aux_fallback=True)
+    english_file = resolve(BOOK_MODELS["english"], repo_id, allow_aux_fallback=True) if english else None
+    tables_file = _optional(lambda: resolve(BOOK_MODELS["tables"], repo_id, allow_aux_fallback=True))
     return ModelPaths(
         reader=reader_file,
         lines=lines_file,

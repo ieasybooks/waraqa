@@ -2107,3 +2107,37 @@ def test_cli_line_mode_honors_model_dir_offline(tmp_path: Path, monkeypatch, cap
     # Missing version inside --model-dir fails clearly instead of falling back to Hub
     with pytest.raises(FileNotFoundError, match="v99.onnx"):
         cli.main([str(line_img), "--model-dir", str(model_dir), "--version", "v99"])
+
+
+def test_resolve_model_paths_never_falls_back_reader_to_auxiliary_hub(monkeypatch):
+    import huggingface_hub
+    import pytest
+
+    from waraqa.book.convert import resolve_model_paths
+
+    calls: list[tuple[str, str]] = []
+
+    def _fake_download(repo_id: str, filename: str, **_kwargs):
+        calls.append((repo_id, filename))
+        if filename == "config.json":
+            raise FileNotFoundError("no config")
+        if repo_id == "ieasybooks-org/waraqa" and filename == "models/v9.onnx":
+            raise FileNotFoundError("missing in primary repo")
+        if repo_id == "iw4p/ketab-ocr":
+            return f"/fake/{repo_id}/{filename}"
+        if repo_id == "ieasybooks-org/waraqa" and filename.startswith("book/"):
+            raise FileNotFoundError("aux lives in aux repo")
+        return f"/fake/{repo_id}/{filename}"
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _fake_download)
+
+    # Requesting a missing reader version must raise instead of downloading a different reader from AUX_HUB_REPO.
+    with pytest.raises(FileNotFoundError, match="missing in primary repo"):
+        resolve_model_paths(version="v9", repo_id="ieasybooks-org/waraqa", aux_repo_id="iw4p/ketab-ocr")
+    assert ("iw4p/ketab-ocr", "models/v9.onnx") not in calls
+
+    # Auxiliary book models still cleanly fall back to aux_repo_id when primary reader exists.
+    calls.clear()
+    resolved = resolve_model_paths(version="v1", repo_id="ieasybooks-org/waraqa", aux_repo_id="iw4p/ketab-ocr")
+    assert resolved.reader == "/fake/ieasybooks-org/waraqa/models/v1.onnx"
+    assert resolved.lines == "/fake/iw4p/ketab-ocr/book/lines.onnx"
