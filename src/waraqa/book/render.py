@@ -25,6 +25,7 @@ from .page import (
     plan_inline_assets,
     should_emit_unanchored,
     should_flush_on_run_change,
+    spread_sides,
 )
 from .roles import OUT_OF_FLOW, Role
 from .rules import columns
@@ -167,7 +168,11 @@ class BookRenderer:
             and lines[i].role not in OUT_OF_FLOW
             and lines[i].role not in (Role.MARGINALIA, Role.FOOTNOTE, Role.MATN)
         ]
-        line_to_run, run_bounds, run_is_heading = flow_run_metadata(p.order, lines, flow_indices)
+        line_sides, asset_sides = spread_sides(lines, p.assets, p.width, p.height)
+        line_to_run, run_bounds, run_is_heading = flow_run_metadata(p.order, lines, flow_indices, line_sides=line_sides)
+        run_sides = [0] * len(run_bounds)
+        for idx in flow_indices:
+            run_sides[line_to_run[idx]] = line_sides[idx]
         run_section_end_y = flow_run_section_end_ys(
             lines,
             flow_indices,
@@ -176,9 +181,11 @@ class BookRenderer:
             run_is_heading,
             page_width=p.width,
             page_height=p.height,
+            line_sides=line_sides,
         )
         flow_pos = {idx: pos for pos, idx in enumerate(flow_indices)}
         flow_boxes = [lines[idx].box for idx in flow_indices]
+        flow_sides = [line_sides[idx] for idx in flow_indices]
         prev_run: int | None = None
         seen_side_note = False
         done: set[int] = set()
@@ -242,23 +249,44 @@ class BookRenderer:
             if self._flow.matn:
                 out.extend(self._flush_matn())
 
+            curr_side = line_sides[i]
             curr_run = line_to_run[i]
             if prev_run is not None and curr_run != prev_run:
-                future_runs = [run_bounds[r] for r in range(curr_run + 1, len(run_bounds)) if not run_is_heading[r]]
-                for k in unanchored:
-                    if k not in emitted_assets and should_flush_on_run_change(
-                        p.assets[k],
-                        run_bounds[prev_run],
-                        run_bounds[curr_run],
-                        prev_is_heading=run_is_heading[prev_run],
-                        prev_section_end_y=run_section_end_y[prev_run],
-                        future_bounds=future_runs,
-                    ):
-                        emit_asset(k)
+                prev_side = run_sides[prev_run]
+                if prev_side != curr_side:
+                    for k in unanchored:
+                        if k not in emitted_assets and asset_sides[k] == prev_side:
+                            emit_asset(k)
+                else:
+                    future_runs = [
+                        run_bounds[r]
+                        for r in range(curr_run + 1, len(run_bounds))
+                        if not run_is_heading[r] and run_sides[r] == prev_side
+                    ]
+                    for k in unanchored:
+                        if (
+                            k not in emitted_assets
+                            and asset_sides[k] == prev_side
+                            and should_flush_on_run_change(
+                                p.assets[k],
+                                run_bounds[prev_run],
+                                run_bounds[curr_run],
+                                prev_is_heading=run_is_heading[prev_run],
+                                prev_section_end_y=run_section_end_y[prev_run],
+                                future_bounds=future_runs,
+                            )
+                        ):
+                            emit_asset(k)
             prev_run = curr_run
-            future_boxes = flow_boxes[flow_pos[i] + 1 :]
+            future_boxes = [
+                flow_boxes[j] for j in range(flow_pos[i] + 1, len(flow_boxes)) if flow_sides[j] == curr_side
+            ]
             for k in unanchored:
-                if k not in emitted_assets and should_emit_unanchored(p.assets[k], line, future_boxes):
+                if (
+                    k not in emitted_assets
+                    and asset_sides[k] == curr_side
+                    and should_emit_unanchored(p.assets[k], line, future_boxes)
+                ):
                     emit_asset(k)
             if line.role == Role.CODE:
                 flush()
@@ -291,7 +319,9 @@ class BookRenderer:
         if self._flow.matn:
             out.extend(self._flush_matn())
         remaining = [
-            k for k in sorted(range(len(p.assets)), key=lambda idx: p.assets[idx].box[1]) if k not in emitted_assets
+            k
+            for k in sorted(range(len(p.assets)), key=lambda idx: (asset_sides[idx], p.assets[idx].box[1]))
+            if k not in emitted_assets
         ]
         if remaining:
             flush()

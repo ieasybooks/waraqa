@@ -39,10 +39,32 @@ def plan_inline_assets(
     return anchored, unanchored
 
 
+def spread_sides(
+    lines: Sequence[Line],
+    assets: Sequence[Asset],
+    page_width: int,
+    page_height: int,
+) -> tuple[list[int], list[int]]:
+    """Assign each line and asset to spread side ``0`` (right leaf) or ``1`` (left leaf)."""
+    if page_width > 0 and page_height > 0 and lines:
+        from .rules import spread_gutter
+
+        spread = spread_gutter([line.box for line in lines], page_width, page_height)
+        if spread is not None:
+            right_set = set(spread[0])
+            gutter = spread[2]
+            line_sides = [0 if idx in right_set else 1 for idx in range(len(lines))]
+            asset_sides = [0 if (a.box[0] + a.box[2]) / 2 >= gutter else 1 for a in assets]
+            return line_sides, asset_sides
+    return [0] * len(lines), [0] * len(assets)
+
+
 def flow_run_metadata(
     order: Sequence[int],
     lines: Sequence[Line],
     flow_indices: Sequence[int],
+    *,
+    line_sides: Sequence[int] | None = None,
 ) -> tuple[dict[int, int], list[tuple[int, int, int]], list[bool]]:
     """Group flowing line indices into monotonic-y runs returning ``(line_to_run, run_bounds, run_is_heading)``.
 
@@ -54,10 +76,18 @@ def flow_run_metadata(
     prev_y0: int | None = None
     prev_h = 0
     prev_heading = False
+    prev_side: int | None = None
     for i in flow_indices:
         box = lines[i].box
         is_heading = lines[i].role == Role.HEADING
-        if not runs or is_heading or prev_heading or (prev_y0 is not None and box[1] < prev_y0 - 0.5 * max(prev_h, 1)):
+        side = line_sides[i] if line_sides is not None else 0
+        if (
+            not runs
+            or is_heading
+            or prev_heading
+            or (prev_side is not None and side != prev_side)
+            or (prev_y0 is not None and box[1] < prev_y0 - 0.5 * max(prev_h, 1))
+        ):
             runs.append([i])
         else:
             runs[-1].append(i)
@@ -65,6 +95,7 @@ def flow_run_metadata(
         prev_y0 = box[1]
         prev_h = max(box[3] - box[1], 1)
         prev_heading = is_heading
+        prev_side = side
     bounds = [
         (
             min(lines[idx].box[0] for idx in run),
@@ -86,6 +117,7 @@ def flow_run_section_end_ys(
     *,
     page_width: int = 0,
     page_height: int = 0,
+    line_sides: Sequence[int] | None = None,
 ) -> list[int | None]:
     """Return the vertical section end ``y0`` (next section heading) for each flow run, per spread side."""
     n_runs = len(run_bounds)
@@ -97,7 +129,11 @@ def flow_run_section_end_ys(
         run_members[r].append(i)
 
     run_groups: list[list[int]]
-    if page_width > 0 and page_height > 0 and lines:
+    if line_sides is not None:
+        side0 = [r for r in range(n_runs) if run_members[r] and line_sides[run_members[r][0]] == 0]
+        side1 = [r for r in range(n_runs) if run_members[r] and line_sides[run_members[r][0]] != 0]
+        run_groups = [g for g in (side0, side1) if g]
+    elif page_width > 0 and page_height > 0 and lines:
         from .rules import split_spread
 
         spread = split_spread([line.box for line in lines], page_width, page_height)
@@ -257,7 +293,13 @@ class Page:
             and self.lines[i].role not in (Role.HEADER, Role.MATN, Role.MARGINALIA, Role.FOOTNOTE, Role.PAGE_NUMBER)
             and self.lines[i].text.strip()
         ]
-        line_to_run, run_bounds, run_is_heading = flow_run_metadata(order, self.lines, flow_indices)
+        line_sides, table_sides = spread_sides(self.lines, tables, self.width, self.height)
+        line_to_run, run_bounds, run_is_heading = flow_run_metadata(
+            order, self.lines, flow_indices, line_sides=line_sides
+        )
+        run_sides = [0] * len(run_bounds)
+        for idx in flow_indices:
+            run_sides[line_to_run[idx]] = line_sides[idx]
         run_section_end_y = flow_run_section_end_ys(
             self.lines,
             flow_indices,
@@ -266,9 +308,11 @@ class Page:
             run_is_heading,
             page_width=self.width,
             page_height=self.height,
+            line_sides=line_sides,
         )
         flow_pos = {idx: pos for pos, idx in enumerate(flow_indices)}
         flow_boxes = [self.lines[idx].box for idx in flow_indices]
+        flow_sides = [line_sides[idx] for idx in flow_indices]
         prev_run: int | None = None
 
         def _emit_table(k: int) -> None:
@@ -290,35 +334,59 @@ class Page:
             line = self.lines[i]
             if line.role in skip or not line.text.strip():
                 continue
+            curr_side = line_sides[i]
             if line.role in (Role.MARGINALIA, Role.FOOTNOTE, Role.PAGE_NUMBER):
-                # Never flush anchored tables prematurely (e.g., a right-page footnote before a left-page table).
-                future_boxes = flow_boxes[flow_seen:]
+                # Never flush tables across spread sides or prematurely before overlapping flow text.
+                future_boxes = [flow_boxes[j] for j in range(flow_seen, len(flow_boxes)) if flow_sides[j] == curr_side]
                 if not future_boxes:
                     for k in unanchored:
-                        _emit_table(k)
+                        if table_sides[k] == curr_side:
+                            _emit_table(k)
                 else:
                     for k in unanchored:
-                        if k not in emitted and not any(_x_overlaps(tables[k].box, fb) for fb in future_boxes):
+                        if (
+                            k not in emitted
+                            and table_sides[k] == curr_side
+                            and not any(_x_overlaps(tables[k].box, fb) for fb in future_boxes)
+                        ):
                             _emit_table(k)
             elif line.role not in (Role.HEADER, Role.MATN):
                 curr_run = line_to_run[i]
                 if prev_run is not None and curr_run != prev_run:
-                    future_runs = [run_bounds[r] for r in range(curr_run + 1, len(run_bounds)) if not run_is_heading[r]]
-                    for k in unanchored:
-                        if k not in emitted and should_flush_on_run_change(
-                            tables[k],
-                            run_bounds[prev_run],
-                            run_bounds[curr_run],
-                            prev_is_heading=run_is_heading[prev_run],
-                            prev_section_end_y=run_section_end_y[prev_run],
-                            future_bounds=future_runs,
-                        ):
-                            _emit_table(k)
+                    prev_side = run_sides[prev_run]
+                    if prev_side != curr_side:
+                        for k in unanchored:
+                            if k not in emitted and table_sides[k] == prev_side:
+                                _emit_table(k)
+                    else:
+                        future_runs = [
+                            run_bounds[r]
+                            for r in range(curr_run + 1, len(run_bounds))
+                            if not run_is_heading[r] and run_sides[r] == prev_side
+                        ]
+                        for k in unanchored:
+                            if (
+                                k not in emitted
+                                and table_sides[k] == prev_side
+                                and should_flush_on_run_change(
+                                    tables[k],
+                                    run_bounds[prev_run],
+                                    run_bounds[curr_run],
+                                    prev_is_heading=run_is_heading[prev_run],
+                                    prev_section_end_y=run_section_end_y[prev_run],
+                                    future_bounds=future_runs,
+                                )
+                            ):
+                                _emit_table(k)
                 prev_run = curr_run
                 flow_seen = flow_pos[i] + 1
-                future_boxes = flow_boxes[flow_seen:]
+                future_boxes = [flow_boxes[j] for j in range(flow_seen, len(flow_boxes)) if flow_sides[j] == curr_side]
                 for k in unanchored:
-                    if k not in emitted and should_emit_unanchored(tables[k], line, future_boxes):
+                    if (
+                        k not in emitted
+                        and table_sides[k] == curr_side
+                        and should_emit_unanchored(tables[k], line, future_boxes)
+                    ):
                         _emit_table(k)
             if line.role == Role.POETRY and i in partner:
                 b = partner[i]
@@ -327,7 +395,7 @@ class Page:
             else:
                 done.add(i)
                 out.append(line.text.strip())
-        for k in sorted(range(len(tables)), key=lambda idx: tables[idx].box[1]):
+        for k in sorted(range(len(tables)), key=lambda idx: (table_sides[idx], tables[idx].box[1])):
             _emit_table(k)
         return "\n".join(out)
 

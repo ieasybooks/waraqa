@@ -77,8 +77,8 @@ def layout(
     return out
 
 
-def split_spread(boxes: Boxes, width: float, height: float) -> tuple[list[int], list[int]] | None:
-    """Landscape scan of two pages: widest empty vertical band near the middle -> (right page, left page)."""
+def spread_gutter(boxes: Boxes, width: float, height: float) -> tuple[list[int], list[int], float] | None:
+    """Landscape scan of two pages: widest empty vertical band near the middle -> (right, left, gutter_x)."""
     if width < 1.1 * height or len(boxes) < 6:
         return None
     w_int = max(1, int(width))
@@ -108,7 +108,13 @@ def split_spread(boxes: Boxes, width: float, height: float) -> tuple[list[int], 
         return None
     right = [i for i, b in enumerate(boxes) if (b[0] + b[2]) / 2 >= gutter]
     left = [i for i, b in enumerate(boxes) if (b[0] + b[2]) / 2 < gutter]
-    return right, left
+    return right, left, float(gutter)
+
+
+def split_spread(boxes: Boxes, width: float, height: float) -> tuple[list[int], list[int]] | None:
+    """Landscape scan of two pages: widest empty vertical band near the middle -> (right page, left page)."""
+    res = spread_gutter(boxes, width, height)
+    return (res[0], res[1]) if res is not None else None
 
 
 def is_verse(pairs: Sequence[tuple[int, int]], texts: Sequence[str]) -> bool | None:

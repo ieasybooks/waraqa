@@ -3868,3 +3868,49 @@ def test_unequal_length_comparable_width_staggered_middle_column_preserves_order
                     texts.append(f"{col}{i}")
             order = order_page(boxes, texts, 1000, 1600, [Role.BODY] * len(boxes))
             assert [texts[i] for i in order] == texts, (n, list(rows), [texts[i] for i in order])
+
+
+def test_unanchored_spread_assets_stay_on_their_own_leaf():
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+    from waraqa.book.render import BookRenderer
+
+    class _NoCouplets:
+        def pairs(self, *_a):
+            return []
+
+    size = (2400, 1600)
+    for label in ("picture", "table"):
+        boxes: list[tuple[int, int, int, int]] = []
+        texts: list[str] = []
+        for x0, x1, side in ((1350, 2280, "RIGHT"), (100, 520, "LEFT")):
+            for y in (115, 295, 490, 690, 920):
+                boxes.append((x0, y, x1, y + 40))
+                texts.append(f"{side}{y}")
+        regions = [
+            Region(label, (630, 205, 995, 445), score=0.97),  # left leaf, disjoint x from LEFT prose
+            Region(label, (1400, 1020, 2100, 1200), score=0.97),  # right leaf bottom
+        ]
+        pg = build_page(
+            "p1",
+            Image.new("L", size, 255),
+            Detections(boxes, texts, texts, set(), regions),
+            _NoCouplets(),
+        ).page
+        if label == "table":
+            for a in pg.assets:
+                a.cells = [["RIGHT_TBL" if a.box[0] > 1200 else "LEFT_TBL"]]
+            tokens = pg.text.split()
+            assert tokens.index("RIGHT920") < tokens.index("RIGHT_TBL") < tokens.index("LEFT115")
+            assert tokens.index("LEFT115") < tokens.index("LEFT_TBL") < tokens.index("LEFT295")
+        html = BookRenderer().render([pg])[0]
+        if label == "table":
+            assert html.index("RIGHT920") < html.index("RIGHT_TBL") < html.index("LEFT115")
+            assert html.index("LEFT115") < html.index("LEFT_TBL") < html.index("LEFT295")
+        else:
+            f0 = html.index("<figure>")
+            f1 = html.index("<figure>", f0 + 1)
+            assert html.index("RIGHT920") < f0 < html.index("LEFT115")
+            assert html.index("LEFT115") < f1 < html.index("LEFT295")
