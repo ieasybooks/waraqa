@@ -471,7 +471,9 @@ def _order_flow(
 
             def _staggered_pair(idx_a: int, idx_b: int) -> bool:
                 sc_a, sc_b = sorted_cols[idx_a], sorted_cols[idx_b]
-                if abs(len(sc_a) - len(sc_b)) > 1:
+                w_a, w_b = col_w[idx_a], col_w[idx_b]
+                comparable_width = min(w_a, w_b) >= 0.65 * max(w_a, w_b, 1.0)
+                if not comparable_width and abs(len(sc_a) - len(sc_b)) > 1:
                     return False
                 one_ab, multi_ab, ok_ab = _interleave_counts(sc_a, sc_b)
                 one_ba, multi_ba, ok_ba = _interleave_counts(sc_b, sc_a)
@@ -479,12 +481,11 @@ def _order_flow(
                     return False
                 if one_ab > multi_ab and one_ba > multi_ba:
                     return True
-                w_a, w_b = col_w[idx_a], col_w[idx_b]
-                if min(w_a, w_b) < 0.65 * max(w_a, w_b, 1.0):
+                if not comparable_width:
                     return False
-                return (multi_ba == 0 and one_ba >= 1 and multi_ab <= 1 and (one_ab >= multi_ab or len(sc_a) == 2)) or (
-                    multi_ab == 0 and one_ab >= 1 and multi_ba <= 1 and (one_ba >= multi_ba or len(sc_b) == 2)
-                )
+                return (
+                    multi_ba == 0 and one_ba >= 1 and (one_ab >= multi_ab or (len(sc_a) == 2 and multi_ab <= 1))
+                ) or (multi_ab == 0 and one_ab >= 1 and (one_ba >= multi_ba or (len(sc_b) == 2 and multi_ba <= 1)))
 
             def _mutually_staggered(col_idx: int) -> bool:
                 if _is_narrow_gutter_stack(col_idx):

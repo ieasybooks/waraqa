@@ -3846,3 +3846,25 @@ def test_short_equal_width_staggered_middle_column_survives_isolated_blank_row()
                     texts.append(f"{col}{i}")
             order = order_page(boxes, texts, 1000, 1400, [Role.BODY] * len(boxes))
             assert [texts[i] for i in order] == texts, (n, gap, [texts[i] for i in order])
+
+
+def test_unequal_length_comparable_width_staggered_middle_column_preserves_order():
+    from waraqa.book.rules import order_page
+
+    for n in (5, 7, 10):
+        for rows in (
+            range(1, n - 1),
+            range(3, n + 1),
+            range(2, n),
+            [i for i in range(1, n + 1) if i not in (3, 5)],
+            range(1, n + 3),
+        ):
+            boxes: list[tuple[int, int, int, int]] = []
+            texts: list[str] = []
+            for x, offset, col in ((700, 0, "R"), (380, 40, "M"), (60, 0, "L")):
+                for i in rows if col == "M" else range(1, n + 1):
+                    y = 40 + (i - 1) * 120 + offset
+                    boxes.append((x, y, x + 250, y + 30))
+                    texts.append(f"{col}{i}")
+            order = order_page(boxes, texts, 1000, 1600, [Role.BODY] * len(boxes))
+            assert [texts[i] for i in order] == texts, (n, list(rows), [texts[i] for i in order])
