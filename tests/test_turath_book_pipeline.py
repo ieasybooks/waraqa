@@ -2066,3 +2066,44 @@ def test_benchmark_symmetric_whitespace_and_line_prediction_length_guard(tmp_pat
         benchmark.evaluate_line_predictions([], ["بِسْمِ اللَّهِ"])
     with pytest.raises(ValueError, match="non-empty"):
         benchmark.evaluate_line_predictions([], [])
+
+
+def test_cli_line_mode_honors_model_dir_offline(tmp_path: Path, monkeypatch, capsys):
+    import pytest
+
+    from waraqa import cli
+
+    model_dir = tmp_path / "local_models"
+    (model_dir / "models").mkdir(parents=True)
+    (model_dir / "book").mkdir(parents=True)
+    reader_file = model_dir / "models" / "v1.onnx"
+    lines_file = model_dir / "book" / "lines.onnx"
+    reader_file.write_bytes(b"fake-reader")
+    lines_file.write_bytes(b"fake-lines")
+    line_img = tmp_path / "line.png"
+    line_img.write_bytes(b"fake-png")
+
+    loaded: dict[str, object] = {}
+
+    class _FakeWaraqa:
+        def __init__(self, model_path, lines=None, **_kwargs):
+            loaded["model"] = Path(model_path)
+            loaded["lines"] = Path(lines) if lines else None
+
+        @classmethod
+        def from_hub(cls, *args, **kwargs):
+            raise AssertionError("from_hub must not be called when --model-dir is provided")
+
+        def read_many(self, inputs, crop=True, split=True):
+            return ["نتيجة محلية"] * len(inputs)
+
+    monkeypatch.setattr(cli, "Waraqa", _FakeWaraqa)
+    rc = cli.main([str(line_img), "--model-dir", str(model_dir), "--version", "v1"])
+    assert rc == 0
+    assert loaded["model"] == reader_file
+    assert loaded["lines"] == lines_file
+    assert "نتيجة محلية" in capsys.readouterr().out
+
+    # Missing version inside --model-dir fails clearly instead of falling back to Hub
+    with pytest.raises(FileNotFoundError, match="v99.onnx"):
+        cli.main([str(line_img), "--model-dir", str(model_dir), "--version", "v99"])

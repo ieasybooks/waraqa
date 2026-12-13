@@ -61,11 +61,31 @@ def main(argv: list[str] | None = None) -> int:
     is_book = args.page or any(Path(p).suffix.lower() == ".pdf" for p in args.inputs)
     if is_book:
         return _book(args)
-    ocr = Waraqa(args.model) if args.model else Waraqa.from_hub(args.version)
+    ocr = _load_line_reader(args)
     texts = ocr.read_many(args.inputs, crop=not args.no_crop, split=not args.no_split)
     for path, text in zip(args.inputs, texts):
         print(text if len(args.inputs) == 1 else f"{path}\t{text}")
     return 0
+
+
+def _load_line_reader(args: argparse.Namespace) -> Waraqa:
+    if not args.model and not args.model_dir:
+        return Waraqa.from_hub(args.version)
+    lines_path: Path | None = None
+    if args.model_dir:
+        for candidate in (args.model_dir / "book" / "lines.onnx", args.model_dir / "lines.onnx"):
+            if candidate.exists():
+                lines_path = candidate
+                break
+    if args.model:
+        return Waraqa(args.model, lines=lines_path)
+    for candidate in (
+        args.model_dir / "models" / f"{args.version}.onnx",
+        args.model_dir / f"{args.version}.onnx",
+    ):
+        if candidate.exists():
+            return Waraqa(candidate, lines=lines_path)
+    raise FileNotFoundError(f"reader model '{args.version}.onnx' not found in {args.model_dir}")
 
 
 def _book(args: argparse.Namespace) -> int:
