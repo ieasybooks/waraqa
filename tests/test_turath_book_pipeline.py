@@ -8686,3 +8686,72 @@ def test_wide_detected_line_over_uniform_highlight_suppresses_duplicates_but_kee
                 assert "I I I 9" in txt, (hidden, txt)
             else:
                 assert txt.count("I I I") == 1, (hidden, txt)
+
+
+def test_slightly_slanted_ruling_line_between_native_words_does_not_duplicate_ocr(tmp_path: Path):
+    from contextlib import closing
+
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    for hidden in (False, True):
+        for offset in (1, 2, 4):
+            im = Image.new("L", (400, 600), 255)
+            ImageDraw.Draw(im).text((25, 200), "REAL SCAN", 0, font=ImageFont.load_default(size=36))
+            src_pdf = tmp_path / f"slanted-rule-{hidden}-{offset}.pdf"
+            with pikepdf.Pdf.new() as pdf:
+                pg = pdf.add_blank_page(page_size=(400, 600))
+                img = pdf.make_stream(
+                    im.tobytes(),
+                    Type=Name.XObject,
+                    Subtype=Name.Image,
+                    ColorSpace=Name.DeviceGray,
+                    BitsPerComponent=8,
+                    Width=400,
+                    Height=600,
+                )
+                pg.Resources = Dictionary(
+                    XObject=Dictionary(Im=img),
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                )
+                ops = (
+                    "q 400 0 0 600 0 0 cm /Im Do Q "
+                    f"q 0.5 g 154 530 m {154 + offset} 590 l 2 w S Q "
+                    "q 0 g BT /F1 48 Tf 20 545 Td (PART TWO) Tj ET Q "
+                )
+                if hidden:
+                    ops += "q 1 g BT /F1 12 Tf 25 350 Td (HIDDEN OCR) Tj ET Q"
+                pg.Contents = pdf.make_stream(ops.encode())
+                pdf.save(src_pdf)
+
+            it = next(iter_pages(src_pdf))
+            assert it.source is not None and it.source.scan
+            s = it.source.scale
+            page = Page(
+                "p0001",
+                *it.image.size,
+                [
+                    Line(tuple(round(c * s) for c in (18, 17, 242, 60)), "PART TWO", "PART TWO"),
+                    Line(tuple(round(c * s) for c in (20, 193, 270, 243)), "REAL SCAN", "REAL SCAN"),
+                ],
+                [0, 1],
+                [],
+                [],
+                source=it.source,
+            )
+            out_pdf = tmp_path / f"out-slanted-rule-{hidden}-{offset}.pdf"
+            assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+            with closing(pdfium.PdfDocument(src_pdf)) as doc:
+                before = np.array(doc[0].render(scale=s).to_pil().convert("RGB"))
+            with closing(pdfium.PdfDocument(out_pdf)) as doc:
+                txt = doc[0].get_textpage().get_text_bounded()
+                after = np.array(doc[0].render(scale=s).to_pil().convert("RGB"))
+            assert int(np.any(before != after, axis=-1).sum()) == 0
+            assert txt.count("PART TWO") == 1, (hidden, offset, txt)
+            assert "REAL SCAN" in txt

@@ -884,6 +884,43 @@ def _user_rect_to_view_box(
     return min(xs), min(ys), max(xs), max(ys)
 
 
+def _strip_cross_piercing_strokes(mask):
+    """Clear 8-connected foreground components that touch both row ``0`` and row ``H - 1``."""
+    h, w = mask.shape
+    if h < 2 or not mask[0].any() or not mask[h - 1].any():
+        return mask
+    out = mask.copy()
+    visited = [[False] * w for _ in range(h)]
+    rows = mask.tolist()
+    for start_c in range(w):
+        if not rows[0][start_c] or visited[0][start_c]:
+            continue
+        stack = [(0, start_c)]
+        visited[0][start_c] = True
+        comp = [(0, start_c)]
+        touches_bottom = False
+        while stack:
+            r, c = stack.pop()
+            if r == h - 1:
+                touches_bottom = True
+            r_lo = max(0, r - 1)
+            r_hi = min(h, r + 2)
+            c_lo = max(0, c - 1)
+            c_hi = min(w, c + 2)
+            for nr in range(r_lo, r_hi):
+                row_nr = rows[nr]
+                vis_nr = visited[nr]
+                for nc in range(c_lo, c_hi):
+                    if row_nr[nc] and not vis_nr[nc]:
+                        vis_nr[nc] = True
+                        stack.append((nr, nc))
+                        comp.append((nr, nc))
+        if touches_bottom:
+            for r, c in comp:
+                out[r, c] = False
+    return out
+
+
 def _make_gap_ink_checker(
     pdf_path: str,
     page_index: int,
@@ -1038,12 +1075,13 @@ def _make_gap_ink_checker(
         along_light = (ext - along_bg) >= 40
         light_ridge = along_light & ((ext - np.maximum(top_min, bot_min)) >= 40)
         ext_ink = dark_valley | light_ridge
-        # Ignore full-height ruling lines that continue unbroken beyond both cross-axis edges of the gap.
+        # Ignore full-height (vertical or slightly slanted) ruling lines that cross both cross-axis edges.
         core_cross_lo = core_y0 if view_horiz else core_x0
         core_cross_hi = core_y1 if view_horiz else core_x1
         if core_cross_lo > 0 and core_cross_hi < ext.shape[axis_cross]:
-            piercing = ext_ink.all(axis=axis_cross, keepdims=True)
-            ext_ink = ext_ink & ~piercing
+            ink_w = ext_ink if axis_cross == 0 else ext_ink.T
+            ink_w = _strip_cross_piercing_strokes(ink_w)
+            ext_ink = ink_w if axis_cross == 0 else ink_w.T
         ink = ext_ink[core_y0:core_y1, core_x0:core_x1]
         ink_count = int(ink.sum())
         if ink_count < 8 or float(ink.mean()) < 0.03:
