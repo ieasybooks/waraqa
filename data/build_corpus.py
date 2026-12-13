@@ -40,6 +40,24 @@ DEFAULT_EVAL_DIRS: tuple[Path, ...] = (
 ALLOWED = set(DEFAULT_ALPHABET)
 ARABIC_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
 MULTI_SPACE = re.compile(r"\s+")
+_SHAMELA_VOLUME_RE = re.compile(
+    r"\s*(?:[-–—]\s*)?(?:(?:\(\s*)?(?:جـ?|الجزء|مجلد|المجلد|القسم)\s*[0-9٠-٩۰-۹]+(?:\s*\))?|المقدمة)\s*$"
+)
+_SHAMELA_EDITION_RE = re.compile(
+    r"\s*[-–—]\s*(?:(?:ط|ت)\s+[^-–—]+|مخطوط|محذوف الأسانيد|وحاشية\s+[^-–—]+|بهامش\s+[^-–—]+)\s*$"
+)
+
+
+def _normalize_shamela_work_title(title: str) -> str:
+    """Strip terminal volume, introduction, and edition suffixes to identify a Shamela work across sibling volumes."""
+    cur = title.strip()
+    while True:
+        nxt = _SHAMELA_VOLUME_RE.sub("", cur).strip()
+        nxt = _SHAMELA_EDITION_RE.sub("", nxt).strip()
+        if nxt == cur:
+            break
+        cur = nxt
+    return cur or title.strip()
 
 
 def _norm_eval_words(text: str) -> list[str]:
@@ -342,15 +360,24 @@ def build_corpus(
     shamela_book_col = next((c for c in ("title", "BookName", "book_id") if c in shamela_schema), None)
     shamela_cols = ["text", shamela_book_col] if shamela_book_col else ["text"]
     t_shamela = pq.read_table(p_shamela, columns=shamela_cols)
-    excluded_shamela_books: set[str] = set()
+    excluded_shamela_works: set[str] = set()
+    excluded_shamela_volumes: set[str] = set()
     if shamela_book_col is not None and not exclusion.is_empty:
         for i in range(len(t_shamela)):
             bname = t_shamela[shamela_book_col][i].as_py()
-            if not bname or str(bname) in excluded_shamela_books:
+            if not bname:
+                continue
+            work = _normalize_shamela_work_title(str(bname))
+            if work in excluded_shamela_works:
                 continue
             txt = t_shamela["text"][i].as_py() or ""
             if exclusion.matches_document(txt, min_ngram_hits=doc_min_ngram_hits):
-                excluded_shamela_books.add(str(bname))
+                excluded_shamela_works.add(work)
+        if excluded_shamela_works:
+            for i in range(len(t_shamela)):
+                bname = t_shamela[shamela_book_col][i].as_py()
+                if bname and _normalize_shamela_work_title(str(bname)) in excluded_shamela_works:
+                    excluded_shamela_volumes.add(str(bname))
     shamela_lines: list[str] = []
     shamela_excl_docs = 0
     shamela_excl_lines = 0
@@ -359,7 +386,7 @@ def build_corpus(
     for i in idxs:
         if shamela_book_col is not None:
             bname = t_shamela[shamela_book_col][i].as_py()
-            if bname and str(bname) in excluded_shamela_books:
+            if bname and _normalize_shamela_work_title(str(bname)) in excluded_shamela_works:
                 shamela_excl_docs += 1
                 continue
         txt = t_shamela["text"][i].as_py() or ""
@@ -373,15 +400,18 @@ def build_corpus(
             break
     lines.extend(shamela_lines[:n_shamela])
     source_stats["shamela"] = {
-        "excluded_books": len(excluded_shamela_books),
-        "excluded_book_names": sorted(excluded_shamela_books),
+        "excluded_books": len(excluded_shamela_works),
+        "excluded_works": len(excluded_shamela_works),
+        "excluded_work_names": sorted(excluded_shamela_works),
+        "excluded_volumes": len(excluded_shamela_volumes),
+        "excluded_book_names": sorted(excluded_shamela_volumes),
         "excluded_documents": shamela_excl_docs,
         "excluded_lines": shamela_excl_lines,
         "kept_lines": len(shamela_lines[:n_shamela]),
     }
     print(
         f"[corpus] Shamela diacritized: {len(shamela_lines[:n_shamela])} lines "
-        f"(excluded books: {len(excluded_shamela_books)})"
+        f"(excluded works: {len(excluded_shamela_works)}, volumes: {len(excluded_shamela_volumes)})"
     )
 
     print("[corpus] downloading Tashkeela v2 shard...")

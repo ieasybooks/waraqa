@@ -240,6 +240,64 @@ def test_build_corpus_excludes_heldout_eval_books_and_lines(tmp_path: Path, monk
     assert manifest["sources"]["shamela"]["excluded_documents"] >= 1
 
 
+def test_build_corpus_excludes_all_sibling_volumes_and_editions_of_shamela_work(tmp_path: Path, monkeypatch):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    import data.build_corpus as bc
+
+    assert bc._normalize_shamela_work_title("المبدع في شرح المقنع - جـ ٢") == "المبدع في شرح المقنع"
+    assert bc._normalize_shamela_work_title("المبدع في شرح المقنع - جـ ٥") == "المبدع في شرح المقنع"
+    assert bc._normalize_shamela_work_title("المصنف - ابن أبي شيبة - ت الحوت - جـ ١") == "المصنف - ابن أبي شيبة"
+    assert bc._normalize_shamela_work_title("المصنف - ابن أبي شيبة - ت الشثري - جـ ٤") == "المصنف - ابن أبي شيبة"
+    assert bc._normalize_shamela_work_title("المصنف - عبد الرزاق - ت الأعظمي - جـ ١") == "المصنف - عبد الرزاق"
+
+    ev = tmp_path / "eval"
+    ev.mkdir()
+    held = "هذه مسألة فقهية فريدة من كتاب المبدع في شرح المقنع يجب حظرها"
+    (ev / "held.txt").write_text(held, encoding="utf-8")
+
+    p_shamela = tmp_path / "sh.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "title": [
+                    "المبدع في شرح المقنع - جـ ٢",
+                    "المبدع في شرح المقنع - جـ ٥",
+                    "المصنف - عبد الرزاق - ت الأعظمي - جـ ١",
+                ],
+                "page": [1, 2, 1],
+                "text": [
+                    held,
+                    "وهذا نص من المجلد الخامس للكتاب نفسه يجب استبعاده مع سائر المجلدات",
+                    "هذا كتاب مستقل تماما عن المصنفات المحظورة ويبقى في مجموعة التدريب بنجاح",
+                ],
+            }
+        ),
+        p_shamela,
+    )
+    p_tash = tmp_path / "ta.parquet"
+    pq.write_table(pa.table({"text": [""], "diacratized": [""]}), p_tash)
+    p_hind = tmp_path / "hi.parquet"
+    pq.write_table(pa.table({"ChapterText": [""], "BookName": [""]}), p_hind)
+
+    monkeypatch.setattr(
+        bc,
+        "hf_hub_download",
+        lambda repo, *_a, **_kw: str(p_shamela if "shamela" in repo else p_tash if "tashkeela" in repo else p_hind),
+    )
+
+    out = tmp_path / "corpus.txt"
+    bc.build_corpus(out, max_lines=30, seed=7, exclude_eval_dirs=[ev])
+    body = out.read_text(encoding="utf-8")
+    assert "المجلد الخامس" not in body
+    assert "كتاب مستقل تماما" in body
+    manifest = json.loads(out.with_suffix(".exclusions.json").read_text(encoding="utf-8"))
+    assert manifest["sources"]["shamela"]["excluded_works"] == 1
+    assert manifest["sources"]["shamela"]["excluded_work_names"] == ["المبدع في شرح المقنع"]
+    assert manifest["sources"]["shamela"]["excluded_volumes"] == 2
+
+
 def test_build_real_lines_indexes_custom_blind_out_across_repeat_runs(tmp_path: Path):
     import data.build_real_lines as brl
 
