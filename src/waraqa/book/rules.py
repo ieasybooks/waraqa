@@ -205,7 +205,8 @@ def _page(
     gaps = [boxes[b][1] - boxes[a][1] for a, b in zip(by_y, by_y[1:]) if 0 < boxes[b][1] - boxes[a][1] < 3 * hm]
     step = float(np.median(gaps or [1.5 * hm]))
 
-    out.entries = contents_rows(ids, boxes, texts, hm)
+    toc_candidates = [i for i in ids if not hints or hints.get(i) not in (Role.TABLE, Role.FIGURE_TEXT)]
+    out.entries = contents_rows(toc_candidates, boxes, texts, hm)
     for title, number in out.entries:
         roles[title] = roles[number] = Role.BODY
         starts.add(title)
@@ -232,20 +233,9 @@ def _page(
         if (t and DIGITS_ONLY.match(t) and len(t) <= 6) or (not t and boxes[i][2] - boxes[i][0] < 2.5 * hm):
             roles[i] = Role.PAGE_NUMBER
 
-    toc_band = (
-        (
-            min(boxes[i][1] for e in out.entries for i in e) - hm,
-            max(boxes[i][3] for e in out.entries for i in e) + hm,
-        )
-        if out.entries
-        else None
-    )
-
     for k, i in enumerate(by_y):
         hint = hints.get(i) if hints else None
         if hint == Role.HEADER and boxes[i][1] - top >= 0.14 * span:
-            hint = None
-        if hint == Role.TABLE and toc_band is not None and toc_band[0] <= boxes[i][1] <= toc_band[1]:
             hint = None
         if hint in HINTED and i not in roles:
             roles[i] = hint

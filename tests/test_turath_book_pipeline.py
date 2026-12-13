@@ -2403,3 +2403,30 @@ def test_inline_table_respects_multicolumn_and_spread_reading_order():
         _NoCouplets(),
     ).page
     assert spread.text.splitlines() == ["R1", "R2", "R3", "L1", "L2", "CELL", "L3"]
+
+
+def test_numeric_table_is_not_duplicated_as_contents_entries():
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+
+    class _NoCouplets:
+        def pairs(self, *_args):
+            return []
+
+    boxes = [
+        (480, 200, 680, 230),
+        (180, 200, 350, 230),
+        (480, 255, 680, 285),
+        (180, 255, 350, 285),
+        (480, 310, 680, 340),
+        (180, 310, 350, 340),
+    ]
+    txt = ["الطعام", "123", "الشراب", "234", "الكساء", "345"]
+    det = Detections(boxes, txt, txt, set(), [Region("table", (160, 185, 710, 366), score=0.92)])
+    page = build_page("p0001", Image.new("L", (800, 1024), 255), det, _NoCouplets()).page
+    assert page.entries == []
+    assert [line.role for line in page.lines] == [Role.TABLE] * 6
+    assert page.text.splitlines() == ["الطعام | 123", "الشراب | 234", "الكساء | 345"]
+    assert page.to_record()["text"] == page.text
