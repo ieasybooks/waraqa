@@ -430,3 +430,57 @@ def test_corpus_exclusion_normalization_strips_arabic_punctuation():
     idx._add_text("قَالَ: «حَدَّثَنَا عَبْدُ اللَّهِ بْنُ يُوسُفَ»، وَقَالَ؛ كَيْفَ؟")
     assert idx.matches_line("قال حدثنا عبد الله بن يوسف وقال كيف")
     assert bc._norm_eval_words("قال، «السلام»؛ كيف؟") == ["قال", "السلام", "كىف"]
+
+
+def test_build_corpus_excludes_whole_shamela_books_and_uses_safe_defaults(tmp_path: Path, monkeypatch):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    import data.build_corpus as bc
+
+    ev = tmp_path / "eval"
+    ev.mkdir()
+    held = "هذه صفحة اختبار فريدة وهي ممنوعة تماما من دخول مجموعة التدريب"
+    same_book_other_page = "وهذا فصل آخر من الكتاب الشاملي نفسه يجب حظره كاملا دون استثناء"
+    clean_book = "يتناول هذا الكتاب المستقل مباحث النحو والصرف في التراث العربي الأصيل."
+    (ev / "sample.txt").write_text(held + "\n", encoding="utf-8")
+
+    sh = tmp_path / "sh.parquet"
+    ta = tmp_path / "ta.parquet"
+    hi = tmp_path / "hi.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "title": ["كتاب واحد", "كتاب واحد", "كتاب نظيف"],
+                "page": [1, 2, 1],
+                "text": [held, same_book_other_page, clean_book],
+            }
+        ),
+        sh,
+    )
+    pq.write_table(pa.table({"text": [""], "diacratized": [""]}), ta)
+    pq.write_table(pa.table({"ChapterText": [""], "BookName": [""]}), hi)
+
+    monkeypatch.setattr(
+        bc,
+        "hf_hub_download",
+        lambda repo, *a, **kw: str(sh if "shamela" in repo else ta if "tashkeela" in repo else hi),
+    )
+    # 1. Explicit eval dir excludes ALL pages of the overlapping Shamela book ('كتاب واحد').
+    out1 = tmp_path / "corpus1.txt"
+    bc.build_corpus(out1, max_lines=40, seed=7, exclude_eval_dirs=[ev])
+    text1 = out1.read_text(encoding="utf-8")
+    assert "فصل آخر من الكتاب الشاملي" not in text1
+    assert "مباحث النحو" in text1
+    m1 = json.loads(out1.with_suffix(".exclusions.json").read_text(encoding="utf-8"))
+    assert m1["sources"]["shamela"]["excluded_books"] == 1
+    assert m1["sources"]["shamela"]["excluded_book_names"] == ["كتاب واحد"]
+
+    # 2. Direct build_corpus() with omitted exclude_eval_dirs uses DEFAULT_EVAL_DIRS instead of disabling exclusion.
+    monkeypatch.setattr(bc, "DEFAULT_EVAL_DIRS", (ev,))
+    out2 = tmp_path / "corpus2.txt"
+    bc.build_corpus(out2, max_lines=40, seed=7)
+    text2 = out2.read_text(encoding="utf-8")
+    assert "فصل آخر من الكتاب الشاملي" not in text2
+    m2 = json.loads(out2.with_suffix(".exclusions.json").read_text(encoding="utf-8"))
+    assert m2["indexed_eval_files"] == 1

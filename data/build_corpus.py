@@ -32,6 +32,11 @@ if str(Path(__file__).resolve().parents[1]) not in sys.path:
 
 from waraqa.alphabet import DEFAULT_ALPHABET, base_text, normalize_label, strip_diacritics  # noqa: E402
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_EVAL_DIRS: tuple[Path, ...] = (
+    REPO_ROOT / "data" / "eval",
+    REPO_ROOT / "out" / "vlm_bench",
+)
 ALLOWED = set(DEFAULT_ALPHABET)
 ARABIC_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
 MULTI_SPACE = re.compile(r"\s+")
@@ -72,6 +77,8 @@ class BenchmarkExclusionIndex:
                 continue
             idx.eval_dirs.append(str(root))
             for txt_path in sorted(root.rglob("*.txt")):
+                if txt_path.parent.name != "truth" and (txt_path.parent.parent / "truth").is_dir():
+                    continue
                 resolved = txt_path.resolve(strict=False)
                 if resolved in seen_files:
                     continue
@@ -316,9 +323,10 @@ def build_corpus(
     n_hindawi = int(max_lines * 0.35)
     n_special = max_lines - (n_shamela + n_tashkeela + n_hindawi)
 
+    eval_dirs = DEFAULT_EVAL_DIRS if exclude_eval_dirs is None else exclude_eval_dirs
     exclusion = (
-        BenchmarkExclusionIndex.from_eval_dirs(exclude_eval_dirs, ngram_size=ngram_size)
-        if exclude_eval_dirs
+        BenchmarkExclusionIndex.from_eval_dirs(eval_dirs, ngram_size=ngram_size)
+        if eval_dirs
         else BenchmarkExclusionIndex(ngram_size=ngram_size)
     )
     source_stats: dict[str, dict] = {}
@@ -330,13 +338,30 @@ def build_corpus(
         "data/train-00000-of-00008-c5f0411c0d575a99.parquet",
         repo_type="dataset",
     )
-    t_shamela = pq.read_table(p_shamela, columns=["text"])
+    shamela_schema = set(pq.read_schema(p_shamela).names)
+    shamela_book_col = next((c for c in ("title", "BookName", "book_id") if c in shamela_schema), None)
+    shamela_cols = ["text", shamela_book_col] if shamela_book_col else ["text"]
+    t_shamela = pq.read_table(p_shamela, columns=shamela_cols)
+    excluded_shamela_books: set[str] = set()
+    if shamela_book_col is not None and not exclusion.is_empty:
+        for i in range(len(t_shamela)):
+            bname = t_shamela[shamela_book_col][i].as_py()
+            if not bname or str(bname) in excluded_shamela_books:
+                continue
+            txt = t_shamela["text"][i].as_py() or ""
+            if exclusion.matches_document(txt, min_ngram_hits=doc_min_ngram_hits):
+                excluded_shamela_books.add(str(bname))
     shamela_lines: list[str] = []
     shamela_excl_docs = 0
     shamela_excl_lines = 0
     idxs = list(range(len(t_shamela)))
     rng.shuffle(idxs)
     for i in idxs:
+        if shamela_book_col is not None:
+            bname = t_shamela[shamela_book_col][i].as_py()
+            if bname and str(bname) in excluded_shamela_books:
+                shamela_excl_docs += 1
+                continue
         txt = t_shamela["text"][i].as_py() or ""
         if exclusion.matches_document(txt, min_ngram_hits=doc_min_ngram_hits):
             shamela_excl_docs += 1
@@ -348,11 +373,16 @@ def build_corpus(
             break
     lines.extend(shamela_lines[:n_shamela])
     source_stats["shamela"] = {
+        "excluded_books": len(excluded_shamela_books),
+        "excluded_book_names": sorted(excluded_shamela_books),
         "excluded_documents": shamela_excl_docs,
         "excluded_lines": shamela_excl_lines,
         "kept_lines": len(shamela_lines[:n_shamela]),
     }
-    print(f"[corpus] Shamela diacritized: {len(shamela_lines[:n_shamela])} lines")
+    print(
+        f"[corpus] Shamela diacritized: {len(shamela_lines[:n_shamela])} lines "
+        f"(excluded books: {len(excluded_shamela_books)})"
+    )
 
     print("[corpus] downloading Tashkeela v2 shard...")
     p_tash = hf_hub_download(
@@ -533,7 +563,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.skip_eval:
         export_eval_benchmarks(args.eval_dir)
     if not args.skip_corpus:
-        excl_dirs = [] if args.no_exclude_eval else [args.eval_dir, *args.exclude_eval_dir]
+        excl_dirs = (
+            () if args.no_exclude_eval else [args.eval_dir, REPO_ROOT / "out" / "vlm_bench", *args.exclude_eval_dir]
+        )
         build_corpus(
             args.out_corpus,
             max_lines=args.max_lines,
