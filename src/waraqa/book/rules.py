@@ -692,12 +692,22 @@ def _section_starts(
         if len(disjoint_cols) >= 2:
             r_run, rx0, rx2 = cur_runs[r_idx]
             if not any(flow[p] in separators for p in r_run):
-                r_hits = sum(1 for cx0, cx2 in disjoint_cols if min(rx2, cx2) > max(rx0, cx0))
-                if r_hits == 1 and all(
-                    sum(1 for cx0, cx2 in disjoint_cols if min(px2, cx2) > max(px0, cx0)) >= 2
-                    for _, px0, px2 in cur_runs[:r_idx]
-                ):
-                    continue
+                r_col_hits = [k for k, (cx0, cx2) in enumerate(disjoint_cols) if min(rx2, cx2) > max(rx0, cx0)]
+                if len(r_col_hits) == 1:
+                    col_k = r_col_hits[0]
+                    j = r_idx - 1
+                    while j >= 0:
+                        _p_run, px0, px2 = cur_runs[j]
+                        p_hits = [k for k, (cx0, cx2) in enumerate(disjoint_cols) if min(px2, cx2) > max(px0, cx0)]
+                        if len(p_hits) >= 2:
+                            break
+                        if run_is_sep[j] and p_hits == [col_k]:
+                            j -= 1
+                            continue
+                        j = -1
+                        break
+                    if j >= 0:
+                        continue
         if all(run_y2[j] <= hy for j in range(r_idx)) and all(run_y0[j] >= hy for j in range(r_idx + 1, len(cur_runs))):
             section_starts.append(r_idx)
     return section_starts, run_y0, run_is_sep

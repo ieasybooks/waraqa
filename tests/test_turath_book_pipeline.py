@@ -9167,3 +9167,94 @@ def test_overlap_area_and_span_shortcuts_preserve_scanned_outer_suffixes(tmp_pat
             with closing(pdfium.PdfDocument(out_pdf)) as doc:
                 extracted = doc[0].get_textpage().get_text_bounded()
             assert d in extracted, (tag, hidden, extracted)
+
+
+def test_local_column_heading_below_second_full_width_intro_does_not_flush_left_table_early():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+    from waraqa.book.render import BookRenderer
+
+    class _NoCouplets:
+        def pairs(self, *_a):
+            return []
+
+    def _run_case(prior: str, global_header: bool, anchored: bool) -> None:
+        bs: list[tuple[int, int, int, int]] = []
+        ts: list[str] = []
+        rs: list[Region] = []
+
+        def _line(x0: int, x1: int, y: int, txt: str, head: bool = False) -> None:
+            box = (x0, y, x1, y + 32)
+            bs.append(box)
+            ts.append(txt)
+            if head:
+                rs.append(Region("section_header", box, score=0.98))
+
+        def _table(x0: int, x1: int, y: int, y1: int, txt: str, anchor: tuple[int, int] | None = None) -> None:
+            rs.append(Region("table", (x0, y, x1, y1), score=0.98))
+            if anchor is not None:
+                _line(anchor[0], anchor[1], y + 12, txt)
+
+        expected: list[str] = ["TITLE"]
+        _line(100, 1100, 15, "TITLE", head=True)
+        if prior == "multi":
+            for y in (90, 154, 218, 282, 346):
+                _line(650, 1100, y, f"A{y}")
+                expected.append(f"A{y}")
+            for y in (90, 154, 218, 282, 346):
+                _line(100, 550, y, f"B{y}")
+                expected.append(f"B{y}")
+        else:
+            _line(650, 1100, 100, "A")
+            _line(100, 1100, 200, "B")
+            expected.extend(["A", "B"])
+
+        y0 = 450
+        _line(100, 1100, y0, "INTRO", head=global_header)
+        expected.append("INTRO")
+        for y in (100, 225, 350, 475, 600):
+            _line(650, 1100, y0 + y, f"R{y}", head=(y == 100))
+        _table(650, 1100, y0 + 700, y0 + 850, "RIGHT_CELL", (650, 1100))
+        _table(100, 550, y0 + 55, y0 + 217, "LEFT_CELL", (120, 210) if anchored else None)
+        _line(100, 550, y0 + 240, "LEFT_HEAD", head=True)
+        for y in (310, 425, 540, 655, 770):
+            _line(100, 550, y0 + y, f"L{y}")
+        _line(100, 1100, y0 + 960, "END", head=True)
+
+        page = build_page(
+            "p1", Image.new("L", (1200, 1700), 255), Detections(bs, ts, ts, set(), rs), _NoCouplets()
+        ).page
+        for a in page.assets:
+            a.cells = [["RIGHT_TABLE" if a.box[0] > 600 else "LEFT_TABLE"]]
+        plain = " ".join(page.text.split())
+        html = " ".join(re.sub(r"<[^>]+>", " ", BookRenderer().render([page])[0]).split())
+        expected.extend(
+            [
+                "R100",
+                "R225",
+                "R350",
+                "R475",
+                "R600",
+                "RIGHT_TABLE",
+                "LEFT_TABLE",
+                "LEFT_HEAD",
+                "L310",
+                "L425",
+                "L540",
+                "L655",
+                "L770",
+                "END",
+            ]
+        )
+        want = " ".join(expected)
+        assert plain == want, (prior, global_header, anchored, plain)
+        assert html == want, (prior, global_header, anchored, html)
+
+    for prior in ("multi", "narrow"):
+        for global_header in (True, False):
+            for anchored in (False, True):
+                _run_case(prior, global_header, anchored)

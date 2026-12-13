@@ -309,17 +309,22 @@ def flow_run_section_end_ys(
                     continue
             if len(disjoint_cols) >= 2:
                 rx0, _, rx2 = run_bounds[r_idx]
-                r_hits = sum(1 for cx0, cx2 in disjoint_cols if min(rx2, cx2) > max(rx0, cx0))
-                if r_hits == 1 and all(
-                    sum(
-                        1
-                        for cx0, cx2 in disjoint_cols
-                        if min(run_bounds[group[j]][2], cx2) > max(run_bounds[group[j]][0], cx0)
-                    )
-                    >= 2
-                    for j in range(pos)
-                ):
-                    continue
+                r_col_hits = [k for k, (cx0, cx2) in enumerate(disjoint_cols) if min(rx2, cx2) > max(rx0, cx0)]
+                if len(r_col_hits) == 1:
+                    col_k = r_col_hits[0]
+                    j = pos - 1
+                    while j >= 0:
+                        px0, _, px2 = run_bounds[group[j]]
+                        p_hits = [k for k, (cx0, cx2) in enumerate(disjoint_cols) if min(px2, cx2) > max(px0, cx0)]
+                        if len(p_hits) >= 2:
+                            break
+                        if run_is_heading[group[j]] and p_hits == [col_k]:
+                            j -= 1
+                            continue
+                        j = -1
+                        break
+                    if j >= 0:
+                        continue
             if all(run_y2[group[j]] <= hy for j in range(pos)) and all(
                 run_bounds[group[j]][1] >= hy for j in range(pos + 1, len(group))
             ):
