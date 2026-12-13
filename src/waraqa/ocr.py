@@ -115,45 +115,58 @@ class Waraqa:
     def recognize(self, images: Iterable[ImageLike], crop: bool = True, split: bool = True) -> list[Recognition]:
         """Like ``read_many``, with the left-to-right visual string and a confidence for each image."""
         results: list[Recognition] = []
-        groups: list[range] = []
+        pending_owners: list[int] = []
         inputs: list[np.ndarray] = []
+        per_image_crops: dict[int, list[Recognition]] = {}
+        open_images: list[int] = []
         buffered_cols = 0
 
         def _flush_window() -> None:
             nonlocal buffered_cols
-            if not groups:
+            if not inputs:
                 return
             lines = self._recognize_lines(inputs)
-            for g in groups:
-                parts = [lines[i] for i in g if lines[i].text]
-                if len(g) == 1 or not parts:
-                    results.append(lines[g[0]] if len(g) == 1 else Recognition("", "", 0.0))
-                else:
-                    results.append(
-                        Recognition(
-                            "\n".join(r.text for r in parts),
-                            "\n".join(r.visual for r in parts),
-                            float(np.mean([r.confidence for r in parts])),
-                        )
-                    )
-            groups.clear()
+            for owner_idx, rec in zip(pending_owners, lines):
+                per_image_crops[owner_idx].append(rec)
+            pending_owners.clear()
             inputs.clear()
             buffered_cols = 0
 
+        def _finalize_image(owner_idx: int) -> None:
+            raw_parts = per_image_crops.pop(owner_idx)
+            parts = [r for r in raw_parts if r.text]
+            if len(raw_parts) == 1 or not parts:
+                results[owner_idx] = raw_parts[0] if len(raw_parts) == 1 else Recognition("", "", 0.0)
+            else:
+                results[owner_idx] = Recognition(
+                    "\n".join(r.text for r in parts),
+                    "\n".join(r.visual for r in parts),
+                    float(np.mean([r.confidence for r in parts])),
+                )
+
         for image in images:
+            owner_idx = len(results)
+            results.append(Recognition("", "", 0.0))
+            per_image_crops[owner_idx] = []
+            open_images.append(owner_idx)
             gray = to_gray(image)
             crops = (
                 line_crops(gray, split, self.finder.detect if self.finder and split else None)
                 if crop
                 else [normalize_contrast(gray, gentle=True)]
             )
-            scaled = [scale_to_height(c, self.line_height, self.max_width) for c in crops]
-            groups.append(range(len(inputs), len(inputs) + len(scaled)))
-            inputs.extend(scaled)
-            buffered_cols += sum(arr.shape[1] + PAD_RIGHT for arr in scaled)
-            if len(inputs) >= RECOGNIZE_WINDOW or buffered_cols >= 4 * BATCH_PIXELS:
-                _flush_window()
+            for c in crops:
+                arr = scale_to_height(c, self.line_height, self.max_width)
+                pending_owners.append(owner_idx)
+                inputs.append(arr)
+                buffered_cols += arr.shape[1] + PAD_RIGHT
+                if len(inputs) >= RECOGNIZE_WINDOW or buffered_cols >= 4 * BATCH_PIXELS:
+                    _flush_window()
+                    while len(open_images) > 1:
+                        _finalize_image(open_images.pop(0))
         _flush_window()
+        while open_images:
+            _finalize_image(open_images.pop(0))
         return results
 
     def _recognize_lines(self, inputs: list[np.ndarray]) -> list[Recognition]:

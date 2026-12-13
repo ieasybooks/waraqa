@@ -153,3 +153,29 @@ def test_recognize_streams_in_bounded_windows_and_caps_batch_size():
     assert len(out) == 150
     assert yielded_at_first_infer == [RECOGNIZE_WINDOW]
     assert max_window_seen <= RECOGNIZE_WINDOW
+
+
+def test_recognize_flushes_mid_image_when_single_input_yields_many_crops(monkeypatch):
+    import waraqa.ocr as ocr_mod
+    from waraqa.ocr import RECOGNIZE_WINDOW, Recognition, Waraqa
+
+    ocr = Waraqa.__new__(Waraqa)
+    ocr.finder = None
+    ocr.line_height = 64
+    ocr.max_width = 2048
+
+    many_crops = [np.full((24, 60), 255, dtype=np.uint8) for _ in range(RECOGNIZE_WINDOW * 3 + 5)]
+    monkeypatch.setattr(ocr_mod, "line_crops", lambda *args, **kwargs: many_crops)
+
+    window_sizes: list[int] = []
+
+    def _fake_recognize_lines(inputs):
+        window_sizes.append(len(inputs))
+        return [Recognition(f"L{idx}", f"L{idx}", 0.5) for idx in range(len(inputs))]
+
+    ocr._recognize_lines = _fake_recognize_lines  # type: ignore[method-assign]
+    out = ocr.recognize([np.full((200, 100), 255, dtype=np.uint8)], crop=True, split=True)
+    assert len(out) == 1
+    assert len(out[0].text.splitlines()) == len(many_crops)
+    assert max(window_sizes) <= RECOGNIZE_WINDOW
+    assert len(window_sizes) >= 4
