@@ -5471,3 +5471,89 @@ def test_raster_fallback_preserves_balanced_paired_brackets_and_ranges_in_rtl_la
             op, cl = bracket_pair
             assert out_line.count(op) == 1 and out_line.count(cl) == 1, (name, orig_line, out_line)
         assert out_line == orig_line, (name, orig_line, out_line)
+
+
+def test_raster_fallback_preserves_glyph_centers_for_single_char_prefixes_and_variable_width_runs(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Array, Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import _page_rect_to_view_box, iter_pages, pdfium_c
+
+    def _char_centers(pdf_path: Path):
+        with closing(pdfium.PdfDocument(pdf_path)) as doc:
+            pg = doc[0]
+            tp = pg.get_textpage()
+            pos: dict[str, list[tuple[float, float]]] = {}
+            for idx in range(tp.count_chars()):
+                ch = chr(int(pdfium_c.FPDFText_GetUnicode(tp, idx)))
+                if ch.isspace():
+                    continue
+                vb = _page_rect_to_view_box(pg, tp.get_charbox(idx))
+                pos.setdefault(ch, []).append((0.5 * (vb[0] + vb[2]), 0.5 * (vb[1] + vb[3])))
+            arr = np.asarray(pg.render(scale=2.0).to_pil().convert("RGB"))
+            return " ".join(tp.get_text_bounded().splitlines()[0].split()), pos, arr
+
+    cases = [
+        ("letter", b"BT /F1 28 Tf 25 520 Td (W) Tj ET BT /F1 28 Tf 77 520 Td (Appendix) Tj ET ", "A", "W Appendix"),
+        (
+            "number",
+            b"BT /F1 32 Tf 25 520 Td (1) Tj ET BT /F1 32 Tf 68 520 Td (Introduction) Tj ET ",
+            "I",
+            "1 Introduction",
+        ),
+        ("singlerun", b"BT /F1 28 Tf 25 520 Td (WWW Appendix) Tj ET ", "A", "WWW Appendix"),
+        ("single_var", b"BT /F1 19 Tf 25 520 Td (WWWWWAiiiiii) Tj ET ", "A", "WWWWWAiiiiii"),
+        ("single_sp", b"BT /F1 28 Tf 25 520 Td (I.   Appendix) Tj ET ", "A", "I. Appendix"),
+    ]
+    for kind, body_ops, key, expected_text in cases:
+        for angle in (0, 90, 180, 270):
+            src_pdf = tmp_path / f"{kind}_{angle}.pdf"
+            with pikepdf.Pdf.new() as doc:
+                p = doc.add_blank_page(page_size=(400, 600))
+                p.Rotate = angle
+                p.CropBox = Array([10, 10, 380, 580])
+                p.Resources = Dictionary(
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+                )
+                p.Contents = doc.make_stream(body_ops + b"q 1 g BT /F1 14 Tf 25 350 Td 0 Tr (HIDDEN OCR) Tj ET Q\n")
+                doc.save(src_pdf)
+
+            with closing(pdfium.PdfDocument(src_pdf)) as sdoc:
+                src_lines = [" ".join(ln.split()) for ln in sdoc[0].get_textpage().get_text_bounded().splitlines()]
+            expected_line = next(ln for ln in src_lines if ln and ln != "HIDDEN OCR")
+            _, src_pos, src_arr = _char_centers(src_pdf)
+            info = next(iter_pages(src_pdf))
+            assert info.source is not None and info.source.has_text is False
+            pg = Page(
+                "p0001",
+                src_arr.shape[1],
+                src_arr.shape[0],
+                [],
+                [],
+                [],
+                [],
+                source=Source(str(src_pdf), 0, 2.0, has_text=False, scan=False),
+            )
+            out_pdf = tmp_path / f"{kind}_{angle}_out.pdf"
+            assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+            out_line, out_pos, out_arr = _char_centers(out_pdf)
+            assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0, (kind, angle)
+            assert out_line == expected_line, (kind, angle, expected_line, out_line)
+            if angle != 180 or kind in ("singlerun", "single_var", "single_sp"):
+                assert out_line == expected_text, (kind, angle, expected_text, out_line)
+            sx, sy = next(
+                pt
+                for pt in src_pos[key]
+                if (angle == 0 and pt[1] < 85)
+                or (angle == 90 and pt[0] > 485)
+                or (angle == 180 and pt[1] > 485)
+                or (angle == 270 and pt[0] < 85)
+            )
+            ox, oy = out_pos[key][0]
+            baseline_err = abs(sx - ox) if angle in (0, 180) else abs(sy - oy)
+            perp_err = abs(sy - oy) if angle in (0, 180) else abs(sx - ox)
+            assert baseline_err <= 2.0 and perp_err <= 4.0, (kind, angle, (sx, sy), (ox, oy))

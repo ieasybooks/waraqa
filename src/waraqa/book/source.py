@@ -1598,16 +1598,80 @@ def _reconstruct_segment_logical(
     return "".join(chars)
 
 
-def _merge_oriented_line_runs(
+_GlyphSlot = tuple[str, float, float]
+
+
+def _build_non_rtl_glyph_slots(
+    page: pdfium.PdfPage,
+    seg_entries: Sequence[tuple],
+    merged_text: str,
+    basis: tuple[float, float, float, float],
+    page_height: float,
+) -> tuple[_GlyphSlot, ...] | None:
+    """Build per-glyph baseline ``(char, t0, t1)`` intervals for an LTR oriented run, or None to use uniform spacing."""
+    if len(merged_text) < 2:
+        return None
+    if any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in merged_text):
+        return None
+    if any(entry[10] for entry in seg_entries):
+        return None
+    raw_glyphs: list[_GlyphItem] = []
+    for entry in seg_entries:
+        glyphs: tuple[_GlyphItem, ...] = entry[12]
+        if not glyphs:
+            return None
+        raw_glyphs.extend(glyphs)
+    nonws_chars = [ch for ch in merged_text if not ch.isspace()]
+    if len(raw_glyphs) != len(nonws_chars) or any(ch != g[0] for ch, g in zip(nonws_chars, raw_glyphs)):
+        return None
+    dbx, dby, _, _ = basis
+    nonws_slots: list[_GlyphSlot] = []
+    prev_center: float | None = None
+    for ch, rect, _ in raw_glyphs:
+        gvb = _page_rect_to_view_box(page, rect)
+        if gvb[2] <= gvb[0] or gvb[3] <= gvb[1]:
+            return None
+        corners = (
+            (gvb[0], page_height - gvb[1]),
+            (gvb[2], page_height - gvb[1]),
+            (gvb[2], page_height - gvb[3]),
+            (gvb[0], page_height - gvb[3]),
+        )
+        ts = [px * dbx + py * dby for px, py in corners]
+        gt0, gt1 = min(ts), max(ts)
+        center = 0.5 * (gt0 + gt1)
+        if prev_center is not None and center < prev_center - 0.5:
+            return None
+        prev_center = center
+        nonws_slots.append((ch, gt0, gt1))
+    slots: list[_GlyphSlot] = []
+    ni = 0
+    for ch in merged_text:
+        if ch.isspace():
+            if slots and ni < len(nonws_slots):
+                sp0, sp1 = slots[-1][2], nonws_slots[ni][1]
+                if sp1 > sp0 + 0.1:
+                    slots.append((" ", sp0, sp1))
+                else:
+                    mid = 0.5 * (sp0 + sp1)
+                    slots.append((" ", mid, mid))
+        else:
+            slots.append(nonws_slots[ni])
+            ni += 1
+    return tuple(slots) if len(slots) >= 2 else None
+
+
+def _merge_oriented_line_runs_positioned(
     items: Sequence[
         tuple[int, list[float], str, tuple[float, float, float, float], int, int, bool, float, tuple[_GlyphItem, ...]]
     ],
+    page: pdfium.PdfPage,
     tp,
     page_height: float,
-) -> list[tuple[list[float], str, tuple[float, float, float, float]]]:
-    """Merge adjacent same-baseline native spans along their visual advance direction while preserving line order."""
-    if len(items) <= 1:
-        return [(vb, text, basis) for _, vb, text, basis, _, _, _, _, _ in items]
+) -> list[tuple[list[float], str, tuple[float, float, float, float], tuple[_GlyphSlot, ...] | None]]:
+    """Merge adjacent same-baseline native spans along their visual advance direction while preserving glyph slots."""
+    if not items:
+        return []
 
     from ..bidi import visual_label
 
@@ -1661,7 +1725,9 @@ def _merge_oriented_line_runs(
         key = (round(dbx, 3), round(dby, 3), round(dux, 3), round(duy, 3))
         by_basis.setdefault(key, []).append(idx)
 
-    merged_ordered: list[tuple[int, list[float], str, tuple[float, float, float, float]]] = []
+    merged_ordered: list[
+        tuple[int, list[float], str, tuple[float, float, float, float], tuple[_GlyphSlot, ...] | None]
+    ] = []
     for group_indices in by_basis.values():
         clusters: list[list] = []
         for pi in sorted(group_indices, key=lambda k: -(projected[k][9] - projected[k][8])):
@@ -1730,18 +1796,7 @@ def _merge_oriented_line_runs(
                     and max(seg_max_adv, adv_cur) > 1.5 * min(seg_min_adv, adv_cur)
                 ):
                     can_merge = False
-                if (
-                    can_merge
-                    and sep
-                    and not (
-                        seg_has_rtl_or_an
-                        or cur_rtl_or_an
-                        or prev_punct
-                        or cur_punct
-                        or len(prev[2]) == 1
-                        or len(cur[2]) == 1
-                    )
-                ):
+                if can_merge and sep and not (seg_has_rtl_or_an or cur_rtl_or_an or prev_punct or cur_punct):
                     can_merge = False
 
                 if can_merge:
@@ -1802,19 +1857,24 @@ def _merge_oriented_line_runs(
                         parts.append(_seg_text(cur, seg_has_rtl))
                         prev = cur
                     merged_text = "".join(parts)
-                merged_ordered.append((min_order, vb, merged_text, basis))
+                glyph_slots = (
+                    None
+                    if seg_has_rtl
+                    else _build_non_rtl_glyph_slots(page, seg_entries, merged_text, basis, page_height)
+                )
+                merged_ordered.append((min_order, vb, merged_text, basis, glyph_slots))
 
     merged_ordered.sort(key=lambda item: item[0])
-    return [(vb, text, basis) for _, vb, text, basis in merged_ordered]
+    return [(vb, text, basis, slots) for _, vb, text, basis, slots in merged_ordered]
 
 
-def _visible_text_runs_oriented(
+def _visible_text_runs_positioned(
     page: pdfium.PdfPage,
 ) -> tuple[
-    list[tuple[list[float], str, tuple[float, float, float, float]]],
+    list[tuple[list[float], str, tuple[float, float, float, float], tuple[_GlyphSlot, ...] | None]],
     list[tuple[float, float, float, float]],
 ]:
-    """Return ``(oriented_view_runs, dst_user_boxes)`` carrying destination ``(dbx, dby, dux, duy)`` basis vectors."""
+    """Return ``(positioned_view_runs, dst_user_boxes)`` carrying destination basis vectors and optional glyph slots."""
     _, raw_boxes, _, raw_runs = _analyze_visible_text_full(page, need_boxes=True, need_runs=True)
     if not raw_runs:
         return [], []
@@ -1839,8 +1899,19 @@ def _visible_text_runs_oriented(
         vb = _page_rect_to_view_box(page, rect)
         if vb[2] > vb[0] and vb[3] > vb[1]:
             dst_boxes.append((vb[0], h - vb[3], vb[2], h - vb[1]))
-    merged = _merge_oriented_line_runs(span_items, tp, h)
+    merged = _merge_oriented_line_runs_positioned(span_items, page, tp, h)
     return merged, dst_boxes
+
+
+def _visible_text_runs_oriented(
+    page: pdfium.PdfPage,
+) -> tuple[
+    list[tuple[list[float], str, tuple[float, float, float, float]]],
+    list[tuple[float, float, float, float]],
+]:
+    """Return ``(oriented_view_runs, dst_user_boxes)`` carrying destination ``(dbx, dby, dux, duy)`` basis vectors."""
+    positioned, dst_boxes = _visible_text_runs_positioned(page)
+    return [(vb, text, basis) for vb, text, basis, _ in positioned], dst_boxes
 
 
 def _visible_text_runs_view(

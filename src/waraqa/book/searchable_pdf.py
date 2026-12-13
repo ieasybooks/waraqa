@@ -119,7 +119,14 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
             vb = _visible_box(pdf_page)
             pdf_rot = _page_rotation(pdf_page)
             runs = _runs(page, src.scale)
-            native_runs: list[tuple[list[float], str, tuple[float, float, float, float]]] = []
+            native_runs: list[
+                tuple[
+                    list[float],
+                    str,
+                    tuple[float, float, float, float],
+                    tuple[tuple[str, float, float], ...] | None,
+                ]
+            ] = []
             if rasterized:
                 native_runs, existing_visible = _visible_text_runs_for_raster(src.pdf, src.index)
             else:
@@ -659,7 +666,16 @@ def _add_text_layer(
     font=None,
     *,
     pdf_rotation: int = 0,
-    prefix_runs: Sequence[tuple[list[float], str] | tuple[list[float], str, tuple[float, float, float, float]]] = (),
+    prefix_runs: Sequence[
+        tuple[list[float], str]
+        | tuple[list[float], str, tuple[float, float, float, float]]
+        | tuple[
+            list[float],
+            str,
+            tuple[float, float, float, float],
+            tuple[tuple[str, float, float], ...] | None,
+        ]
+    ] = (),
 ):
     font = font or _glyphless_font(pdf)
     font_key = _allocate_font_key(page, font)
@@ -668,7 +684,12 @@ def _add_text_layer(
     header = ("Q\n" * append_Q) + "q\n0 Tc 0 Tw 0 Ts 100 Tz\n"
     prefix_parts: list[str] = []
     for item in prefix_runs:
-        if len(item) == 3:
+        if len(item) == 4:
+            box, text, basis, glyph_slots = item
+            prefix_parts.append(
+                _run_oriented(box, text, visible_box, basis, font_key=font_key, glyph_slots=glyph_slots)
+            )
+        elif len(item) == 3:
             box, text, basis = item
             prefix_parts.append(_run_oriented(box, text, visible_box, basis, font_key=font_key))
         else:
@@ -722,17 +743,24 @@ def _visible_text_runs_for_raster(
     pdf_path: str,
     page_index: int,
 ) -> tuple[
-    list[tuple[list[float], str, tuple[float, float, float, float]]],
+    list[
+        tuple[
+            list[float],
+            str,
+            tuple[float, float, float, float],
+            tuple[tuple[str, float, float], ...] | None,
+        ]
+    ],
     list[tuple[float, float, float, float]],
 ]:
-    """Return ``(oriented_view_runs, dst_user_boxes)`` for verified visible native text on ``pdf_path[page_index]``."""
+    """Return ``(positioned_view_runs, dst_user_boxes)`` for verified visible native text on a PDF page."""
     import pypdfium2 as pdfium
 
-    from .source import _visible_text_runs_oriented
+    from .source import _visible_text_runs_positioned
 
     doc = pdfium.PdfDocument(pdf_path)
     try:
-        return _visible_text_runs_oriented(doc[page_index])
+        return _visible_text_runs_positioned(doc[page_index])
     finally:
         doc.close()
 
@@ -796,6 +824,7 @@ def _run_oriented(
     basis: tuple[float, float, float, float],
     *,
     font_key: str = FONT_KEY,
+    glyph_slots: Sequence[tuple[str, float, float]] | None = None,
 ) -> str:
     """Emit an invisible native text run on an unrotated raster page using its destination ``(dbx, dby, dux, duy)``."""
     x0, y0, x1, y1 = box
@@ -816,13 +845,36 @@ def _run_oriented(
     span_len = max(1.0, t_max - t_min)
     span_ht = max(1.0, s_max - s_min)
     size = max(1.0, span_ht * 0.85)
-    stretch = 100.0 * span_len / (len(text) * 0.5 * size)
     s_base = s_min + 0.15 * span_ht
-    ox = t_min * dbx + s_base * pux
-    oy = t_min * dby + s_base * puy
     a, b, c, d = dbx, dby, dux, duy
     if a == 0.0 and d == 0.0:
         a = d = 0.0001
+    if glyph_slots and len(glyph_slots) >= 2:
+        vx0, vy0 = visible_box[0], visible_box[1]
+        t_shift = vx0 * dbx + vy0 * dby
+        centers = [0.5 * (gt0 + gt1) + t_shift for _, gt0, gt1 in glyph_slots]
+        max_step = max((gt1 - gt0 for ch, gt0, gt1 in glyph_slots if not ch.isspace()), default=0.5 * size)
+        for k in range(len(glyph_slots) - 1):
+            if not glyph_slots[k][0].isspace() and not glyph_slots[k + 1][0].isspace():
+                max_step = max(max_step, centers[k + 1] - centers[k])
+        glyph_w = max(0.5 * size, min(max_step, 2.0 * size))
+        tz = 100.0 * glyph_w / (0.5 * size)
+        starts = [center - 0.5 * glyph_w for center in centers]
+        ox = starts[0] * dbx + s_base * pux
+        oy = starts[0] * dby + s_base * puy
+        arr_parts: list[str] = []
+        for k, (ch, _, _) in enumerate(glyph_slots):
+            hx = ch.encode("utf-16-be").hex().upper()
+            arr_parts.append(f"<{hx}>")
+            if k + 1 < len(glyph_slots):
+                desired_step = starts[k + 1] - starts[k]
+                adj = 500.0 * (1.0 - desired_step / glyph_w)
+                arr_parts.append(f"{adj:.1f}")
+        tm = f"{a:g} {b:g} {c:g} {d:g} {ox:.2f} {oy:.2f}"
+        return f"BT 3 Tr /{font_key} {size:.2f} Tf {tz:.2f} Tz {tm} Tm [{' '.join(arr_parts)}] TJ ET\n"
+    stretch = 100.0 * span_len / (len(text) * 0.5 * size)
+    ox = t_min * dbx + s_base * pux
+    oy = t_min * dby + s_base * puy
     hex_text = text.encode("utf-16-be").hex().upper()
     tm = f"{a:g} {b:g} {c:g} {d:g} {ox:.2f} {oy:.2f}"
     return f"BT 3 Tr /{font_key} {size:.2f} Tf {stretch:.2f} Tz {tm} Tm <{hex_text}> Tj ET\n"
