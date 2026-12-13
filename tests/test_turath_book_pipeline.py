@@ -6362,3 +6362,109 @@ def test_interior_hidden_runs_on_matching_solid_backdrop_are_dropped_while_smudg
         cnt, _, unstr = _analyze_visible_text(doc[0], need_boxes=False)
         runs, _ = _visible_text_runs_view(doc[0])
     assert cnt == 5 and unstr is False and [t for _, t in runs] == ["HELLO"], (cnt, unstr, runs)
+
+
+def test_raster_fallback_preserves_rtl_ellipsis_comma_and_mixed_alphanumeric_ranges(tmp_path):
+    from contextlib import closing
+
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Array, Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import _build_minimal_ttf, write_searchable_pdf
+
+    ttf = _build_minimal_ttf()
+    cmap_chars = "صأالباب0123456789١٢٣٤٥٦٧٨٩٠۱۲۳۴۵۶۷۸۹۰A-./، ()"
+    bf_lines = "\n".join(f"<{i + 1:04X}> <{ord(ch):04X}>" for i, ch in enumerate(cmap_chars))
+    tounicode = (
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        "/CMapName /RtlExact def /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        f"{len(cmap_chars)} beginbfchar\n{bf_lines}\nendbfchar\n"
+        "endcmap CMapName currentdict /CMap defineresource pop end end\n"
+    ).encode()
+    cid_of = {ch: i + 1 for i, ch in enumerate(cmap_chars)}
+
+    def _u(s: str) -> bytes:
+        return b"<" + "".join(f"{cid_of[ch]:04X}" for ch in s).encode() + b">"
+
+    # Visual-LTR Tj strings painted on the source page; raster fallback must round-trip PDFium's exact extraction.
+    cases = [
+        ("ascii_ellipsis", "34-12...78-56 ص"),
+        ("arabic_ellipsis", "٣٤-١٢...٧٨-٥٦ ص"),
+        ("persian_ellipsis", "۳۴-۱۲...۷۸-۵۶ ص"),
+        ("arabic_comma", "٧٨-٥٦ ،٣٤-١٢ ص"),
+        ("persian_comma", "۷۸-۵۶ ،۳۴-۱۲ ص"),
+        ("mixed_comma", "78-56 ،٣٤-١٢ ص"),
+        ("mixed_alnum", "A-1 ) أ ( الباب"),
+        ("slash_control", "78-56 / 34-12 ص"),
+    ]
+    for tag, vis_str in cases:
+        src_pdf = tmp_path / f"rtl_exact_{tag}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            pg = pdf.add_blank_page(page_size=(400, 200))
+            ff = pdf.make_stream(ttf, Length1=len(ttf))
+            desc = pdf.make_indirect(
+                Dictionary(
+                    Type=Name.FontDescriptor,
+                    FontName=Name("/RtlExactFont"),
+                    Flags=4,
+                    FontBBox=Array([0, -200, 500, 800]),
+                    ItalicAngle=0,
+                    Ascent=800,
+                    Descent=-200,
+                    CapHeight=800,
+                    StemV=80,
+                    FontFile2=ff,
+                )
+            )
+            cid_to_gid = b"\x00\x00" + b"\x00\x01" * len(cmap_chars)
+            cid_font = pdf.make_indirect(
+                Dictionary(
+                    Type=Name.Font,
+                    Subtype=Name.CIDFontType2,
+                    BaseFont=Name("/RtlExactFont"),
+                    CIDSystemInfo=Dictionary(Registry="Adobe", Ordering="Identity", Supplement=0),
+                    FontDescriptor=desc,
+                    CIDToGIDMap=pdf.make_stream(cid_to_gid),
+                    DW=500,
+                )
+            )
+            t0 = pdf.make_indirect(
+                Dictionary(
+                    Type=Name.Font,
+                    Subtype=Name.Type0,
+                    BaseFont=Name("/RtlExactFont"),
+                    Encoding=Name("/Identity-H"),
+                    DescendantFonts=Array([cid_font]),
+                    ToUnicode=pdf.make_stream(tounicode),
+                )
+            )
+            pg.Resources = Dictionary(
+                Font=Dictionary(
+                    F1=t0,
+                    FH=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica),
+                )
+            )
+            ops = (
+                b"q 0 g BT /F1 18 Tf 40 120 Td "
+                + _u(vis_str)
+                + b" Tj ET Q\n"
+                + b"q 1 g BT /FH 12 Tf 40 40 Td (HIDDEN OCR) Tj ET Q\n"
+            )
+            pg.Contents = pdf.make_stream(ops)
+            pdf.save(src_pdf)
+
+        with closing(pdfium.PdfDocument(src_pdf)) as doc:
+            expected = doc[0].get_textpage().get_text_bounded().splitlines()[0].strip()
+            src_arr = np.asarray(doc[0].render(scale=2.0).to_pil().convert("RGB"))
+        page = Page("p1", 800, 400, [], [], [], [], source=Source(str(src_pdf), 0, 2.0, False, False))
+        out_pdf = tmp_path / f"rtl_exact_{tag}_out.pdf"
+        assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+        with closing(pdfium.PdfDocument(out_pdf)) as doc:
+            got = doc[0].get_textpage().get_text_bounded().strip()
+            out_arr = np.asarray(doc[0].render(scale=2.0).to_pil().convert("RGB"))
+        assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0, tag
+        assert got == expected, (tag, expected, got)

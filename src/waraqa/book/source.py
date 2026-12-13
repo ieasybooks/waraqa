@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ctypes
 import math
-import re
 import unicodedata
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -1565,50 +1564,60 @@ def _span_separator(prev, cur, tp, unit: float) -> str:
     return " " if gap_t > 0.35 * unit else ""
 
 
-_ASCII_HYPHEN_NUM_RE = re.compile(r"[0-9\u0660-\u0669\u06F0-\u06F9]+(?:-[0-9\u0660-\u0669\u06F0-\u06F9]+)+")
+_PDFIUM_NUM_BIDI_CLASSES = frozenset(("EN", "AN", "ES", "CS", "ET"))
+_PDFIUM_MIRROR_TABLE = str.maketrans("()[]{}<>«»‹›﴿﴾", ")(][}{><»«›‹﴾﴿")
 
 
 def _encode_rtl_for_pdfium(logical: str) -> str:
-    """Encode logical text into the Tj stream string that PDFium re-extracts identically."""
-    from ..bidi import paragraph_base, visual_label
-
+    """Invert PDFium's ``CFX_BidiString`` segment reversal so a single ``Tj`` re-extracts ``logical`` identically."""
     if not any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in logical):
         return logical
-    if paragraph_base(logical) == 0:
-        out: list[str] = []
-        i = 0
-        n = len(logical)
-        while i < n:
-            if unicodedata.bidirectional(logical[i]) in ("R", "AL"):
-                j = i + 1
-                while j < n and unicodedata.bidirectional(logical[j]) in ("R", "AL", "NSM"):
-                    j += 1
-                out.append(visual_label(logical[i:j], 1))
+    tokens: list[tuple[str, str]] = []
+    n = len(logical)
+    i = 0
+    while i < n:
+        bc = unicodedata.bidirectional(logical[i])
+        if bc in _PDFIUM_NUM_BIDI_CLASSES:
+            j = i
+            has_digit = False
+            while j < n and unicodedata.bidirectional(logical[j]) in _PDFIUM_NUM_BIDI_CLASSES:
+                if unicodedata.bidirectional(logical[j]) in ("EN", "AN"):
+                    has_digit = True
+                j += 1
+            if has_digit:
+                tokens.append(("N", logical[i:j]))
                 i = j
+                continue
+        if bc == "L":
+            j = i + 1
+            while j < n and unicodedata.bidirectional(logical[j]) in ("L", "NSM"):
+                j += 1
+            tokens.append(("L", logical[i:j]))
+            i = j
+        elif bc in ("R", "AL"):
+            j = i + 1
+            while j < n and unicodedata.bidirectional(logical[j]) in ("R", "AL", "NSM"):
+                j += 1
+            tokens.append(("R", logical[i:j]))
+            i = j
+        else:
+            tokens.append(("O", logical[i]))
+            i += 1
+    r_count = sum(1 for kind, _ in tokens if kind == "R")
+    l_count = sum(1 for kind, _ in tokens if kind == "L")
+    # PDFium 5.x picks overall RTL strictly when r_count > l_count; PDFium 4.x picks RTL when r_count >= l_count.
+    is_rtl = (r_count > l_count) if hasattr(pdfium_c, "FPDFText_GetTextObject") else (r_count >= l_count)
+    if is_rtl:
+        out: list[str] = []
+        for kind, tok in reversed(tokens):
+            if kind == "R":
+                out.append(tok[::-1])
+            elif kind == "O":
+                out.append(tok.translate(_PDFIUM_MIRROR_TABLE))
             else:
-                out.append(logical[i])
-                i += 1
+                out.append(tok)
         return "".join(out)
-    # Use unused EN digit sentinels (not LTR PUA chars) so separators like '/' or '،' between distinct
-    # hyphenated numeric tokens still resolve as RTL boundaries while each hyphenated chain stays atomic.
-    saved: list[tuple[str, str]] = []
-    seq = 0
-
-    def _mask(mo: re.Match[str]) -> str:
-        nonlocal seq
-        while True:
-            placeholder = f"900{seq}009"
-            seq += 1
-            if placeholder not in logical:
-                break
-        saved.append((placeholder, mo.group(0)))
-        return placeholder
-
-    masked = _ASCII_HYPHEN_NUM_RE.sub(_mask, logical)
-    vis = visual_label(masked, 1)
-    for placeholder, token in saved:
-        vis = vis.replace(placeholder, token)
-    return vis
+    return "".join(tok[::-1] if kind == "R" else tok for kind, tok in tokens)
 
 
 def _reconstruct_segment_logical(
