@@ -1668,7 +1668,9 @@ def _encode_rtl_for_pdfium_with_slots(
                 else:
                     out_text[idx] = tok.translate(_PDFIUM_MIRROR_TABLE)
                     if use_slots:
-                        out_slot_groups[idx] = [(ch.translate(_PDFIUM_MIRROR_TABLE), gt0, gt1) for ch, gt0, gt1 in sl]
+                        out_slot_groups[idx] = [
+                            (ch.translate(_PDFIUM_MIRROR_TABLE), gt0, gt1, gs0, gs1) for ch, gt0, gt1, gs0, gs1 in sl
+                        ]
             else:
                 out_text[idx] = tok
                 if use_slots:
@@ -1691,7 +1693,7 @@ def _encode_rtl_for_pdfium_with_slots(
 
     if use_slots:
         resolved_slots: list[_GlyphSlot] = []
-        for idx, (ch, gt0, gt1) in enumerate(out_slots):
+        for idx, (ch, gt0, gt1, gs0, gs1) in enumerate(out_slots):
             if ch.isspace():
                 if (
                     0 < idx < len(out_slots) - 1
@@ -1700,11 +1702,11 @@ def _encode_rtl_for_pdfium_with_slots(
                     and out_slots[idx + 1][1] > out_slots[idx - 1][2] + 0.1
                     and out_slots[idx + 1][1] - out_slots[idx - 1][2] <= 2.5 * max(seg_h, 1.0)
                 ):
-                    resolved_slots.append((" ", out_slots[idx - 1][2], out_slots[idx + 1][1]))
+                    resolved_slots.append((" ", out_slots[idx - 1][2], out_slots[idx + 1][1], math.nan, math.nan))
                 else:
-                    resolved_slots.append((" ", math.nan, math.nan))
+                    resolved_slots.append((" ", math.nan, math.nan, math.nan, math.nan))
             else:
-                resolved_slots.append((ch, gt0, gt1))
+                resolved_slots.append((ch, gt0, gt1, gs0, gs1))
         return "".join(out_text), tuple(resolved_slots)
     return "".join(out_text), None
 
@@ -1734,7 +1736,9 @@ def _reconstruct_segment_logical_with_slots(
             glyph_by_ci[ci] = (ch, rect)
     if not glyph_by_ci:
         return None
-    dbx, dby, _, _ = basis
+    dbx, dby, dux, duy = basis
+    perp_sign = 1.0 if (-dby * dux + dbx * duy) >= 0.0 else -1.0
+    pux, puy = -dby * perp_sign, dbx * perp_sign
     ordered_cis = sorted(glyph_by_ci)
     chars: list[str] = []
     raw_slots: list[_GlyphSlot] = []
@@ -1770,7 +1774,7 @@ def _reconstruct_segment_logical_with_slots(
                 if need_space:
                     chars.append(" ")
                     if slots_ok:
-                        raw_slots.append((" ", math.nan, math.nan))
+                        raw_slots.append((" ", math.nan, math.nan, math.nan, math.nan))
         chars.append(ch)
         if slots_ok:
             gvb = _page_rect_to_view_box(page, rect)
@@ -1784,7 +1788,8 @@ def _reconstruct_segment_logical_with_slots(
                     (gvb[0], page_height - gvb[3]),
                 )
                 ts = [px * dbx + py * dby for px, py in corners]
-                raw_slots.append((ch, min(ts), max(ts)))
+                ss = [px * pux + py * puy for px, py in corners]
+                raw_slots.append((ch, min(ts), max(ts), min(ss), max(ss)))
         prev_ci = ci
         prev_rect = rect
     text = "".join(chars)
@@ -1793,7 +1798,7 @@ def _reconstruct_segment_logical_with_slots(
         # so PDFium's duplicate-glyph filter does not collapse repeated characters placed at the exact same x.
         i = 0
         while i < len(raw_slots):
-            ch_i, a_i, b_i = raw_slots[i]
+            ch_i, a_i, b_i, s0_i, s1_i = raw_slots[i]
             if ch_i.isspace() or math.isnan(a_i):
                 i += 1
                 continue
@@ -1812,7 +1817,7 @@ def _reconstruct_segment_logical_with_slots(
                 step = span / count
                 for offset in range(count):
                     c_k = raw_slots[i + offset][0]
-                    raw_slots[i + offset] = (c_k, a_i + offset * step, a_i + (offset + 1) * step)
+                    raw_slots[i + offset] = (c_k, a_i + offset * step, a_i + (offset + 1) * step, s0_i, s1_i)
             i = j
         return text, tuple(raw_slots)
     return text, None
@@ -1873,7 +1878,7 @@ def _reconstruct_segment_logical(
     return "".join(chars)
 
 
-_GlyphSlot = tuple[str, float, float]
+_GlyphSlot = tuple[str, float, float, float, float]
 
 
 def _build_non_rtl_glyph_slots(
@@ -1883,7 +1888,7 @@ def _build_non_rtl_glyph_slots(
     basis: tuple[float, float, float, float],
     page_height: float,
 ) -> tuple[_GlyphSlot, ...] | None:
-    """Build per-glyph baseline ``(char, t0, t1)`` intervals for an LTR oriented run, or None to use uniform spacing."""
+    """Build per-glyph ``(char, t0, t1, s0, s1)`` boxes for an LTR oriented run, or None to use uniform spacing."""
     if len(merged_text) < 2:
         return None
     if any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in merged_text):
@@ -1899,7 +1904,9 @@ def _build_non_rtl_glyph_slots(
     nonws_chars = [ch for ch in merged_text if not ch.isspace()]
     if len(raw_glyphs) != len(nonws_chars) or any(ch != g[0] for ch, g in zip(nonws_chars, raw_glyphs)):
         return None
-    dbx, dby, _, _ = basis
+    dbx, dby, dux, duy = basis
+    perp_sign = 1.0 if (-dby * dux + dbx * duy) >= 0.0 else -1.0
+    pux, puy = -dby * perp_sign, dbx * perp_sign
     nonws_slots: list[_GlyphSlot] = []
     prev_center: float | None = None
     for ch, rect, _ in raw_glyphs:
@@ -1913,12 +1920,14 @@ def _build_non_rtl_glyph_slots(
             (gvb[0], page_height - gvb[3]),
         )
         ts = [px * dbx + py * dby for px, py in corners]
+        ss = [px * pux + py * puy for px, py in corners]
         gt0, gt1 = min(ts), max(ts)
+        gs0, gs1 = min(ss), max(ss)
         center = 0.5 * (gt0 + gt1)
         if prev_center is not None and center < prev_center - 0.5:
             return None
         prev_center = center
-        nonws_slots.append((ch, gt0, gt1))
+        nonws_slots.append((ch, gt0, gt1, gs0, gs1))
     slots: list[_GlyphSlot] = []
     ni = 0
     for ch in merged_text:
@@ -1926,10 +1935,10 @@ def _build_non_rtl_glyph_slots(
             if slots and ni < len(nonws_slots):
                 sp0, sp1 = slots[-1][2], nonws_slots[ni][1]
                 if sp1 > sp0 + 0.1:
-                    slots.append((" ", sp0, sp1))
+                    slots.append((" ", sp0, sp1, math.nan, math.nan))
                 else:
                     mid = 0.5 * (sp0 + sp1)
-                    slots.append((" ", mid, mid))
+                    slots.append((" ", mid, mid, math.nan, math.nan))
         else:
             slots.append(nonws_slots[ni])
             ni += 1
@@ -1944,8 +1953,10 @@ def _reconstruct_non_rtl_visual_ltr(
     page_height: float,
 ) -> tuple[str, tuple[_GlyphSlot, ...] | None] | None:
     """Order an ``rtl_visual`` non-RTL segment's glyphs visually along ``basis`` and return ``(text, slots)``."""
-    dbx, dby, _, _ = basis
-    groups: list[tuple[float, float, float, list[tuple[str, float, float, int]]]] = []
+    dbx, dby, dux, duy = basis
+    perp_sign = 1.0 if (-dby * dux + dbx * duy) >= 0.0 else -1.0
+    pux, puy = -dby * perp_sign, dbx * perp_sign
+    groups: list[tuple[float, float, float, list[tuple[str, float, float, float, float, int]]]] = []
     for entry in seg_entries:
         glyphs: tuple[_GlyphItem, ...] = entry[12]
         if not glyphs:
@@ -1961,11 +1972,13 @@ def _reconstruct_non_rtl_visual_ltr(
                 (gvb[0], page_height - gvb[3]),
             )
             ts = [px * dbx + py * dby for px, py in corners]
+            ss = [px * pux + py * puy for px, py in corners]
             gt0, gt1 = min(ts), max(ts)
+            gs0, gs1 = min(ss), max(ss)
             if unicodedata.category(ch) == "Mn" and groups:
-                groups[-1][3].append((ch, gt0, gt1, ci))
+                groups[-1][3].append((ch, gt0, gt1, gs0, gs1, ci))
             else:
-                groups.append((0.5 * (gt0 + gt1), gt0, gt1, [(ch, gt0, gt1, ci)]))
+                groups.append((0.5 * (gt0 + gt1), gt0, gt1, [(ch, gt0, gt1, gs0, gs1, ci)]))
     if not groups:
         return None
     groups.sort(key=lambda g: (g[0], g[1], g[2]))
@@ -1975,7 +1988,7 @@ def _reconstruct_non_rtl_visual_ltr(
     slots: list[_GlyphSlot] = []
     prev_gt1: float | None = None
     prev_ci = -1
-    for ch, gt0, gt1, ci in ordered:
+    for ch, gt0, gt1, gs0, gs1, ci in ordered:
         if prev_gt1 is not None:
             need_space = False
             if prev_ci >= 0 and ci >= 0:
@@ -2002,12 +2015,12 @@ def _reconstruct_non_rtl_visual_ltr(
             if need_space:
                 parts.append(" ")
                 if gt0 > prev_gt1 + 0.1:
-                    slots.append((" ", prev_gt1, gt0))
+                    slots.append((" ", prev_gt1, gt0, math.nan, math.nan))
                 else:
                     mid = 0.5 * (prev_gt1 + gt0)
-                    slots.append((" ", mid, mid))
+                    slots.append((" ", mid, mid, math.nan, math.nan))
         parts.append(ch)
-        slots.append((ch, gt0, gt1))
+        slots.append((ch, gt0, gt1, gs0, gs1))
         prev_gt1 = gt1
         prev_ci = ci
     text = "".join(parts)
@@ -2332,7 +2345,9 @@ def _merge_oriented_line_runs_positioned(
                     next_kind = next((k for k in seg_first_non_o[seg_idx + 1 :] if k is not None), None)
                     merged_text = _unmirror_visual_rtl_chars(plain_text, next_kind=next_kind)
                     if glyph_slots is not None and len(glyph_slots) == len(merged_text):
-                        glyph_slots = tuple((ch, gt0, gt1) for ch, (_, gt0, gt1) in zip(merged_text, glyph_slots))
+                        glyph_slots = tuple(
+                            (ch, gt0, gt1, gs0, gs1) for ch, (_, gt0, gt1, gs0, gs1) in zip(merged_text, glyph_slots)
+                        )
                 else:
                     merged_text = plain_text
                 merged_ordered.append((min_order, vb, merged_text, basis, glyph_slots))

@@ -7219,7 +7219,7 @@ def test_rtl_line_visual_non_rtl_brackets_are_not_double_mirrored(tmp_path):
             src_arr = np.asarray(doc[0].render(scale=2.0).to_pil().convert("RGB"))
         for _, text, _, slots in positioned:
             if slots is not None:
-                assert "".join(ch for ch, _, _ in slots) == text, (tag, text, slots)
+                assert "".join(slot[0] for slot in slots) == text, (tag, text, slots)
 
         page = Page("p1", 800, 1200, [], [], [], [], source=Source(str(src_pdf), 0, 2.0, False, False))
         out_pdf = tmp_path / f"rtl_brackets_{tag}_out.pdf"
@@ -8755,3 +8755,72 @@ def test_slightly_slanted_ruling_line_between_native_words_does_not_duplicate_oc
             assert int(np.any(before != after, axis=-1).sum()) == 0
             assert txt.count("PART TWO") == 1, (hidden, offset, txt)
             assert "REAL SCAN" in txt
+
+
+def test_varwidth_glyph_slots_preserve_vertical_boxes_for_periods_and_commas_across_rotations(tmp_path: Path):
+    from contextlib import closing
+
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as pdfium_c
+    from pikepdf import Array, Dictionary, Name
+
+    from waraqa.book import searchable_pdf as sp
+    from waraqa.book import source as src_mod
+    from waraqa.book.page import Source
+
+    def _hit_and_sel(tp, rect: tuple[float, float, float, float]) -> tuple[str | None, str]:
+        x, y, r, b = rect
+        idx = pdfium_c.FPDFText_GetCharIndexAtPos(tp, (x + r) / 2.0, (y + b) / 2.0, 0.0, 0.0)
+        ch = chr(pdfium_c.FPDFText_GetUnicode(tp, idx)) if idx >= 0 else None
+        sel = tp.get_text_bounded(left=x, right=r, top=b, bottom=y).strip()
+        return ch, sel
+
+    for label in ("I.II", "A,B", "v1.2", "A.1:B"):
+        for angle in (0, 90, 180, 270):
+            orig = tmp_path / f"orig-{label}-{angle}.pdf"
+            mix = tmp_path / f"mix-{label}-{angle}.pdf"
+            out = tmp_path / f"out-{label}-{angle}.pdf"
+            with pikepdf.Pdf.new() as pdf:
+                pg = pdf.add_blank_page(page_size=(400, 260))
+                pg.Rotate = angle
+                pg.CropBox = Array([10, 10, 386, 250])
+                pg.Resources = Dictionary(
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+                )
+                pg.Contents = pdf.make_stream(f"q BT /F1 17 Tf 100 Tz 0 Tc 25 195 Td ({label}) Tj ET Q ".encode())
+                pdf.save(orig)
+                pg.contents_add(b"q 1 g BT /F1 13 Tf 50 50 Td (HIDDEN OCR) Tj ET Q")
+                pdf.save(mix)
+
+            with closing(pdfium.PdfDocument(orig)) as doc:
+                pg = doc[0]
+                tp = pg.get_textpage()
+                w, h = pg.get_size()
+                before = np.array(pg.render(scale=2).to_pil().convert("RGB"))
+                orig_boxes: list[tuple[str, tuple[float, float, float, float], tuple[str | None, str]]] = []
+                for i in range(tp.count_chars()):
+                    ch = chr(pdfium_c.FPDFText_GetUnicode(tp, i))
+                    if ch.isspace():
+                        continue
+                    box = tp.get_charbox(i)
+                    vx0, vy0, vx1, vy1 = src_mod._page_rect_to_view_box(pg, box)
+                    rect = (vx0, h - vy1, vx1, h - vy0)
+                    orig_boxes.append((ch, rect, _hit_and_sel(tp, box)))
+
+            page = Page("p0001", int(w * 2), int(h * 2), [], [], [], [], source=Source(str(mix), 0, 2.0, False, False))
+            assert sp.write_searchable_pdf([page], tmp_path, out) == 1
+
+            with closing(pdfium.PdfDocument(out)) as doc:
+                pg = doc[0]
+                tp = pg.get_textpage()
+                after = np.array(pg.render(scale=2).to_pil().convert("RGB"))
+                assert int(np.any(before != after, axis=-1).sum()) == 0
+                assert tp.get_text_bounded().strip() == label
+                for ch, rect, (orig_hit, orig_sel) in orig_boxes:
+                    hit, sel = _hit_and_sel(tp, rect)
+                    if orig_hit == ch:
+                        assert hit == ch, (label, angle, ch, hit, rect)
+                    if orig_sel == ch:
+                        assert sel == ch, (label, angle, ch, sel, rect)

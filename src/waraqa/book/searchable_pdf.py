@@ -1209,7 +1209,7 @@ def _overlaps_visible_text(
 
 
 def _slot_metrics(
-    glyph_slots: Sequence[tuple[str, float, float]],
+    glyph_slots: Sequence[tuple[str, float, float] | tuple[str, float, float, float, float]],
     t_shift: float,
     t_min: float,
     size: float,
@@ -1220,14 +1220,15 @@ def _slot_metrics(
     selections never bleed into neighbors, while ``adv_widths`` bridge intra-word tracking gaps so
     PDFium keeps wide-tracked words joined without distorting character bounding boxes.
     """
-    has_rtl = any(unicodedata.bidirectional(ch) in ("R", "AL") for ch, _, _ in glyph_slots)
+    has_rtl = any(unicodedata.bidirectional(slot[0]) in ("R", "AL") for slot in glyph_slots)
     n = len(glyph_slots)
     starts: list[float] = [0.0] * n
     glyf_ws: list[float] = [0.0] * n
     adv_ws: list[float] = [0.0] * n
     is_finite: list[bool] = [False] * n
 
-    for k, (ch, gt0, gt1) in enumerate(glyph_slots):
+    for k, slot in enumerate(glyph_slots):
+        ch, gt0, gt1 = slot[0], slot[1], slot[2]
         if math.isnan(gt0) or math.isnan(gt1):
             prev_end = (starts[k - 1] + glyf_ws[k - 1]) if k > 0 else t_min
             starts[k] = prev_end
@@ -1274,7 +1275,7 @@ def _run_oriented(
     basis: tuple[float, float, float, float],
     *,
     font_key: str = FONT_KEY,
-    glyph_slots: Sequence[tuple[str, float, float]] | None = None,
+    glyph_slots: Sequence[tuple[str, float, float] | tuple[str, float, float, float, float]] | None = None,
     var_builder: _VarWidthFontBuilder | None = None,
 ) -> str:
     """Emit an invisible native text run on an unrotated raster page using its destination ``(dbx, dby, dux, duy)``."""
@@ -1303,14 +1304,31 @@ def _run_oriented(
     if glyph_slots and len(glyph_slots) >= 2 and var_builder is not None:
         vx0, vy0 = visible_box[0], visible_box[1]
         t_shift = vx0 * dbx + vy0 * dby
+        s_shift = vx0 * pux + vy0 * puy
+        dot_up = max(0.1, dux * pux + duy * puy)
         starts, glyf_ws, adv_ws = _slot_metrics(glyph_slots, t_shift, t_min, size)
         ox = starts[0] * dbx + s_base * pux
         oy = starts[0] * dby + s_base * puy
         arr_parts: list[str] = []
-        for k, (ch, _, _) in enumerate(glyph_slots):
+        for k, slot in enumerate(glyph_slots):
+            ch = slot[0]
             gw_1000 = 0 if glyf_ws[k] <= 0.0 else max(10, min(30000, int(math.floor(1000.0 * glyf_ws[k] / size))))
             adv_1000 = max(10, min(30000, int(round(1000.0 * adv_ws[k] / size))))
-            cid = var_builder.add(ch, gw_1000, adv_1000)
+            if gw_1000 <= 0:
+                y_lo_1000, y_hi_1000 = 0, 0
+            elif len(slot) >= 5 and not math.isnan(slot[3]) and not math.isnan(slot[4]):
+                su0 = slot[3] + s_shift
+                su1 = slot[4] + s_shift
+                y_lo_f = 1000.0 * (su0 - s_base) / (size * dot_up)
+                y_hi_f = 1000.0 * (su1 - s_base) / (size * dot_up)
+                y_lo_1000 = max(-10000, min(10000, int(math.ceil(y_lo_f))))
+                y_hi_1000 = max(-10000, min(10000, int(math.floor(y_hi_f))))
+                if y_hi_1000 - y_lo_1000 < 10:
+                    y_mid = max(-9995, min(9995, int(round(0.5 * (y_lo_f + y_hi_f)))))
+                    y_lo_1000, y_hi_1000 = y_mid - 5, y_mid + 5
+            else:
+                y_lo_1000, y_hi_1000 = 0, 800
+            cid = var_builder.add(ch, gw_1000, adv_1000, y_lo_1000, y_hi_1000)
             arr_parts.append(f"<{cid:04X}>")
             if k + 1 < len(glyph_slots):
                 actual_adv = adv_1000 * size / 1000.0
@@ -1480,14 +1498,18 @@ def _build_minimal_ttf() -> bytes:
     return bytes(font_bytes)
 
 
-def _build_varwidth_ttf(metrics: Sequence[tuple[int, int]]) -> bytes:
-    """Build a valid TrueType font with one box glyph per ``(glyf_width, adv_width)`` pair in 1000-unit EM space."""
+def _build_varwidth_ttf(metrics: Sequence[tuple[int, int] | tuple[int, int, int, int]]) -> bytes:
+    """Build a valid TrueType font with one box glyph per ``(glyf_width, adv_width, y_lo, y_hi)`` entry."""
     num_glyphs = 1 + len(metrics)
     glyf_parts: list[bytes] = []
     offsets = [0, 0]
     cur = 0
     hmtx_parts = [struct.pack(">Hh", 500, 0)]
-    for gw, aw in metrics:
+    y_mins: list[int] = []
+    y_maxs: list[int] = []
+    for entry in metrics:
+        gw, aw = entry[0], entry[1]
+        y_lo, y_hi = (entry[2], entry[3]) if len(entry) >= 4 else (0, 800)
         if gw <= 0:
             offsets.append(cur)
             hmtx_parts.append(struct.pack(">Hh", aw, 0))
@@ -1495,18 +1517,15 @@ def _build_varwidth_ttf(metrics: Sequence[tuple[int, int]]) -> bytes:
         inset = 2 if gw >= 20 else 0
         x_lo, x_hi = inset, gw - inset
         dx = x_hi - x_lo
-        if inset:
-            glyph = (
-                struct.pack(">hhhhhHH", 1, x_lo, 0, x_hi, 800, 3, 0)
-                + bytes([0x21, 0x21, 0x11, 0x21])
-                + struct.pack(">hhhh", x_lo, dx, -dx, 800)
-            )
-        else:
-            glyph = (
-                struct.pack(">hhhhhHH", 1, 0, 0, gw, 800, 3, 0)
-                + bytes([0x31, 0x21, 0x11, 0x21])
-                + struct.pack(">hhh", gw, -gw, 800)
-            )
+        dy = max(1, y_hi - y_lo)
+        y_hi = y_lo + dy
+        y_mins.append(y_lo)
+        y_maxs.append(y_hi)
+        glyph = (
+            struct.pack(">hhhhhHH", 1, x_lo, y_lo, x_hi, y_hi, 3, 0)
+            + bytes([0x01, 0x21, 0x11, 0x21])
+            + struct.pack(">hhhhh", x_lo, dx, -dx, y_lo, dy)
+        )
         pad = (4 - len(glyph) % 4) % 4
         glyph += b"\x00" * pad
         glyf_parts.append(glyph)
@@ -1515,8 +1534,12 @@ def _build_varwidth_ttf(metrics: Sequence[tuple[int, int]]) -> bytes:
         hmtx_parts.append(struct.pack(">Hh", aw, x_lo))
     glyf = b"".join(glyf_parts) or b"\x00\x00\x00\x00"
     loca = struct.pack(f">{len(offsets)}I", *offsets)
-    max_gw = max((gw for gw, _ in metrics if gw > 0), default=500)
-    max_adv = max((aw for _, aw in metrics), default=500)
+    max_gw = max((entry[0] for entry in metrics if entry[0] > 0), default=500)
+    max_adv = max((entry[1] for entry in metrics), default=500)
+    head_y_min = min(y_mins, default=0)
+    head_y_max = max(y_maxs, default=800)
+    ascent = max(800, head_y_max)
+    descent = min(-200, head_y_min)
     head = struct.pack(
         ">IIIIHHqqhhhhHHhhh",
         0x00010000,
@@ -1528,9 +1551,9 @@ def _build_varwidth_ttf(metrics: Sequence[tuple[int, int]]) -> bytes:
         0,
         0,
         0,
-        0,
+        head_y_min,
         max_gw,
-        800,
+        head_y_max,
         0,
         8,
         2,
@@ -1540,8 +1563,8 @@ def _build_varwidth_ttf(metrics: Sequence[tuple[int, int]]) -> bytes:
     hhea = struct.pack(
         ">IhhhHhhhhhhhhhhhH",
         0x00010000,
-        800,
-        -200,
+        ascent,
+        descent,
         0,
         max_adv,
         0,
@@ -1615,19 +1638,19 @@ def _build_varwidth_ttf(metrics: Sequence[tuple[int, int]]) -> bytes:
 
 
 class _VarWidthFontBuilder:
-    """Collects per-glyph ``(char, glyf_width, adv_width)`` entries for an invisible Type 0 CIDFontType2."""
+    """Collects per-glyph ``(char, glyf_width, adv_width, y_lo, y_hi)`` entries for an invisible Type 0 CIDFontType2."""
 
     def __init__(self) -> None:
-        self._metric_to_gid: dict[tuple[int, int], int] = {}
-        self._metrics: list[tuple[int, int]] = []
+        self._metric_to_gid: dict[tuple[int, int, int, int], int] = {}
+        self._metrics: list[tuple[int, int, int, int]] = []
         self._cid_map: dict[tuple[str, int], int] = {}
         self._cids: list[tuple[str, int, int]] = []  # (ch, gid, adv_1000)
 
     def can_fit(self, count: int) -> bool:
         return len(self._cids) + count <= 65534
 
-    def add(self, ch: str, gw_1000: int, adv_1000: int) -> int:
-        metric = (gw_1000, adv_1000)
+    def add(self, ch: str, gw_1000: int, adv_1000: int, y_lo_1000: int = 0, y_hi_1000: int = 800) -> int:
+        metric = (gw_1000, adv_1000, y_lo_1000, y_hi_1000)
         gid = self._metric_to_gid.get(metric)
         if gid is None:
             gid = len(self._metrics) + 1
@@ -1643,7 +1666,9 @@ class _VarWidthFontBuilder:
 
     def build_pdf_font(self, pdf: pikepdf.Pdf):
         ttf = _build_varwidth_ttf(self._metrics)
-        max_gw = max((gw for gw, _ in self._metrics), default=500)
+        max_gw = max((gw for gw, _, _, _ in self._metrics if gw > 0), default=500)
+        min_y = min((-200, *(y_lo for gw, _, y_lo, _ in self._metrics if gw > 0)))
+        max_y = max((800, *(y_hi for gw, _, _, y_hi in self._metrics if gw > 0)))
         cid_to_gid = bytearray(b"\x00\x00")
         w_list: list[int] = []
         bf_lines: list[str] = []
@@ -1670,11 +1695,11 @@ class _VarWidthFontBuilder:
                 Type=Name.FontDescriptor,
                 FontName=Name("/GlyphLessVarWidth"),
                 Flags=4,
-                FontBBox=Array([0, -200, max_gw, 800]),
+                FontBBox=Array([0, min_y, max_gw, max_y]),
                 ItalicAngle=0,
-                Ascent=800,
-                Descent=-200,
-                CapHeight=800,
+                Ascent=max_y,
+                Descent=min_y,
+                CapHeight=max_y,
                 StemV=80,
                 FontFile2=font_file,
             )
