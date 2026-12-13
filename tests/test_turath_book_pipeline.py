@@ -8615,3 +8615,74 @@ def test_tight_highlight_borders_do_not_turn_white_paper_gap_into_duplicate_ocr(
                     assert int(np.any(before != after, axis=-1).sum()) == 0
                     assert txt.count("PART TWO") == 1, (hidden, level, ymin, ymax, rule, txt)
                     assert "REAL SCAN" in txt
+
+
+def test_wide_detected_line_over_uniform_highlight_suppresses_duplicates_but_keeps_margin_ink(tmp_path: Path):
+    from contextlib import closing
+
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    for hidden in (False, True):
+        for with_margin_ink in (False, True):
+            im = Image.new("L", (400, 600), 255)
+            draw = ImageDraw.Draw(im)
+            if with_margin_ink:
+                draw.text((193, 22), "9", 0, font=ImageFont.load_default(size=36))
+            src_pdf = tmp_path / f"wide-hl-{hidden}-{with_margin_ink}.pdf"
+            with pikepdf.Pdf.new() as pdf:
+                pg = pdf.add_blank_page(page_size=(400, 600))
+                img = pdf.make_stream(
+                    im.tobytes(),
+                    Type=Name.XObject,
+                    Subtype=Name.Image,
+                    ColorSpace=Name.DeviceGray,
+                    BitsPerComponent=8,
+                    Width=400,
+                    Height=600,
+                )
+                pg.Resources = Dictionary(
+                    XObject=Dictionary(Im=img),
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                )
+                ops = (
+                    "q 400 0 0 600 0 0 cm /Im Do Q "
+                    "q 0.65 g 118 539 70 47 re f Q "
+                    "q 0 g BT /F1 48 Tf 120 545 Td (I I I) Tj ET Q "
+                )
+                if hidden:
+                    ops += "q 1 g BT /F1 12 Tf 25 350 Td (HIDDEN OCR) Tj ET Q"
+                pg.Contents = pdf.make_stream(ops.encode())
+                pdf.save(src_pdf)
+
+            it = next(iter_pages(src_pdf))
+            assert it.source is not None and it.source.scan
+            s = it.source.scale
+            ocr_text = "I I I 9" if with_margin_ink else "I I I"
+            page = Page(
+                "p0001",
+                *it.image.size,
+                [Line((271, 33, 589, 175), ocr_text, ocr_text)],
+                [0],
+                [],
+                [],
+                source=it.source,
+            )
+            out_pdf = tmp_path / f"out-wide-hl-{hidden}-{with_margin_ink}.pdf"
+            assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+            with closing(pdfium.PdfDocument(src_pdf)) as doc:
+                before = np.array(doc[0].render(scale=s).to_pil().convert("RGB"))
+            with closing(pdfium.PdfDocument(out_pdf)) as doc:
+                txt = doc[0].get_textpage().get_text_bounded()
+                after = np.array(doc[0].render(scale=s).to_pil().convert("RGB"))
+            assert int(np.any(before != after, axis=-1).sum()) == 0
+            if with_margin_ink:
+                assert "I I I 9" in txt, (hidden, txt)
+            else:
+                assert txt.count("I I I") == 1, (hidden, txt)

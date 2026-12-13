@@ -1124,6 +1124,25 @@ def _overlaps_visible_text(
                     return True
         return False
 
+    def _margin_has_scan_ink(m0: float, m1: float, c0: float, c1: float, step_w: float) -> bool:
+        if gap_has_ink is None or m1 - m0 <= 2.0:
+            return False
+        win = max(step_w, 12.0)
+        if m1 - m0 <= win * 1.25:
+            rect = (m0, c0, m1, c1) if horizontal else (c0, m0, c1, m1)
+            return gap_has_ink(rect, horizontal)
+        pos = m0
+        stride = max(6.0, 0.5 * win)
+        while pos < m1 - 2.0:
+            hi_pos = min(m1, pos + win)
+            rect = (pos, c0, hi_pos, c1) if horizontal else (c0, pos, c1, hi_pos)
+            if gap_has_ink(rect, horizontal):
+                return True
+            if hi_pos >= m1:
+                break
+            pos += stride
+        return False
+
     # Require genuine unpadded overlap and blank intervening gaps before applying the area shortcut so small
     # scanned digits between native glyphs (e.g. 12–18 pt A [8] Z or stretched I [8] I) are not suppressed.
     if _rect_union_area(clipped) >= 0.4 * run_area and _rect_union_area(unpadded) >= 0.15 * run_area:
@@ -1131,13 +1150,23 @@ def _overlaps_visible_text(
 
     # Thin or wide-tracked native labels (e.g. "I I I", "111", "I I") split into narrow tight boxes whose
     # summed area can fall below 40% of the OCR strip even though aligned native glyphs span the full line.
+    # A uniform highlight can also widen the detected OCR box beyond the native span without adding ink.
     if len(aligned) >= 2:
         span = merged[-1][1] - merged[0][0]
         max_gap = max((nxt[0] - prv[1] for prv, nxt in zip(merged, merged[1:])), default=0.0)
         native_hts = sorted(c1 - c0 for _, _, c0, c1 in aligned)
         ref_ht = max(line_ht, native_hts[len(native_hts) // 2])
-        if span >= 0.65 * line_len and max_gap <= 1.2 * ref_ht:
-            return not _has_intervening_scan_ink()
+        if max_gap <= 1.2 * ref_ht:
+            if span >= 0.65 * line_len:
+                return not _has_intervening_scan_ink()
+            if gap_has_ink is not None and span >= 0.25 * line_len:
+                run_lo, run_hi = (rx0, rx1) if horizontal else (ry0, ry1)
+                run_c0, run_c1 = (ry0, ry1) if horizontal else (rx0, rx1)
+                if not _has_intervening_scan_ink() and not (
+                    _margin_has_scan_ink(run_lo, merged[0][0], run_c0, run_c1, ref_ht)
+                    or _margin_has_scan_ink(merged[-1][1], run_hi, run_c0, run_c1, ref_ht)
+                ):
+                    return True
     return False
 
 
