@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 import zipfile
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -2260,7 +2261,7 @@ def test_form_xobject_ctm_transforms_child_bounds_for_scans_and_visible_text(tmp
         source=src_shift,
     )
     assert write_searchable_pdf([pg], tmp_path, out_shift) == 1
-    with pdfium.PdfDocument(out_shift) as pdf:
+    with closing(pdfium.PdfDocument(out_shift)) as pdf:
         txt = pdf[0].get_textpage().get_text_bounded()
         assert txt.count("VISIBLE") == 1, txt
         assert txt.count("SCAN") == 1, txt
@@ -2326,7 +2327,7 @@ def test_zero_opacity_text_counts_as_invisible_and_is_stripped(tmp_path: Path):
     out_pdf = tmp_path / "alpha_out.pdf"
     pg = Page("p0001", 400, 600, [Line((10, 130, 295, 154), "NEWSCAN", "NEWSCAN")], [0], [], [], source=src)
     assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
-    with pdfium.PdfDocument(out_pdf) as pdf:
+    with closing(pdfium.PdfDocument(out_pdf)) as pdf:
         txt = pdf[0].get_textpage().get_text_bounded()
         assert "NEWSCAN" in txt
         assert "ONLY INVISIBLE OCR" not in txt
@@ -2361,7 +2362,7 @@ def test_nested_form_xobject_inherits_parent_resources_for_stripping(tmp_path: P
     out_pdf = tmp_path / "inherit_out.pdf"
     pg = Page("p0001", 400, 600, [Line((9, 530, 95, 554), "SCAN", "SCAN")], [0], [], [], source=src)
     assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
-    with pdfium.PdfDocument(out_pdf) as pdf:
+    with closing(pdfium.PdfDocument(out_pdf)) as pdf:
         txt = pdf[0].get_textpage().get_text_bounded()
         assert "SCAN" in txt
         assert "STALE" not in txt
@@ -2598,7 +2599,7 @@ def test_clipping_text_rendering_modes_are_preserved_without_corrupting_artwork(
         out_pdf = tmp_path / f"clip_{mode}_{len(prefix)}_out.pdf"
         assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
 
-        with pdfium.PdfDocument(src_pdf) as d_in, pdfium.PdfDocument(out_pdf) as d_out:
+        with closing(pdfium.PdfDocument(src_pdf)) as d_in, closing(pdfium.PdfDocument(out_pdf)) as d_out:
             raw = np.asarray(d_in[0].render().to_pil().convert("RGB"))
             got = np.asarray(d_out[0].render().to_pil().convert("RGB"))
         assert int(np.any(raw != got, axis=-1).sum()) == 0
@@ -2820,7 +2821,7 @@ def test_searchable_pdf_honors_transparency_group_entry_semantics(tmp_path: Path
         source=src.source,
     )
     assert write_searchable_pdf([pg], tmp_path, out_vis) == 1
-    with pdfium.PdfDocument(visible_pdf) as d_in, pdfium.PdfDocument(out_vis) as d_out:
+    with closing(pdfium.PdfDocument(visible_pdf)) as d_in, closing(pdfium.PdfDocument(out_vis)) as d_out:
         raw = np.asarray(d_in[0].render(scale=2).to_pil().convert("RGB"))
         got = np.asarray(d_out[0].render(scale=2).to_pil().convert("RGB"))
         txt = d_out[0].get_textpage().get_text_bounded()
@@ -2849,7 +2850,7 @@ def test_searchable_pdf_honors_transparency_group_entry_semantics(tmp_path: Path
             source=src_h.source,
         )
         assert write_searchable_pdf([pg_h], tmp_path, out_h) == 1
-        with pdfium.PdfDocument(hidden_pdf) as d_in, pdfium.PdfDocument(out_h) as d_out:
+        with closing(pdfium.PdfDocument(hidden_pdf)) as d_in, closing(pdfium.PdfDocument(out_h)) as d_out:
             raw = np.asarray(d_in[0].render(scale=2).to_pil().convert("RGB"))
             got = np.asarray(d_out[0].render(scale=2).to_pil().convert("RGB"))
             txt = d_out[0].get_textpage().get_text_bounded()
@@ -2894,7 +2895,7 @@ def test_plain_forms_under_zero_fill_alpha_are_not_pruned_as_invisible(tmp_path:
         pdf_path = make_case(name, **kwargs)
         src = next(iter_pages(pdf_path))
         assert src.source is not None and src.source.has_text is True, f"{name} should be digital"
-        with pdfium.PdfDocument(pdf_path) as doc:
+        with closing(pdfium.PdfDocument(pdf_path)) as doc:
             assert _visible_text_char_count(doc[0]) == 26
         assert len(_visible_text_boxes(str(pdf_path), 0)) == 1
 
@@ -2907,7 +2908,7 @@ def test_plain_forms_under_zero_fill_alpha_are_not_pruned_as_invisible(tmp_path:
         pdf_path = make_case(name, **kwargs)
         src = next(iter_pages(pdf_path))
         assert src.source is not None and src.source.has_text is False, f"{name} should stay invisible"
-        with pdfium.PdfDocument(pdf_path) as doc:
+        with closing(pdfium.PdfDocument(pdf_path)) as doc:
             assert _visible_text_char_count(doc[0]) == 0
         assert _visible_text_boxes(str(pdf_path), 0) == []
 
@@ -2983,7 +2984,7 @@ def test_complex_clip_paths_and_text_clips_do_not_suppress_ocr_or_leak_stale_tex
         item = next(iter_pages(src_pdf))
         assert item.source is not None
         assert item.source.has_text is False, f"{name} must not suppress OCR"
-        with pdfium.PdfDocument(src_pdf) as doc:
+        with closing(pdfium.PdfDocument(src_pdf)) as doc:
             assert _visible_text_char_count(doc[0]) == expected_count, name
         boxes = _visible_text_boxes(str(src_pdf), 0)
         assert (len(boxes) == 1) if expected_count > 0 else (boxes == []), name
@@ -2999,7 +3000,7 @@ def test_complex_clip_paths_and_text_clips_do_not_suppress_ocr_or_leak_stale_tex
             source=item.source,
         )
         assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
-        with pdfium.PdfDocument(out_pdf) as d_out:
+        with closing(pdfium.PdfDocument(out_pdf)) as d_out:
             assert d_out[0].get_size() == (400.0, 600.0), name
             extracted = d_out[0].get_textpage().get_text_bounded().strip()
         assert extracted == "REAL SCAN", f"{name}: unexpected extracted text {extracted!r}"
@@ -3030,7 +3031,7 @@ def test_complex_clip_paths_and_text_clips_do_not_suppress_ocr_or_leak_stale_tex
             pdf.save(ov_pdf)
         item = next(iter_pages(ov_pdf))
         assert item.source is not None and item.source.has_text is False
-        with pdfium.PdfDocument(ov_pdf) as doc:
+        with closing(pdfium.PdfDocument(ov_pdf)) as doc:
             assert _visible_text_char_count(doc[0]) == 11
         out_ov = tmp_path / f"overlap_{mode}_out.pdf"
         pg_ov = Page(
@@ -3043,7 +3044,7 @@ def test_complex_clip_paths_and_text_clips_do_not_suppress_ocr_or_leak_stale_tex
             source=item.source,
         )
         assert write_searchable_pdf([pg_ov], tmp_path, out_ov) == 1
-        with pdfium.PdfDocument(out_ov) as d_out:
+        with closing(pdfium.PdfDocument(out_ov)) as d_out:
             txt = d_out[0].get_textpage().get_text_bounded()
         assert "STALE" not in txt and "REAL SCAN" in txt
 
@@ -3071,7 +3072,7 @@ def test_complex_clip_paths_and_text_clips_do_not_suppress_ocr_or_leak_stale_tex
         pdf.save(crop_pdf)
     crop_item = next(iter_pages(crop_pdf))
     assert crop_item.source is not None and crop_item.source.has_text is False
-    with pdfium.PdfDocument(crop_pdf) as doc:
+    with closing(pdfium.PdfDocument(crop_pdf)) as doc:
         assert _visible_text_char_count(doc[0]) == 0
     out_crop = tmp_path / "implicit_crop_out.pdf"
     pg_crop = Page(
@@ -3084,7 +3085,7 @@ def test_complex_clip_paths_and_text_clips_do_not_suppress_ocr_or_leak_stale_tex
         source=crop_item.source,
     )
     assert write_searchable_pdf([pg_crop], tmp_path, out_crop) == 1
-    with pdfium.PdfDocument(out_crop) as d_out:
+    with closing(pdfium.PdfDocument(out_crop)) as d_out:
         assert d_out[0].get_textpage().get_text_bounded().strip() == "REAL SCAN"
 
     # Visible 4-6 Tr clipping headings must not mask clipped-out 0 Tr stale OCR text on the same page.
@@ -3126,7 +3127,7 @@ def test_complex_clip_paths_and_text_clips_do_not_suppress_ocr_or_leak_stale_tex
                 source=m_item.source,
             )
             assert write_searchable_pdf([pg_m], tmp_path, out_m) == 1, label
-            with pdfium.PdfDocument(out_m) as d_out:
+            with closing(pdfium.PdfDocument(out_m)) as d_out:
                 m_txt = d_out[0].get_textpage().get_text_bounded()
             assert "STALE" not in m_txt and "REAL SCAN" in m_txt, (label, m_txt)
             if expect_heading:
@@ -3285,14 +3286,14 @@ def test_visible_text_analysis_falls_back_when_pdfium_lacks_get_text_object(tmp_
         )
         doc.save(part_path)
 
-    with pdfium.PdfDocument(pdf_path) as d1, pdfium.PdfDocument(part_path) as d2:
+    with closing(pdfium.PdfDocument(pdf_path)) as d1, closing(pdfium.PdfDocument(part_path)) as d2:
         expected_full = src_mod._visible_text_char_count(d1[0])
         expected_part = src_mod._visible_text_char_count(d2[0])
 
     monkeypatch.setattr(src_mod, "pdfium_c", _CompatPdfiumC())
     item = next(src_mod.iter_pages(pdf_path))
     assert item.source is not None and not item.source.has_text
-    with pdfium.PdfDocument(pdf_path) as d1, pdfium.PdfDocument(part_path) as d2:
+    with closing(pdfium.PdfDocument(pdf_path)) as d1, closing(pdfium.PdfDocument(part_path)) as d2:
         assert src_mod._visible_text_char_count(d1[0]) == expected_full == 11
         assert src_mod._visible_text_char_count(d2[0]) == expected_part
         assert 0 < expected_part < 11
@@ -3340,7 +3341,7 @@ def test_text_covered_by_later_opaque_scan_or_path_does_not_suppress_fresh_ocr(t
                 doc.save(pdf_path)
 
             item = next(src_mod.iter_pages(pdf_path))
-            with pdfium.PdfDocument(pdf_path) as d:
+            with closing(pdfium.PdfDocument(pdf_path)) as d:
                 vis_count = src_mod._visible_text_char_count(d[0])
             line = Line(tuple(round(c * item.source.scale) for c in box), "REAL SCAN", "REAL SCAN")
             pg = Page("p0001", *item.image.size, [line], [0], [], [], source=item.source)
@@ -3355,7 +3356,7 @@ def test_text_covered_by_later_opaque_scan_or_path_does_not_suppress_fresh_ocr(t
                 assert vis_count == 0
                 assert item.source.has_text is False
                 assert written == 1
-                with pdfium.PdfDocument(out_pdf) as out_doc:
+                with closing(pdfium.PdfDocument(out_pdf)) as out_doc:
                     extracted = out_doc[0].get_textpage().get_text_bounded().strip()
                 assert extracted == "REAL SCAN"
 
@@ -3370,7 +3371,7 @@ def test_text_covered_by_later_opaque_scan_or_path_does_not_suppress_fresh_ocr(t
             b"BT /F1 18 Tf 25 370 Td 0 Tr (HIDDEN BEHIND OPAQUE RECTANGLE) Tj ET 1 1 1 rg 0 340 400 80 re f"
         )
         doc.save(path_cover)
-    with pdfium.PdfDocument(path_cover) as d:
+    with closing(pdfium.PdfDocument(path_cover)) as d:
         assert src_mod._visible_text_char_count(d[0]) == 0
         assert src_mod._has_unstripped_invisible_text(d[0]) is True
 
