@@ -238,3 +238,17 @@ def test_build_corpus_excludes_heldout_eval_books_and_lines(tmp_path: Path, monk
     assert manifest["sources"]["hindawi"]["excluded_books"] == 1
     assert manifest["sources"]["hindawi"]["excluded_book_names"] == ["كتاب مسرب"]
     assert manifest["sources"]["shamela"]["excluded_documents"] >= 1
+
+
+def test_build_real_lines_indexes_custom_blind_out_across_repeat_runs(tmp_path: Path):
+    import data.build_real_lines as brl
+
+    blind_out = tmp_path / "custom_blind"
+    (blind_out / "truth").mkdir(parents=True)
+    (blind_out / "manifest.json").write_text('{"count": 1}\n', encoding="utf-8")
+    blind_passage = "هذا نص فريد للغاية مخصص لمجموعة الاختبار العمياء المخصصة ولا يجوز تدريبه أبدا"
+    (blind_out / "truth" / "seemorg_blind_0000.txt").write_text(blind_passage, encoding="utf-8")
+
+    # Even when manifest.json already exists on a repeat run, custom blind_out 5-grams must be indexed.
+    ng = brl.build_eval_5grams(extra_roots=[blind_out])
+    assert brl.overlaps_eval(blind_passage, ng) is True

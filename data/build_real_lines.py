@@ -74,24 +74,33 @@ def html_to_plain(s: str | None) -> str:
     return normalize_label(re.sub(r"[ \t]+", " ", "".join(p.parts)))
 
 
-def build_eval_5grams() -> set[str]:
-    """Index 5-grams of every evaluation dataset to guarantee zero train/eval text leakage."""
+def build_eval_5grams(extra_roots: list[Path] | tuple[Path, ...] = ()) -> set[str]:
+    """Index 5-grams of every evaluation dataset (plus any custom blind-out directories) for zero leakage."""
     ng: set[str] = set()
+    extra_paths = [Path(r) for r in extra_roots if r is not None]
+    extra_set = set(extra_paths)
     roots = [
         REPO / "data/eval/turath_pages/truth",
         REPO / "data/eval/hindawi_pages/truth",
         REPO / "out/hf_gauntlet",
         REPO / "out/vlm_bench",
+        *extra_paths,
     ]
     for root in roots:
         if not root.exists():
             continue
         for tf in root.rglob("*.txt"):
-            if tf.parent.name != "truth" and root.name not in ("truth",):
+            if tf.parent.name != "truth" and root.name not in ("truth",) and root not in extra_set:
                 continue
             ws = base_text(tf.read_text(encoding="utf-8", errors="ignore")).split()
             for i in range(len(ws) - 4):
                 ng.add(" ".join(ws[i : i + 5]))
+        for tsv in root.rglob("*.tsv"):
+            for ln in tsv.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if "\t" in ln:
+                    ws = base_text(ln.split("\t", 1)[1]).split()
+                    for i in range(len(ws) - 4):
+                        ng.add(" ".join(ws[i : i + 5]))
     pats = REPO / "data/eval/pats/labels.tsv"
     if pats.exists():
         for ln in pats.read_text(encoding="utf-8").splitlines():
@@ -232,7 +241,8 @@ def _fetch_url(url: str) -> Image.Image | None:
 
 
 def build_seemorg(max_pages: int, out_dir: Path, checkpoint: Path, blind_out: Path | None = None) -> None:
-    eval_5g = build_eval_5grams()
+    extra = [blind_out] if blind_out is not None else []
+    eval_5g = build_eval_5grams(extra_roots=extra)
     print(f"[seemorg] Loaded {len(eval_5g):,} eval 5-grams for leakage guard", flush=True)
 
     # First reserve 20 clean reviewed pages from shard 4 as a brand-new blind benchmark!
@@ -344,10 +354,11 @@ def build_seemorg(max_pages: int, out_dir: Path, checkpoint: Path, blind_out: Pa
     print(f"[seemorg DONE] {processed} pages -> {len(all_rows):,} verified real lines in {out_dir}", flush=True)
 
 
-def build_freococo(pages_per_book: int, out_dir: Path, checkpoint: Path) -> None:
+def build_freococo(pages_per_book: int, out_dir: Path, checkpoint: Path, blind_out: Path | None = None) -> None:
     import pyarrow.parquet as pq
 
-    eval_5g = build_eval_5grams()
+    extra = [blind_out] if blind_out is not None else []
+    eval_5g = build_eval_5grams(extra_roots=extra)
     api = HfApi()
     lines_det = TextLineDetector(hf_hub_download(AUX_HUB_REPO, LINE_FINDER))
     reader = _TorchReader(checkpoint)
@@ -424,4 +435,4 @@ if __name__ == "__main__":
     if args.source == "seemorg":
         build_seemorg(args.pages, args.out, args.checkpoint, args.blind_out)
     else:
-        build_freococo(args.pages, args.out, args.checkpoint)
+        build_freococo(args.pages, args.out, args.checkpoint, args.blind_out)
