@@ -687,7 +687,7 @@ def _section_starts(
             has_between = any(prev_y2 <= y < hy for y in intervening_ys)
             if not has_between and (hm <= 0.0 or hy - prev_y2 <= 2.5 * hm):
                 continue
-        if all(run_y0[j] < hy for j in range(r_idx)) and all(run_y0[j] >= hy for j in range(r_idx + 1, len(cur_runs))):
+        if all(run_y2[j] <= hy for j in range(r_idx)) and all(run_y0[j] >= hy for j in range(r_idx + 1, len(cur_runs))):
             section_starts.append(r_idx)
     return section_starts, run_y0, run_is_sep
 

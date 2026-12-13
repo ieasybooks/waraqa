@@ -8256,3 +8256,52 @@ def test_local_top_column_heading_does_not_prepend_other_column_table_ahead_of_r
     html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([page])[0]).split())
     assert plain == expected, plain
     assert html == expected, html
+
+
+def test_local_column_heading_beside_taller_prior_column_is_not_a_global_section_break():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+
+    class _NoCouplets:
+        def pairs(self, *args, **kwargs):
+            return []
+
+    boxes: list[tuple[int, int, int, int]] = []
+    texts: list[str] = []
+    regions: list[Region] = []
+    # Right column runs continuously from y=100 down to y=640 with an anchored right table at y=700.
+    for y in (100, 225, 350, 475, 600):
+        boxes.append((650, y, 1100, y + 40))
+        texts.append(f"R{y}")
+    regions.append(Region("table", (650, 700, 1100, 850), score=0.98))
+    boxes.append((650, 720, 1100, 760))
+    texts.append("RIGHT_CELL")
+    regions.append(Region("table", (100, 85, 355, 215), score=0.98))
+    boxes.append((100, 105, 355, 145))
+    texts.append("LEFT_CELL")
+    # Local left-column heading at y=240 sits vertically beside the right column (y=100..640).
+    boxes.append((100, 240, 550, 280))
+    texts.append("LEFT_HEAD")
+    regions.append(Region("section_header", (100, 240, 550, 280), score=0.98))
+    for y in (310, 425, 540, 655, 770):
+        boxes.append((100, y, 550, y + 40))
+        texts.append(f"L{y}")
+    boxes.append((100, 960, 1100, 1000))
+    texts.append("SUMMARY")
+    regions.append(Region("table", (850, 1140, 1100, 1330), score=0.98))
+    boxes.append((100, 1430, 1100, 1470))
+    texts.append("END")
+
+    page = build_page(
+        "p1", Image.new("L", (1200, 1600), 255), Detections(boxes, texts, texts, set(), regions), _NoCouplets()
+    ).page
+    for a in page.assets:
+        a.cells = [["LATE" if a.box[1] > 1100 else "RIGHT_TABLE" if a.box[0] > 600 else "LEFT_TABLE"]]
+    expected = "R100 R225 R350 R475 R600 RIGHT_TABLE LEFT_TABLE LEFT_HEAD L310 L425 L540 L655 L770 SUMMARY LATE END"
+    plain = " ".join(page.text.split())
+    html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([page])[0]).split())
+    assert plain == expected, plain
+    assert html == expected, html
