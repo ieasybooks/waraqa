@@ -334,6 +334,29 @@ def _q_stack_balance(page: pikepdf.Page) -> tuple[int, int]:
     return prepend_q, append_Q
 
 
+def _allocate_font_key(page: pikepdf.Page, font) -> str:
+    """Attach ``font`` under an unused ``/FGL*`` key without mutating shared font dictionaries."""
+    raw_res = page.obj.get(Name.Resources)
+    if raw_res is None:
+        inherited = _inherited(page.obj, Name.Resources)
+        resources = Dictionary(inherited) if inherited is not None else Dictionary()
+    else:
+        resources = Dictionary(raw_res)
+    raw_fonts = resources.get(Name.Font)
+    fonts = Dictionary(raw_fonts) if raw_fonts is not None else Dictionary()
+
+    existing = {str(k).lstrip("/") for k in fonts}
+    key = FONT_KEY
+    suffix = 1
+    while key in existing:
+        key = f"{FONT_KEY}{suffix}"
+        suffix += 1
+    fonts[Name("/" + key)] = font
+    resources[Name.Font] = fonts
+    page.obj[Name.Resources] = resources
+    return key
+
+
 def _add_text_layer(
     pdf: pikepdf.Pdf,
     page: pikepdf.Page,
@@ -343,22 +366,23 @@ def _add_text_layer(
     font=None,
 ):
     font = font or _glyphless_font(pdf)
-    if Name.Resources not in page.obj:
-        page.obj.Resources = Dictionary()
-    resources = page.obj.Resources
-    if Name.Font not in resources:
-        resources.Font = Dictionary()
-    resources.Font[Name("/" + FONT_KEY)] = font
+    font_key = _allocate_font_key(page, font)
     prepend_q, append_Q = _q_stack_balance(page)
     page.contents_add(Stream(pdf, (b"q\n" * prepend_q)), prepend=True)
     header = ("Q\n" * append_Q) + "q\n0 Tc 0 Tw 0 Ts 100 Tz\n"
-    body = "".join(_run(box, text, mediabox, rotation) for box, text in runs)
+    body = "".join(_run(box, text, mediabox, rotation, font_key=font_key) for box, text in runs)
     content = (header + body + "Q\n").encode()
     page.contents_add(Stream(pdf, content), prepend=False)
     return font
 
 
-def _run(box: list[float], text: str, mediabox: list[float], rotation: int = 0) -> str:
+def _run(
+    box: list[float],
+    text: str,
+    mediabox: list[float],
+    rotation: int = 0,
+    font_key: str = FONT_KEY,
+) -> str:
     """Emit a PDF invisible text run, mapping rotated-image coords back to the original PDF page."""
     x0, y0, x1, y1 = box
     size = max(1.0, (y1 - y0) * 0.85)
@@ -385,7 +409,7 @@ def _run(box: list[float], text: str, mediabox: list[float], rotation: int = 0) 
         py = mb_y1 - y_base
         tm = f"1 0 0 1 {px:.2f} {py:.2f}"
 
-    return f"BT 3 Tr /{FONT_KEY} {size:.2f} Tf {stretch:.2f} Tz {tm} Tm <{hex_text}> Tj ET\n"
+    return f"BT 3 Tr /{font_key} {size:.2f} Tf {stretch:.2f} Tz {tm} Tm <{hex_text}> Tj ET\n"
 
 
 def _glyphless_font(pdf: pikepdf.Pdf):

@@ -1239,3 +1239,53 @@ def test_transparent_page_images_composite_onto_white(tmp_path: Path):
         arr = np.asarray(converted.convert("L"))
         assert arr[5, 5] >= 250, "transparent background must composite to white"
         assert arr[40, 60] <= 15, "opaque ink must stay dark"
+
+
+def test_searchable_pdf_avoids_fgl_font_key_collision(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+
+    src_pdf = tmp_path / "fgl_collision.pdf"
+    with pikepdf.Pdf.new() as doc:
+        _make_pdf_page(doc, 400, 600)
+        page = doc.pages[-1]
+        page.Resources = Dictionary(
+            Font=Dictionary(FGL=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        page.Contents = doc.make_stream(b"BT /FGL 24 Tf 40 500 Td (KEEP_VISIBLE) Tj ET\n")
+        doc.save(src_pdf)
+
+    out_pdf = tmp_path / "out.pdf"
+    page_obj = Page(
+        "p0001",
+        400,
+        600,
+        [Line((40, 260, 220, 290), "OCR_TEXT", "OCR_TEXT", Role.BODY)],
+        [0],
+        [],
+        [],
+        source=Source(str(src_pdf), 0, 1.0, has_text=False, scan=False),
+    )
+    assert write_searchable_pdf([page_obj], tmp_path, out_pdf) == 1
+
+    with pikepdf.open(out_pdf) as out_doc:
+        fonts = out_doc.pages[0].Resources.Font
+        assert str(fonts[Name("/FGL")].BaseFont) == "/Helvetica"
+        assert Name("/FGL1") in fonts
+        assert str(fonts[Name("/FGL1")].BaseFont) == "/GlyphLessFont"
+
+    pdf = pdfium.PdfDocument(out_pdf)
+    try:
+        txt = pdf[0].get_textpage().get_text_bounded()
+        assert "KEEP_VISIBLE" in txt
+        assert "OCR_TEXT" in txt
+        arr = np.asarray(pdf[0].render(scale=1.0).to_pil().convert("L"))
+        # Visible text rendered near y=600-500=100 must remain dark (not erased by glyphless font replacement)
+        assert arr[60:120, 30:240].min() < 100
+    finally:
+        pdf.close()
