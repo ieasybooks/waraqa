@@ -297,16 +297,20 @@ def _is_text_obj_visible(obj) -> bool:
     return True
 
 
-def _text_obj_nonws_count(obj, tp) -> int:
+def _text_obj_nonws_text(obj, tp) -> str:
     n_bytes = int(pdfium_c.FPDFTextObj_GetText(obj, tp, None, 0))
     if n_bytes <= 2:
-        return 0
+        return ""
     buf = (ctypes.c_ushort * (n_bytes // 2))()
     written = int(pdfium_c.FPDFTextObj_GetText(obj, tp, buf, n_bytes))
     if written <= 2:
-        return 0
+        return ""
     text = ctypes.string_at(buf, written - 2).decode("utf-16-le", errors="ignore")
-    return sum(1 for ch in text if not ch.isspace())
+    return "".join(ch for ch in text if not ch.isspace())
+
+
+def _text_obj_nonws_count(obj, tp) -> int:
+    return len(_text_obj_nonws_text(obj, tp))
 
 
 def _page_rect_to_device_box(
@@ -335,31 +339,76 @@ def _obj_ptr(obj) -> int | None:
     return ctypes.cast(obj, ctypes.c_void_p).value if obj else None
 
 
-def _nonws_char_boxes_by_obj(tp) -> dict[int, list[tuple[float, float, float, float]]]:
-    """Group non-whitespace character bounding boxes by their owning PDFium ``FPDF_PAGEOBJECT`` pointer."""
-    by_obj: dict[int, list[tuple[float, float, float, float]]] = {}
+def _nonws_char_boxes(
+    tp,
+) -> tuple[
+    dict[int, list[tuple[float, float, float, float]]] | None,
+    list[tuple[str, tuple[float, float, float, float]]],
+]:
+    """Return ``(by_obj, all_chars)`` for non-whitespace glyphs on ``tp``.
+
+    Uses ``FPDFText_GetTextObject`` when available (PDFium 5.x+) for exact per-object ownership,
+    falling back to bounded ``(char, rect)`` pairs on older PDFium 4.x builds.
+    """
+    get_text_obj = getattr(pdfium_c, "FPDFText_GetTextObject", None)
+    by_obj: dict[int, list[tuple[float, float, float, float]]] | None = {} if get_text_obj is not None else None
+    all_chars: list[tuple[str, tuple[float, float, float, float]]] = []
     left, right, bottom, top = ctypes.c_double(), ctypes.c_double(), ctypes.c_double(), ctypes.c_double()
     for ci in range(tp.count_chars()):
         ucode = int(pdfium_c.FPDFText_GetUnicode(tp, ci))
         if ucode == 0 or chr(ucode).isspace():
             continue
-        owner = pdfium_c.FPDFText_GetTextObject(tp, ci)
-        ptr = _obj_ptr(owner)
-        if ptr is None:
-            continue
         if not pdfium_c.FPDFText_GetCharBox(
             tp, ci, ctypes.byref(left), ctypes.byref(right), ctypes.byref(bottom), ctypes.byref(top)
         ):
             continue
-        by_obj.setdefault(ptr, []).append(
-            (
-                min(left.value, right.value),
-                min(bottom.value, top.value),
-                max(left.value, right.value),
-                max(bottom.value, top.value),
-            )
+        rect = (
+            min(left.value, right.value),
+            min(bottom.value, top.value),
+            max(left.value, right.value),
+            max(bottom.value, top.value),
         )
-    return by_obj
+        if by_obj is not None:
+            owner = get_text_obj(tp, ci)
+            ptr = _obj_ptr(owner)
+            if ptr is None:
+                continue
+            by_obj.setdefault(ptr, []).append(rect)
+        else:
+            all_chars.append((chr(ucode), rect))
+    return by_obj, all_chars
+
+
+def _fallback_own_char_boxes(
+    obj_text: str,
+    obj_rect: tuple[float, float, float, float],
+    all_chars: Sequence[tuple[str, tuple[float, float, float, float]]],
+) -> list[tuple[float, float, float, float]]:
+    """Match an object's glyphs within ``obj_rect`` when ``FPDFText_GetTextObject`` is absent."""
+    if not obj_text:
+        return []
+    n = len(obj_text)
+    page_text = "".join(ch for ch, _ in all_chars)
+    best_slice: list[tuple[float, float, float, float]] | None = None
+    best_hits = 0
+    start = 0
+    while True:
+        idx = page_text.find(obj_text, start)
+        if idx < 0:
+            break
+        rects = [rect for _, rect in all_chars[idx : idx + n]]
+        hits = sum(1 for r in rects if (hit := _intersect_rects(r, obj_rect)) is not None and not _is_empty_rect(hit))
+        if hits > best_hits:
+            best_hits = hits
+            best_slice = rects
+        start = idx + 1
+    if best_slice is not None:
+        return best_slice
+    return [
+        rect
+        for _, rect in all_chars
+        if (hit := _intersect_rects(rect, obj_rect)) is not None and not _is_empty_rect(hit)
+    ]
 
 
 def _rendered_text_diff_mask(
@@ -433,11 +482,15 @@ def _analyze_visible_text(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, 
                     has_unstripped_nonclip = True
         else:
             ih, iw = batch_mask.shape
-            chars_by_obj = _nonws_char_boxes_by_obj(tp)
+            chars_by_obj, all_chars = _nonws_char_boxes(tp)
             for idx, (obj, obj_rect, is_nonclip) in enumerate(ambiguous):
-                raw_chars = _text_obj_nonws_count(obj, tp)
-                ptr = _obj_ptr(obj)
-                own_chars = chars_by_obj.get(ptr, ()) if ptr is not None else ()
+                obj_text = _text_obj_nonws_text(obj, tp)
+                raw_chars = len(obj_text)
+                if chars_by_obj is not None:
+                    ptr = _obj_ptr(obj)
+                    own_chars = chars_by_obj.get(ptr, ()) if ptr is not None else ()
+                else:
+                    own_chars = _fallback_own_char_boxes(obj_text, obj_rect, all_chars)
                 obj_visible = 0
                 if own_chars:
                     overlaps_other = any(
@@ -459,7 +512,6 @@ def _analyze_visible_text(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, 
                             if dx1 <= dx0 or dy1 <= dy0 or not obj_mask[dy0:dy1, dx0:dx1].any():
                                 continue
                             obj_visible += 1
-                            count += 1
                             merged = (
                                 hit
                                 if merged is None
@@ -470,6 +522,8 @@ def _analyze_visible_text(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, 
                                     max(merged[3], hit[3]),
                                 )
                             )
+                        obj_visible = min(obj_visible, raw_chars)
+                        count += obj_visible
                         if merged is not None and merged[2] > merged[0] and merged[3] > merged[1]:
                             boxes.append(merged)
                 if is_nonclip and raw_chars > obj_visible:

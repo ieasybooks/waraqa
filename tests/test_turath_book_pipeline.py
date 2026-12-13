@@ -3242,3 +3242,57 @@ def test_staggered_middle_column_retained_when_outer_columns_align():
         ]
         order = order_page(boxes, texts, 1000, 1400, [Role.BODY] * 15)
         assert [texts[i] for i in order] == texts, (delta, [texts[i] for i in order])
+
+
+def test_visible_text_analysis_falls_back_when_pdfium_lacks_get_text_object(tmp_path: Path, monkeypatch):
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+
+    from waraqa.book import source as src_mod
+
+    real_pdfium_c = src_mod.pdfium_c
+
+    class _CompatPdfiumC:
+        def __getattr__(self, name: str):
+            if name == "FPDFText_GetTextObject":
+                raise AttributeError(name)
+            return getattr(real_pdfium_c, name)
+
+    # 1. Clipped visible heading alone + with overlapping invisible OCR.
+    pdf_path = tmp_path / "clipped_compat.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(400, 600))
+        p.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        p.Contents = doc.make_stream(
+            b"q 10 370 171 43 re W n BT /F1 22 Tf 26 375 Td (WIDE HEADING) Tj ET Q "
+            b"BT /F1 18 Tf 26 375 Td 3 Tr (INVISIBLE STALE OCR) Tj ET"
+        )
+        doc.save(pdf_path)
+
+    # 2. Partially clipped heading (right half only) with overlapping invisible text.
+    part_path = tmp_path / "partial_compat.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(400, 600))
+        p.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        p.Contents = doc.make_stream(
+            b"q 95 370 110 43 re W n BT /F1 22 Tf 26 375 Td (WIDE HEADING) Tj ET Q "
+            b"BT /F1 18 Tf 95 375 Td 3 Tr (INVISIBLE OVERLAP) Tj ET"
+        )
+        doc.save(part_path)
+
+    with pdfium.PdfDocument(pdf_path) as d1, pdfium.PdfDocument(part_path) as d2:
+        expected_full = src_mod._visible_text_char_count(d1[0])
+        expected_part = src_mod._visible_text_char_count(d2[0])
+
+    monkeypatch.setattr(src_mod, "pdfium_c", _CompatPdfiumC())
+    item = next(src_mod.iter_pages(pdf_path))
+    assert item.source is not None and not item.source.has_text
+    with pdfium.PdfDocument(pdf_path) as d1, pdfium.PdfDocument(part_path) as d2:
+        assert src_mod._visible_text_char_count(d1[0]) == expected_full == 11
+        assert src_mod._visible_text_char_count(d2[0]) == expected_part
+        assert 0 < expected_part < 11
