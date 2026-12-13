@@ -109,6 +109,32 @@ def flow_run_metadata(
         prev_h = max(box[3] - box[1], 1)
         prev_heading = is_heading
         prev_side = side
+
+    # If a run starts with leading spanning prose (e.g. a full-width introduction) that overlaps a
+    # subsequent rewound column run on the same spread side while its trailing lines stay disjoint
+    # from that column, separate the leading spanning prefix into its own run so column bounds stay tight.
+    split_runs: list[list[int]] = []
+    for r_idx, run in enumerate(runs):
+        r_side = run_x_spans[r_idx][0]
+        if r_idx + 1 < len(runs) and run_x_spans[r_idx + 1][0] == r_side and len(run) >= 2:
+            nxt_run = runs[r_idx + 1]
+            nxt_x0, nxt_x2 = run_x_spans[r_idx + 1][1], run_x_spans[r_idx + 1][2]
+            nxt_y0 = min(lines[idx].box[1] for idx in nxt_run)
+            cur_y2 = max(lines[idx].box[3] for idx in run)
+            if nxt_y0 < cur_y2:
+                suffix_start = len(run)
+                while suffix_start > 0:
+                    b = lines[run[suffix_start - 1]].box
+                    if min(b[2], nxt_x2) > max(b[0], nxt_x0):
+                        break
+                    suffix_start -= 1
+                if 0 < suffix_start < len(run):
+                    split_runs.append(run[:suffix_start])
+                    split_runs.append(run[suffix_start:])
+                    continue
+        split_runs.append(run)
+    runs = split_runs
+    line_to_run = {idx: r_idx for r_idx, run in enumerate(runs) for idx in run}
     bounds = [
         (
             min(lines[idx].box[0] for idx in run),
@@ -227,6 +253,8 @@ def should_flush_on_run_change(
         return False
     prev_x0, prev_y0, prev_x2 = prev_bounds
     curr_x0, _, curr_x2 = curr_bounds
+    if min(prev_x2, curr_x2) > max(prev_x0, curr_x0):
+        return False
     overlaps_prev = min(asset.box[2], prev_x2) > max(asset.box[0], prev_x0)
     overlaps_curr = min(asset.box[2], curr_x2) > max(asset.box[0], curr_x0)
     if not (overlaps_prev and not overlaps_curr and asset.box[1] >= prev_y0):

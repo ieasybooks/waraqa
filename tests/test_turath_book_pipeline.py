@@ -5984,3 +5984,49 @@ def test_raster_fallback_preserves_words_and_centers_in_horizontally_stretched_h
             sx, sy = src_pos[probe_ch][0]
             ox, oy = out_pos[probe_ch][0]
             assert abs(sx - ox) <= 2.0 and abs(sy - oy) <= 4.0, (label, tz, (sx, sy), (ox, oy))
+
+
+def test_full_width_body_introduction_before_two_columns_preserves_right_table_before_left_anchor():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+
+    class _NoCouplets:
+        def pairs(self, *args, **kwargs):
+            return []
+
+    for mode in ("top-body", "top-heading"):
+        for anchored in (False, True):
+            bs: list[tuple[int, int, int, int]] = []
+            ts: list[str] = []
+            rs: list[Region] = []
+            bs.append((100, 22, 1100, 62))
+            ts.append("INTRO")
+            if mode == "top-heading":
+                rs.append(Region("section_header", (100, 22, 1100, 62), score=0.98))
+            for y in (100, 225, 350, 475, 600):
+                bs.append((650, y, 1100, y + 40))
+                ts.append(f"R{y}")
+            rs.append(Region("table", (650, 700, 1100, 850), score=0.98))
+            rs.append(Region("table", (100, 85, 550, 215), score=0.98))
+            if anchored:
+                bs.append((100, 130, 550, 170))
+                ts.append("LEFT_TABLE")
+            for y in (240, 365, 490, 615, 740):
+                bs.append((100, y, 550, y + 40))
+                ts.append(f"L{y}")
+
+            p = build_page(
+                "p1", Image.new("L", (1200, 1600), 255), Detections(bs, ts, ts, set(), rs), _NoCouplets()
+            ).page
+            for a in p.assets:
+                a.cells = [["RIGHT_TABLE" if a.box[0] > 600 else "LEFT_TABLE"]]
+
+            plain = " ".join(p.text.split())
+            html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([p])[0]).split())
+            expected = ["INTRO", "R600", "RIGHT_TABLE", "LEFT_TABLE", "L240"]
+            for label, out in (("plain", plain), ("html", html)):
+                pos = [out.index(tok) for tok in expected]
+                assert pos == sorted(pos), (mode, anchored, label, out)
