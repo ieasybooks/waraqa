@@ -3131,3 +3131,51 @@ def test_complex_clip_paths_and_text_clips_do_not_suppress_ocr_or_leak_stale_tex
             assert "STALE" not in m_txt and "REAL SCAN" in m_txt, (label, m_txt)
             if expect_heading:
                 assert "HEADING" in m_txt, (label, m_txt)
+
+
+def test_heading_only_runs_do_not_flush_unanchored_assets_before_body_columns():
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+    from waraqa.book.render import BookRenderer
+
+    class _NoCouplets:
+        def pairs(self, *_args):
+            return []
+
+    boxes = [
+        (650, 100, 1100, 140),
+        (650, 300, 1100, 340),
+        (650, 500, 1100, 540),
+        (40, 100, 500, 140),
+        (40, 200, 500, 240),
+        (40, 480, 500, 520),
+    ]
+    texts = ["R1", "R2", "R3", "L1", "L2", "L3"]
+    for label in ("picture", "table"):
+        for what, extra in (
+            ("none", []),
+            ("center", [(450, 20, 740, 70)]),
+            ("spanning", [(100, 30, 1100, 70)]),
+        ):
+            ts = texts + ["TITLE"] * len(extra)
+            regions = [Region(label, (30, 260, 510, 340), score=0.9)] + [
+                Region("section_header", box, score=0.9) for box in extra
+            ]
+            page = build_page(
+                "p1",
+                Image.new("L", (1200, 1600), 255),
+                Detections(boxes + extra, ts, ts, set(), regions),
+                _NoCouplets(),
+            ).page
+            html = BookRenderer().render([page])[0]
+            assert html.index("L2") < html.index("<figure>") < html.index("L3"), (label, what, html)
+            if extra:
+                assert html.index("TITLE") < html.index("R1") < html.index("<figure>"), (label, what, html)
+            if label == "table":
+                page.assets[0].cells = [["CELL"]]
+                expected_lines = (["TITLE"] if extra else []) + ["R1", "R2", "R3", "L1", "L2", "CELL", "L3"]
+                assert page.text.splitlines() == expected_lines, (what, page.text)
+                table_html = BookRenderer().render([page])[0]
+                assert table_html.index("L2") < table_html.index("<table>") < table_html.index("L3"), (what, table_html)

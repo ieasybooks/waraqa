@@ -166,7 +166,7 @@ class BookRenderer:
             and lines[i].role not in OUT_OF_FLOW
             and lines[i].role not in (Role.MARGINALIA, Role.FOOTNOTE, Role.MATN)
         ]
-        line_to_run, run_bounds = flow_run_metadata(p.order, lines, flow_indices)
+        line_to_run, run_bounds, run_is_heading = flow_run_metadata(p.order, lines, flow_indices)
         flow_pos = {idx: pos for pos, idx in enumerate(flow_indices)}
         flow_boxes = [lines[idx].box for idx in flow_indices]
         prev_run: int | None = None
@@ -234,9 +234,14 @@ class BookRenderer:
 
             curr_run = line_to_run[i]
             if prev_run is not None and curr_run != prev_run:
+                future_runs = [run_bounds[r] for r in range(curr_run + 1, len(run_bounds)) if not run_is_heading[r]]
                 for k in unanchored:
                     if k not in emitted_assets and should_flush_on_run_change(
-                        p.assets[k], run_bounds[prev_run], run_bounds[curr_run]
+                        p.assets[k],
+                        run_bounds[prev_run],
+                        run_bounds[curr_run],
+                        prev_is_heading=run_is_heading[prev_run],
+                        future_bounds=future_runs,
                     ):
                         emit_asset(k)
             prev_run = curr_run

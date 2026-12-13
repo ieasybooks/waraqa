@@ -43,10 +43,11 @@ def flow_run_metadata(
     order: Sequence[int],
     lines: Sequence[Line],
     flow_indices: Sequence[int],
-) -> tuple[dict[int, int], list[tuple[int, int, int]]]:
-    """Group flowing line indices into monotonic-y runs returning ``(line_to_run, run_bounds)``.
+) -> tuple[dict[int, int], list[tuple[int, int, int]], list[bool]]:
+    """Group flowing line indices into monotonic-y runs returning ``(line_to_run, run_bounds, run_is_heading)``.
 
-    Each element in ``run_bounds`` is ``(min_x0, min_y0, max_x2)`` for that run.
+    Each element in ``run_bounds`` is ``(min_x0, min_y0, max_x2)`` for that run, and
+    ``run_is_heading[r]`` is ``True`` when every line in run ``r`` has role ``Role.HEADING``.
     """
     line_to_run: dict[int, int] = {}
     runs: list[list[int]] = []
@@ -72,7 +73,8 @@ def flow_run_metadata(
         )
         for run in runs
     ]
-    return line_to_run, bounds
+    is_heading_run = [all(lines[idx].role == Role.HEADING for idx in run) for run in runs]
+    return line_to_run, bounds, is_heading_run
 
 
 def should_emit_unanchored(
@@ -92,13 +94,22 @@ def should_flush_on_run_change(
     asset: Asset,
     prev_bounds: tuple[int, int, int],
     curr_bounds: tuple[int, int, int],
+    *,
+    prev_is_heading: bool = False,
+    future_bounds: Sequence[tuple[int, int, int]] = (),
 ) -> bool:
     """Return True when an unanchored asset belongs at the bottom of the finishing column/run."""
+    if prev_is_heading:
+        return False
     prev_x0, prev_y0, prev_x2 = prev_bounds
     curr_x0, _, curr_x2 = curr_bounds
     overlaps_prev = min(asset.box[2], prev_x2) > max(asset.box[0], prev_x0)
     overlaps_curr = min(asset.box[2], curr_x2) > max(asset.box[0], curr_x0)
-    return overlaps_prev and not overlaps_curr and asset.box[1] >= prev_y0
+    if not (overlaps_prev and not overlaps_curr and asset.box[1] >= prev_y0):
+        return False
+    return not any(
+        min(asset.box[2], fx2) > max(asset.box[0], fx0) and fy0 <= asset.box[1] for fx0, fy0, fx2 in future_bounds
+    )
 
 
 @dataclass
@@ -186,7 +197,7 @@ class Page:
             and self.lines[i].role not in (Role.HEADER, Role.MATN, Role.MARGINALIA, Role.FOOTNOTE, Role.PAGE_NUMBER)
             and self.lines[i].text.strip()
         ]
-        line_to_run, run_bounds = flow_run_metadata(order, self.lines, flow_indices)
+        line_to_run, run_bounds, run_is_heading = flow_run_metadata(order, self.lines, flow_indices)
         flow_pos = {idx: pos for pos, idx in enumerate(flow_indices)}
         flow_boxes = [self.lines[idx].box for idx in flow_indices]
         prev_run: int | None = None
@@ -223,9 +234,14 @@ class Page:
             elif line.role not in (Role.HEADER, Role.MATN):
                 curr_run = line_to_run[i]
                 if prev_run is not None and curr_run != prev_run:
+                    future_runs = [run_bounds[r] for r in range(curr_run + 1, len(run_bounds)) if not run_is_heading[r]]
                     for k in unanchored:
                         if k not in emitted and should_flush_on_run_change(
-                            tables[k], run_bounds[prev_run], run_bounds[curr_run]
+                            tables[k],
+                            run_bounds[prev_run],
+                            run_bounds[curr_run],
+                            prev_is_heading=run_is_heading[prev_run],
+                            future_bounds=future_runs,
                         ):
                             _emit_table(k)
                 prev_run = curr_run
