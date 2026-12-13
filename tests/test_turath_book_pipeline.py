@@ -1840,3 +1840,79 @@ def test_numeric_table_cells_near_content_edges_are_not_classified_as_page_numbe
     res_pn = layout(boxes_with_pn, texts_with_pn, 1000, 1200, hints=hints)
     assert res_pn.roles[4] == Role.TABLE
     assert res_pn.roles[5] == Role.PAGE_NUMBER
+
+
+def test_epub_renderer_avoids_empty_page1_chunk_and_splits_noncontiguous_pdf_pages(tmp_path: Path):
+    import zipfile
+
+    from waraqa.book.epub import write_epub
+    from waraqa.book.page import Source
+    from waraqa.book.render import BookRenderer
+    from waraqa.book.toc import table_of_contents
+
+    # 1. Cross-page paragraph starting on page 1 and continuing onto page 2 must not leave chunk 0 empty.
+    p1 = Page(
+        "p0001",
+        600,
+        800,
+        [Line((40, 100, 560, 130), "بداية فقرة طويلة من الصفحة الأولى", "", Role.BODY, start=True)],
+        [0],
+        [],
+        [],
+        source=Source("book.pdf", 0, 1.0, False, True),
+    )
+    p2 = Page(
+        "p0002",
+        600,
+        800,
+        [
+            Line((40, 100, 560, 130), "وتكملتها في الصفحة الثانية.", "", Role.BODY, start=False),
+            Line((40, 200, 560, 230), "فقرة جديدة مستقلة في الصفحة الثانية.", "", Role.BODY, start=True),
+        ],
+        [0, 1],
+        [],
+        [],
+        source=Source("book.pdf", 1, 1.0, False, True),
+    )
+    r = BookRenderer()
+    chunks = r.render([p1, p2])
+    assert len(chunks) == 2
+    assert all(c.strip() for c in chunks)
+    assert "بداية فقرة طويلة" in chunks[0] and "وتكملتها في الصفحة الثانية." in chunks[0]
+    assert "فقرة جديدة مستقلة" in chunks[1]
+
+    epub_path = tmp_path / "book.epub"
+    write_epub(epub_path, "كتاب", chunks, table_of_contents(r.headings, len(chunks)), {})
+    with zipfile.ZipFile(epub_path) as z:
+        assert "بداية فقرة طويلة" in z.read("OEBPS/p0000.xhtml").decode("utf-8")
+
+    # 2. When page 2 ONLY finishes page 1's paragraph, no trailing empty XHTML chunk is emitted.
+    p2_only_cont = Page(
+        "p0002",
+        600,
+        800,
+        [Line((40, 100, 560, 130), "نهاية الفقرة فقط.", "", Role.BODY, start=False)],
+        [0],
+        [],
+        [],
+        source=Source("book.pdf", 1, 1.0, False, True),
+    )
+    chunks_compact = BookRenderer().render([p1, p2_only_cont])
+    assert len(chunks_compact) == 1
+    assert "بداية فقرة طويلة" in chunks_compact[0] and "نهاية الفقرة فقط." in chunks_compact[0]
+
+    # 3. Noncontiguous pages (--pages 1,30) from the SAME PDF must never merge into one paragraph.
+    p30 = Page(
+        "p0002",
+        600,
+        800,
+        [Line((40, 100, 560, 130), "سطر من الصفحة الثلاثين لا يتصل بالأولى.", "", Role.BODY, start=False)],
+        [0],
+        [],
+        [],
+        source=Source("book.pdf", 29, 1.0, False, True),
+    )
+    chunks_gap = BookRenderer().render([p1, p30])
+    assert len(chunks_gap) == 2
+    assert "بداية فقرة طويلة" in chunks_gap[0] and "الثلاثين" not in chunks_gap[0]
+    assert "الثلاثين" in chunks_gap[1] and "بداية فقرة طويلة" not in chunks_gap[1]

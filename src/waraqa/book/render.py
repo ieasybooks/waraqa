@@ -52,6 +52,7 @@ class _Flow:
 
     para: list[str] = field(default_factory=list)
     para_class: str = ""
+    para_chunk: int | None = None
     matn: list[str] = field(default_factory=list)
     margins: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
@@ -64,23 +65,44 @@ class BookRenderer:
         self.chunks: list[str] = []
         self._flow = _Flow()
         self._source: str | None = None
+        self._page_index: int | None = None
 
     def render(self, pages: Sequence[Page]) -> list[str]:
         for page in pages:
             source = page.source.pdf if page.source else None
-            if self.chunks and source != self._source:
+            page_index = page.source.index if page.source else None
+            discontinuous = source != self._source or (
+                source is not None and self._page_index is not None and page_index != self._page_index + 1
+            )
+            if self.chunks and discontinuous:
                 self._close()
             self._source = source
+            self._page_index = page_index
             self.chunks.append(self._page(page))
             if self.page_breaks:
                 self._close()
         self._close()
+        if not self.page_breaks and len(self.chunks) > 1:
+            self._compact_empty_chunks()
         return self.chunks
 
+    def _compact_empty_chunks(self) -> None:
+        kept_indices = [idx for idx, chunk in enumerate(self.chunks) if chunk.strip()]
+        if not kept_indices or len(kept_indices) == len(self.chunks):
+            return
+        remap = {old: new for new, old in enumerate(kept_indices)}
+        self.chunks = [self.chunks[idx] for idx in kept_indices]
+        for heading in self.headings:
+            if heading.chunk in remap:
+                heading.chunk = remap[heading.chunk]
+
     def _close(self) -> None:
+        owner = self._flow.para_chunk
         tail = self._flush_all()
-        if self.chunks and tail:
-            self.chunks[-1] = "\n".join(part for part in (self.chunks[-1], *tail) if part)
+        if not (self.chunks and tail):
+            return
+        target = owner if owner is not None and owner < len(self.chunks) and not self.chunks[owner].strip() else -1
+        self.chunks[target] = "\n".join(part for part in (self.chunks[target], *tail) if part)
 
     def _flush_matn(self) -> list[str]:
         f = self._flow
@@ -96,7 +118,7 @@ class BookRenderer:
             return []
         cls = f' class="{f.para_class}"' if f.para_class else ""
         html = f"<p{cls}>{escape(' '.join(f.para))}</p>"
-        f.para, f.para_class = [], ""
+        f.para, f.para_class, f.para_chunk = [], "", None
         return [html]
 
     def _flush_parts(self) -> list[str]:
@@ -125,7 +147,14 @@ class BookRenderer:
         done: set[int] = set()
 
         def flush() -> None:
-            out.extend(self._flush_parts())
+            owner = self._flow.para_chunk
+            parts = self._flush_parts()
+            if not parts:
+                return
+            if owner is not None and owner < len(self.chunks) and not self.chunks[owner].strip():
+                self.chunks[owner] = "\n".join(parts)
+            else:
+                out.extend(parts)
 
         code: list[str] = []
 
@@ -183,6 +212,8 @@ class BookRenderer:
                 para_class = "sharh" if line.role == Role.SHARH or (has_matn and line.role == Role.BODY) else ""
                 if line.start or line.role == Role.CAPTION or (self._flow.para and self._flow.para_class != para_class):
                     flush()
+                if not self._flow.para:
+                    self._flow.para_chunk = len(self.chunks)
                 self._flow.para_class = para_class
                 self._flow.para.append(line.text)
 
