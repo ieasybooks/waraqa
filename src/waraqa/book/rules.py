@@ -623,6 +623,27 @@ def _flow_runs(
     return [(run, min(boxes[flow[p]][0] for p in run), max(boxes[flow[p]][2] for p in run)) for run in runs]
 
 
+def _section_starts(
+    cur_runs: Sequence[tuple[list[int], float, float]],
+    flow: Sequence[int],
+    boxes: Boxes,
+    roles: Mapping[int, Role],
+) -> tuple[list[int], list[float], list[bool]]:
+    """Partition flow runs into vertical sections at full-page section headings."""
+    run_y0 = [min(boxes[flow[p]][1] for p in run) for run, _, _ in cur_runs]
+    run_is_heading = [all(roles.get(flow[p]) == Role.HEADING for p in run) for run, _, _ in cur_runs]
+    section_starts = [0]
+    for r_idx in range(1, len(cur_runs)):
+        if not run_is_heading[r_idx]:
+            continue
+        if run_is_heading[r_idx - 1] and section_starts[-1] == r_idx - 1:
+            continue
+        hy = run_y0[r_idx]
+        if all(run_y0[j] < hy for j in range(r_idx)) and all(run_y0[j] >= hy for j in range(r_idx + 1, len(cur_runs))):
+            section_starts.append(r_idx)
+    return section_starts, run_y0, run_is_heading
+
+
 def _insert_out_of_flow_blocks(
     flow: list[int],
     kind_ids: list[int],
@@ -651,72 +672,74 @@ def _insert_out_of_flow_blocks(
     else:
         ordered_groups = [kind_ids]
 
-    for group in ordered_groups:
-        for block in _split_vertical_blocks(group, boxes, hm):
-            seq = [i for row in rows(block, boxes, hm) for i in sorted(row, key=lambda i: -boxes[i][2])]
-            y0 = min(boxes[i][1] for i in block)
-            bx0 = min(boxes[i][0] for i in block)
-            bx2 = max(boxes[i][2] for i in block)
-            cur_runs = _flow_runs(flow, boxes, roles)
-            run_y0 = [min(boxes[flow[p]][1] for p in run) for run, _, _ in cur_runs]
-            run_is_heading = [all(roles.get(flow[p]) == Role.HEADING for p in run) for run, _, _ in cur_runs]
-            if cur_runs and run_is_heading[0] and y0 < run_y0[0]:
-                flow[0:0] = seq
-                continue
-            # Partition runs into vertical sections at full-page section headings (headings
-            # strictly below every preceding run and at/above every following run).
-            section_starts = [0]
-            for r_idx in range(1, len(cur_runs)):
-                if not run_is_heading[r_idx]:
-                    continue
-                if run_is_heading[r_idx - 1] and section_starts[-1] == r_idx - 1:
-                    continue
-                hy = run_y0[r_idx]
-                if all(run_y0[j] < hy for j in range(r_idx)) and all(
-                    run_y0[j] >= hy for j in range(r_idx + 1, len(cur_runs))
-                ):
-                    section_starts.append(r_idx)
-            sec_idx = 0
-            for s in range(1, len(section_starts)):
-                if y0 >= run_y0[section_starts[s]]:
-                    sec_idx = s
-                else:
-                    break
-            sec_lo = section_starts[sec_idx]
-            sec_hi = section_starts[sec_idx + 1] if sec_idx + 1 < len(section_starts) else len(cur_runs)
-            sec_runs = cur_runs[sec_lo:sec_hi]
+    init_starts, init_run_y0, init_is_heading = _section_starts(runs, flow, boxes, roles)
+    section_breaks = [init_run_y0[s] for s in init_starts[1:]]
+    if runs and init_is_heading[0] and all(init_run_y0[j] >= init_run_y0[0] for j in range(1, len(runs))):
+        section_breaks.insert(0, init_run_y0[0])
 
-            non_heading_matching = [
-                run
-                for offset, (run, rx0, rx2) in enumerate(sec_runs)
-                if min(bx2, rx2) > max(bx0, rx0) and not run_is_heading[sec_lo + offset]
-            ]
-            matching_runs = non_heading_matching or [run for run, rx0, rx2 in sec_runs if min(bx2, rx2) > max(bx0, rx0)]
-            if len(matching_runs) > 1:
-                # Prefer runs whose individual lines actually overlap the block horizontally (so an
-                # unhinted full-width line at the top/bottom of one run cannot steal another column's block).
-                narrow_matches = [
+    for group in ordered_groups:
+        sec_buckets: dict[int, list[int]] = {}
+        for i in group:
+            sec_key = sum(1 for hy in section_breaks if boxes[i][1] >= hy)
+            sec_buckets.setdefault(sec_key, []).append(i)
+        for sec_key in sorted(sec_buckets):
+            for block in _split_vertical_blocks(sec_buckets[sec_key], boxes, hm):
+                seq = [i for row in rows(block, boxes, hm) for i in sorted(row, key=lambda i: -boxes[i][2])]
+                y0 = min(boxes[i][1] for i in block)
+                bx0 = min(boxes[i][0] for i in block)
+                bx2 = max(boxes[i][2] for i in block)
+                cur_runs = _flow_runs(flow, boxes, roles)
+                section_starts, run_y0, run_is_heading = _section_starts(cur_runs, flow, boxes, roles)
+                if cur_runs and run_is_heading[0] and y0 < run_y0[0]:
+                    flow[0:0] = seq
+                    continue
+                sec_idx = 0
+                for s in range(1, len(section_starts)):
+                    if y0 >= run_y0[section_starts[s]]:
+                        sec_idx = s
+                    else:
+                        break
+                sec_lo = section_starts[sec_idx]
+                sec_hi = section_starts[sec_idx + 1] if sec_idx + 1 < len(section_starts) else len(cur_runs)
+                sec_runs = cur_runs[sec_lo:sec_hi]
+
+                non_heading_matching = [
                     run
-                    for run in matching_runs
-                    if sum(1 for p in run if min(bx2, boxes[flow[p]][2]) > max(bx0, boxes[flow[p]][0])) > len(run) / 2
+                    for offset, (run, rx0, rx2) in enumerate(sec_runs)
+                    if min(bx2, rx2) > max(bx0, rx0) and not run_is_heading[sec_lo + offset]
                 ]
-                if narrow_matches:
-                    matching_runs = narrow_matches
-            if matching_runs:
-                at = next(
-                    (
-                        pos
+                matching_runs = non_heading_matching or [
+                    run for run, rx0, rx2 in sec_runs if min(bx2, rx2) > max(bx0, rx0)
+                ]
+                if len(matching_runs) > 1:
+                    # Prefer runs whose individual lines actually overlap the block horizontally (so an
+                    # unhinted full-width line at the top/bottom of one run cannot steal another column's block).
+                    narrow_matches = [
+                        run
                         for run in matching_runs
-                        for pos in run
-                        if boxes[flow[pos]][1] > y0 and roles[flow[pos]] != Role.CAPTION
-                    ),
-                    matching_runs[-1][-1] + 1,
-                )
-            elif sec_runs:
-                at = sec_runs[-1][0][-1] + 1
-            else:
-                at = next((k for k, i in enumerate(flow) if boxes[i][1] > y0 and roles[i] != Role.CAPTION), len(flow))
-            flow[at:at] = seq
+                        if sum(1 for p in run if min(bx2, boxes[flow[p]][2]) > max(bx0, boxes[flow[p]][0]))
+                        > len(run) / 2
+                    ]
+                    if narrow_matches:
+                        matching_runs = narrow_matches
+                if matching_runs:
+                    at = next(
+                        (
+                            pos
+                            for run in matching_runs
+                            for pos in run
+                            if boxes[flow[pos]][1] > y0 and roles[flow[pos]] != Role.CAPTION
+                        ),
+                        matching_runs[-1][-1] + 1,
+                    )
+                elif sec_runs:
+                    at = sec_runs[-1][0][-1] + 1
+                else:
+                    at = next(
+                        (k for k, i in enumerate(flow) if boxes[i][1] > y0 and roles[i] != Role.CAPTION),
+                        len(flow),
+                    )
+                flow[at:at] = seq
 
 
 def _order(ids, boxes, texts, roles, pairs, hm) -> list[int]:

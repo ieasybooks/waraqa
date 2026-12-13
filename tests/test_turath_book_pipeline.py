@@ -3373,3 +3373,52 @@ def test_text_covered_by_later_opaque_scan_or_path_does_not_suppress_fresh_ocr(t
     with pdfium.PdfDocument(path_cover) as d:
         assert src_mod._visible_text_char_count(d[0]) == 0
         assert src_mod._has_unstripped_invisible_text(d[0]) is True
+
+
+def test_adjacent_tables_and_figures_across_section_heading_do_not_merge():
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+
+    class _NoCouplets:
+        def pairs(self, *_a):
+            return []
+
+    for label in ("table", "picture"):
+        for x in (40, 680):
+            boxes: list[tuple[int, int, int, int]] = []
+            texts: list[str] = []
+            regions: list[Region] = []
+            for n, t in enumerate((0, 600)):
+                boxes.append((100, 25 + t, 1100, 70 + t))
+                texts.append(f"HEAD{n}")
+                regions.append(Region("section_header", boxes[-1], score=0.9))
+                for col_x, tag in ((680, "R"), (40, "L")):
+                    for y in (145, 240, 380):
+                        boxes.append((col_x, t + y, col_x + 450, t + y + 40))
+                        texts.append(f"{tag}{n}-{y}")
+            for idx, y in enumerate((535, 685)):
+                boxes.append((x, y, x + 400, y + 40))
+                texts.append(f"CELL{idx}")
+                regions.append(Region(label, (x - 2, y - 3, x + 420, y + 43), score=0.9))
+            pg = build_page(
+                "p1",
+                Image.new("L", (1200, 1600), 255),
+                Detections(boxes, texts, texts, set(), regions),
+                _NoCouplets(),
+            ).page
+            if label == "table":
+                for k, a in enumerate(pg.assets):
+                    if not a.cells:
+                        a.cells = [[f"CELL{k}"]]
+                tokens = pg.text.split()
+                assert tokens.index("CELL0") < tokens.index("HEAD1") < tokens.index("CELL1"), (label, x, tokens)
+            html = BookRenderer().render([pg])[0]
+            h1_pos = html.index("HEAD1")
+            if label == "table":
+                assert html.index("CELL0") < h1_pos < html.index("CELL1"), (label, x, html)
+            else:
+                first_fig = html.index("<figure>")
+                second_fig = html.index("<figure>", first_fig + 1)
+                assert first_fig < h1_pos < second_fig, (label, x, html)
