@@ -89,6 +89,10 @@ class LineEvalReport:
 
 
 def evaluate_line_predictions(preds: list[str], truths: list[str], elapsed_sec: float = 0.0) -> LineEvalReport:
+    if not truths:
+        raise ValueError("truths must be non-empty")
+    if len(preds) != len(truths):
+        raise ValueError(f"prediction count ({len(preds)}) does not match truth count ({len(truths)})")
     strict_err = strict_tot = 0
     wer_err = wer_tot = 0
     nodiac_err = nodiac_tot = 0
@@ -301,8 +305,8 @@ def cmd_pages(args: argparse.Namespace) -> int:
             lines[i]["text"] for i in order if lines[i]["role"] not in ("header", "pagenum", "other", "figure_text")
         )
         truth_text = truth_file.read_text(encoding="utf-8")
-        p_norm = base_text(pred_text) if args.base_only else normalize_label(pred_text)
-        t_norm = base_text(truth_text) if args.base_only else normalize_label(truth_text)
+        p_norm = " ".join((base_text(pred_text) if args.base_only else normalize_label(pred_text)).split())
+        t_norm = " ".join((base_text(truth_text) if args.base_only else normalize_label(truth_text)).split())
         err += edit_distance(p_norm, t_norm)
         tot += len(t_norm)
         n += 1

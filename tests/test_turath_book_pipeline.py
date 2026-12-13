@@ -2030,3 +2030,39 @@ def test_benchmark_pages_isolates_source_vs_artifact_namespaces_and_rejects_dupl
     (truth_alias / "alias_b.txt").write_text("نص واحد\n", encoding="utf-8")
     assert benchmark.main(["pages", "--pred-dir", str(out_alias), "--truth-dir", str(truth_alias)]) == 1
     assert "Duplicate prediction mappings" in capsys.readouterr().err
+
+
+def test_benchmark_symmetric_whitespace_and_line_prediction_length_guard(tmp_path: Path, capsys):
+    import pytest
+
+    from eval import benchmark
+    from waraqa.book.convert import build_outputs
+
+    # 1. Exact multiline Page.text truth must score 0.00% strict page error (no newline vs space penalty).
+    page = Page(
+        "p0001",
+        600,
+        800,
+        [
+            Line((40, 60, 560, 90), "السطر الأول من الصفحة", "", Role.BODY, start=True),
+            Line((40, 110, 560, 140), "السطر الثاني من الصفحة", "", Role.BODY, start=False),
+            Line((40, 160, 560, 190), "السطر الثالث من الصفحة", "", Role.BODY, start=False),
+        ],
+        [0, 1, 2],
+        [],
+        [],
+        source_name="multi",
+    )
+    out_dir = tmp_path / "out"
+    build_outputs([page], out_dir, "اختبار")
+    truth_dir = tmp_path / "truth"
+    truth_dir.mkdir()
+    (truth_dir / "multi.txt").write_text(page.text + "\n", encoding="utf-8")
+    assert benchmark.main(["pages", "--pred-dir", str(out_dir), "--truth-dir", str(truth_dir)]) == 0
+    assert "Page error: 0.00%" in capsys.readouterr().out
+
+    # 2. evaluate_line_predictions rejects empty or mismatched-length lists instead of reporting 0% CER.
+    with pytest.raises(ValueError, match="does not match"):
+        benchmark.evaluate_line_predictions([], ["بِسْمِ اللَّهِ"])
+    with pytest.raises(ValueError, match="non-empty"):
+        benchmark.evaluate_line_predictions([], [])
