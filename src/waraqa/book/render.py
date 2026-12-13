@@ -20,6 +20,7 @@ from .page import (
     Asset,
     Line,
     Page,
+    _x_overlaps,
     flow_run_metadata,
     flow_run_section_end_ys,
     plan_inline_assets,
@@ -218,18 +219,63 @@ class BookRenderer:
             flush()
             out.append(_asset_html(p.assets[k], lines))
 
+        flow_seen = 0
+        active_side: int | None = None
+
+        def _flush_side_unanchored_before_note(curr_side: int, note_y0: int) -> None:
+            future_boxes = [
+                flow_boxes[j]
+                for j in range(flow_seen, len(flow_boxes))
+                if flow_sides[j] == curr_side and flow_indices[j] not in done
+            ]
+            if not future_boxes:
+                for k in unanchored:
+                    if k not in emitted_assets and asset_sides[k] == curr_side:
+                        emit_asset(k)
+            else:
+                for k in unanchored:
+                    if (
+                        k not in emitted_assets
+                        and asset_sides[k] == curr_side
+                        and p.assets[k].box[1] < note_y0
+                        and not any(_x_overlaps(p.assets[k].box, fb) for fb in future_boxes)
+                    ):
+                        emit_asset(k)
+
+        def _switch_side(next_side: int) -> None:
+            nonlocal active_side, seen_side_note
+            if active_side is not None and active_side != next_side:
+                if seen_side_note:
+                    close_code()
+                    flush()
+                    seen_side_note = False
+                for k in unanchored:
+                    if k not in emitted_assets and asset_sides[k] == active_side:
+                        emit_asset(k)
+            elif active_side is None and next_side > 0:
+                for k in unanchored:
+                    if k not in emitted_assets and asset_sides[k] < next_side:
+                        emit_asset(k)
+            active_side = next_side
+
         for i in p.order:
             if i in anchored:
                 for k in anchored[i]:
-                    emit_asset(k)
+                    if k not in emitted_assets:
+                        _switch_side(asset_sides[k])
+                        emit_asset(k)
             line = lines[i]
             if i in done or i in in_asset or i in caption_of or line.role in OUT_OF_FLOW:
                 continue
+            curr_side = line_sides[i]
+            _switch_side(curr_side)
             if line.role == Role.MARGINALIA:
+                _flush_side_unanchored_before_note(curr_side, line.box[1])
                 self._margin(line)
                 seen_side_note = True
                 continue
             if line.role == Role.FOOTNOTE:
+                _flush_side_unanchored_before_note(curr_side, line.box[1])
                 self._note(line)
                 seen_side_note = True
                 continue
@@ -250,7 +296,6 @@ class BookRenderer:
             if self._flow.matn:
                 out.extend(self._flush_matn())
 
-            curr_side = line_sides[i]
             curr_run = line_to_run[i]
             if prev_run is not None and curr_run != prev_run:
                 prev_side = run_sides[prev_run]
@@ -279,8 +324,11 @@ class BookRenderer:
                         ):
                             emit_asset(k)
             prev_run = curr_run
+            flow_seen = max(flow_seen, flow_pos[i] + 1)
             future_boxes = [
-                flow_boxes[j] for j in range(flow_pos[i] + 1, len(flow_boxes)) if flow_sides[j] == curr_side
+                flow_boxes[j]
+                for j in range(flow_seen, len(flow_boxes))
+                if flow_sides[j] == curr_side and flow_indices[j] not in done
             ]
             for k in unanchored:
                 if (

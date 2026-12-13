@@ -332,19 +332,40 @@ class Page:
                     out.append(joined)
 
         flow_seen = 0
+        active_side: int | None = None
+
+        def _switch_side(next_side: int) -> None:
+            nonlocal active_side
+            if active_side is not None and active_side != next_side:
+                for k in unanchored:
+                    if k not in emitted and table_sides[k] == active_side:
+                        _emit_table(k)
+            elif active_side is None and next_side > 0:
+                for k in unanchored:
+                    if k not in emitted and table_sides[k] < next_side:
+                        _emit_table(k)
+            active_side = next_side
+
         for i in order:
             if i in anchored:
                 for k in anchored[i]:
-                    _emit_table(k)
+                    if k not in emitted:
+                        _switch_side(table_sides[k])
+                        _emit_table(k)
             if i in done:
                 continue
             line = self.lines[i]
             if line.role in skip or not line.text.strip():
                 continue
             curr_side = line_sides[i]
+            _switch_side(curr_side)
             if line.role in (Role.MARGINALIA, Role.FOOTNOTE, Role.PAGE_NUMBER):
                 # Never flush tables across spread sides or prematurely before overlapping flow text.
-                future_boxes = [flow_boxes[j] for j in range(flow_seen, len(flow_boxes)) if flow_sides[j] == curr_side]
+                future_boxes = [
+                    flow_boxes[j]
+                    for j in range(flow_seen, len(flow_boxes))
+                    if flow_sides[j] == curr_side and flow_indices[j] not in done
+                ]
                 if not future_boxes:
                     for k in unanchored:
                         if table_sides[k] == curr_side:
@@ -354,6 +375,7 @@ class Page:
                         if (
                             k not in emitted
                             and table_sides[k] == curr_side
+                            and tables[k].box[1] < line.box[1]
                             and not any(_x_overlaps(tables[k].box, fb) for fb in future_boxes)
                         ):
                             _emit_table(k)
@@ -386,8 +408,12 @@ class Page:
                             ):
                                 _emit_table(k)
                 prev_run = curr_run
-                flow_seen = flow_pos[i] + 1
-                future_boxes = [flow_boxes[j] for j in range(flow_seen, len(flow_boxes)) if flow_sides[j] == curr_side]
+                flow_seen = max(flow_seen, flow_pos[i] + 1)
+                future_boxes = [
+                    flow_boxes[j]
+                    for j in range(flow_seen, len(flow_boxes))
+                    if flow_sides[j] == curr_side and flow_indices[j] not in done
+                ]
                 for k in unanchored:
                     if (
                         k not in emitted

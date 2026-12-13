@@ -4167,3 +4167,77 @@ def test_raster_fallback_preserves_verified_visible_native_text_and_suppresses_o
         assert "HIDDEN OCR" not in txt, (out_pdf.name, txt)
         assert "BAD OCR" not in txt, (out_pdf.name, txt)
         assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0
+
+
+def test_spread_right_leaf_assets_stay_before_left_matn_anchored_assets_and_consistent_with_notes():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+    from waraqa.book.render import BookRenderer
+
+    class _NoCouplets:
+        def pairs(self, *_args):
+            return []
+
+    def _run_case(label: str, left_first: str | None, right_end: str | None = None, *, only_matn: bool = False):
+        boxes: list[tuple[int, int, int, int]] = []
+        texts: list[str] = []
+        regions: list[Region] = []
+
+        def _add(x: int, y: int, tag: str, role: str | None = None) -> None:
+            box = (x, y, x + 900, y + 40)
+            boxes.append(box)
+            texts.append(tag)
+            if role:
+                regions.append(Region(role, box, 0.98))
+
+        for y in (130, 240, 410, 690, 900):
+            _add(1340, y, f"R{y}", "matn" if only_matn else None)
+        if right_end:
+            _add(1340, 1370, "R_NOTE", right_end)
+        regions.append(Region(label, (1340, 980, 2240, 1160), 0.98))
+        if left_first in ("matn", "section_header"):
+            _add(100, 83, "L_TOP", left_first)
+        if left_first in ("table", "picture"):
+            _add(100, 83, "L_TOP")
+            regions.append(Region(left_first, (90, 50, 1010, 180), 0.98))
+        for y in (215, 335, 550, 750, 900):
+            _add(100, y, f"L{y}")
+        pg = build_page(
+            "p1", Image.new("L", (2400, 1600), 255), Detections(boxes, texts, texts, set(), regions), _NoCouplets()
+        ).page
+        for asset in pg.assets:
+            if asset.label == "table" and not asset.cells:
+                asset.cells = [["R_TBL" if asset.box[0] > 1200 else "L_TOP"]]
+        html = BookRenderer().render([pg])[0]
+        html_tokens = " ".join(re.sub("<[^>]+>", " ", html.replace("<figure>", " IMAGE ")).split())
+        return " ".join(pg.text.split()), html_tokens
+
+    # Right-page unanchored table or picture must stay before left-page matn, anchored table, or body.
+    for left_first in ("matn", "table"):
+        txt, html = _run_case("table", left_first)
+        assert txt.index("R900") < txt.index("R_TBL") < txt.index("L_TOP") < txt.index("L215")
+        assert html.index("R900") < html.index("R_TBL") < html.index("L_TOP") < html.index("L215")
+        _, html_pic = _run_case("picture", left_first)
+        assert html_pic.index("R900") < html_pic.index("IMAGE") < html_pic.index("L_TOP") < html_pic.index("L215")
+
+    # Right leaf with only matn must still emit its bottom asset before the left leaf starts.
+    txt_matn, html_matn = _run_case("table", None, only_matn=True)
+    assert txt_matn.index("R900") < txt_matn.index("R_TBL") < txt_matn.index("L215")
+    assert html_matn.index("R900") < html_matn.index("R_TBL") < html_matn.index("L215")
+    _, html_pic_matn = _run_case("picture", None, only_matn=True)
+    assert html_pic_matn.index("R900") < html_pic_matn.index("IMAGE") < html_pic_matn.index("L215")
+
+    # Bottom asset and footnote/marginalia must stay in the same order in plain text and HTML.
+    for left_first, right_end in ((None, "footnote"), ("table", "footnote"), ("matn", "marginalia")):
+        txt_n, html_n = _run_case("table", left_first, right_end)
+        assert txt_n.index("R900") < txt_n.index("R_TBL") < txt_n.index("R_NOTE") < txt_n.index("L215")
+        assert html_n.index("R900") < html_n.index("R_TBL") < html_n.index("R_NOTE") < html_n.index("L215")
+        if left_first:
+            assert txt_n.index("R_NOTE") < txt_n.index("L_TOP") < txt_n.index("L215")
+            assert html_n.index("R_NOTE") < html_n.index("L_TOP") < html_n.index("L215")
+        _, html_pn = _run_case("picture", left_first, right_end)
+        assert html_pn.index("R900") < html_pn.index("IMAGE") < html_pn.index("R_NOTE") < html_pn.index("L215")
