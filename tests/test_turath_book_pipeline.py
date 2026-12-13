@@ -3179,3 +3179,51 @@ def test_heading_only_runs_do_not_flush_unanchored_assets_before_body_columns():
                 assert page.text.splitlines() == expected_lines, (what, page.text)
                 table_html = BookRenderer().render([page])[0]
                 assert table_html.index("L2") < table_html.index("<table>") < table_html.index("L3"), (what, table_html)
+
+
+def test_inline_tables_and_figures_stay_in_their_owning_vertical_section():
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+    from waraqa.book.render import BookRenderer
+
+    class _NoCouplets:
+        def pairs(self, *_args):
+            return []
+
+    for side in ("right", "left"):
+        for label in ("table", "picture"):
+            boxes: list[tuple[int, int, int, int]] = []
+            texts: list[str] = []
+            regions: list[Region] = []
+            for n, offset in enumerate((0, 600)):
+                boxes.append((100, 25 + offset, 1100, 70 + offset))
+                texts.append(f"HEAD{n}")
+                regions.append(Region("section_header", boxes[-1], score=0.9))
+                for x, col in ((680, "R"), (40, "L")):
+                    for y in (100, 240, 380):
+                        boxes.append((x, offset + y, x + 450, offset + y + 40))
+                        texts.append(f"{col}{n}-{y}")
+            x = 680 if side == "right" else 40
+            boxes.append((x, 460, x + 450, 500))
+            texts.append("CELL")
+            regions.append(Region(label, (x - 5, 450, x + 455, 510), score=0.9))
+            page = build_page(
+                "p1",
+                Image.new("L", (1200, 1600), 255),
+                Detections(boxes, texts, texts, set(), regions),
+                _NoCouplets(),
+            ).page
+            ordered = [texts[i] for i in page.order]
+            html = BookRenderer().render([page])[0]
+            tag = "<table>" if label == "table" else "<figure>"
+            if side == "right":
+                assert ordered.index("R0-380") < ordered.index("CELL") < ordered.index("L0-100"), (label, ordered)
+                assert html.index("R0-380") < html.index(tag) < html.index("L0-100") < html.index("HEAD1"), (
+                    label,
+                    html,
+                )
+            else:
+                assert ordered.index("L0-380") < ordered.index("CELL") < ordered.index("HEAD1"), (label, ordered)
+                assert html.index("L0-380") < html.index(tag) < html.index("HEAD1"), (label, html)
