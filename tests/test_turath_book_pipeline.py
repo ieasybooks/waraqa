@@ -7710,3 +7710,66 @@ def test_anchored_left_table_precedes_local_left_heading_when_right_column_has_h
             expected = ["R600", "RIGHT_TABLE", "LEFT_TABLE", "LEFT_HEAD", "L310", "L770", "SUMMARY", "LATE", "END"]
             pos = [out.index(tok) for tok in expected]
             assert pos == sorted(pos), (head, fmt, out)
+
+
+def test_right_column_narrow_ending_and_column_end_heading_preserve_table_order():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+
+    class _NoCouplets:
+        def pairs(self, *args, **kwargs):
+            return []
+
+    for rr in ("short", "endhead", "double", "narrowhead"):
+        for head in ("none", "narrow"):
+            for anchored in (False, True):
+                bs: list[tuple[int, int, int, int]] = []
+                ts: list[str] = []
+                rs: list[Region] = []
+                for y in (100, 225, 350, 475, 600):
+                    rx0 = (
+                        840
+                        if (y == 600 and rr in ("short", "double", "narrowhead")) or (y == 475 and rr == "double")
+                        else 650
+                    )
+                    box = (rx0, y, 1100, y + 40)
+                    bs.append(box)
+                    ts.append(f"R{y}")
+                    if (rr in ("short", "double") and y == 475) or (rr in ("endhead", "narrowhead") and y == 600):
+                        rs.append(Region("section_header", box, score=0.98))
+                rs.append(Region("table", (650, 700, 1100, 850), score=0.98))
+                rs.append(Region("table", (100, 85, 355, 215), score=0.98))
+                if anchored:
+                    bs.append((100, 105, 355, 145))
+                    ts.append("CELL85")
+                if head != "none":
+                    bs.append((100, 240, 355, 280))
+                    ts.append("LEFT_HEAD")
+                    rs.append(Region("section_header", (100, 240, 355, 280), score=0.98))
+                for y in (310, 425, 540, 655, 770):
+                    bs.append((100, y, 550, y + 40))
+                    ts.append(f"L{y}")
+                bs.append((400, 960, 800, 1000))
+                ts.append("SUMMARY")
+                rs.append(Region("table", (850, 1140, 1100, 1330), score=0.98))
+                bs.append((100, 1430, 1100, 1470))
+                ts.append("END")
+
+                p = build_page(
+                    "p1", Image.new("L", (1200, 1600), 255), Detections(bs, ts, ts, set(), rs), _NoCouplets()
+                ).page
+                for a in p.assets:
+                    a.cells = [["LATE" if a.box[1] > 1100 else "RIGHT_TABLE" if a.box[0] > 600 else "LEFT_TABLE"]]
+
+                plain = " ".join(p.text.split())
+                html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([p])[0]).split())
+                for fmt, out in (("plain", plain), ("html", html)):
+                    expected = ["R600", "RIGHT_TABLE", "LEFT_TABLE"]
+                    if head != "none":
+                        expected.append("LEFT_HEAD")
+                    expected.extend(["L310", "L770", "SUMMARY", "LATE", "END"])
+                    pos = [out.index(tok) for tok in expected]
+                    assert pos == sorted(pos), (rr, head, anchored, fmt, out)

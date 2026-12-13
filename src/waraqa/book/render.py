@@ -25,6 +25,7 @@ from .page import (
     flow_run_metadata,
     flow_run_section_end_ys,
     incoming_column_bounds,
+    outgoing_column_bounds,
     plan_inline_assets,
     should_emit_unanchored,
     should_emit_unanchored_before_box,
@@ -287,7 +288,15 @@ class BookRenderer:
                     not _x_overlaps((prev_x0, 0, prev_x2, 0), anchor_box) and anchor_box[1] < run_y2[prev_run]
                 )
                 if is_section_end or is_col_transition:
-                    prev_span = (prev_x0, 0, prev_x2, 0)
+                    prior_runs = [
+                        (run_bounds[r], run_section_end_y[r])
+                        for r in range(prev_run - 1, -1, -1)
+                        if run_sides[r] == side_k
+                    ]
+                    outgoing_bounds = outgoing_column_bounds(
+                        run_bounds[prev_run], anchor_box, prior_runs, section_end_y=sec_end
+                    )
+                    prev_span = (outgoing_bounds[0], 0, outgoing_bounds[2], 0)
                     upcoming_runs: list[tuple[tuple[int, int, int], bool]] = []
                     seen_upcoming: set[int] = set()
                     for j in range(flow_seen, len(flow_indices)):
@@ -297,7 +306,7 @@ class BookRenderer:
                                 seen_upcoming.add(nxt_r)
                                 upcoming_runs.append((run_bounds[nxt_r], run_is_heading[nxt_r]))
                     anchor_bounds = incoming_column_bounds(
-                        run_bounds[prev_run], anchor_box, upcoming_runs, section_end_y=sec_end
+                        outgoing_bounds, anchor_box, upcoming_runs, section_end_y=sec_end
                     )
                     incoming_span = (anchor_bounds[0], 0, anchor_bounds[2], 0)
                     continuation_candidates: list[tuple[int, int, int] | tuple[int, int, int, int]] = list(future_boxes)
@@ -307,7 +316,7 @@ class BookRenderer:
                         if m not in emitted_assets and asset_sides[m] == side_k
                     )
                     effective_sec_end = column_continuation_end_y(
-                        run_bounds[prev_run],
+                        outgoing_bounds,
                         anchor_bounds,
                         continuation_candidates,
                         section_end_y=sec_end,
@@ -326,7 +335,7 @@ class BookRenderer:
                             and not any(_x_overlaps(p.assets[u].box, fb) for fb in col_future_boxes)
                             and should_flush_on_run_change(
                                 p.assets[u],
-                                run_bounds[prev_run],
+                                outgoing_bounds,
                                 anchor_bounds,
                                 prev_is_heading=run_is_heading[prev_run],
                                 prev_section_end_y=effective_sec_end,
@@ -389,9 +398,20 @@ class BookRenderer:
                         if k not in emitted_assets and asset_sides[k] == prev_side:
                             emit_asset(k)
                 else:
+                    prior_runs = [
+                        (run_bounds[r], run_section_end_y[r])
+                        for r in range(prev_run - 1, -1, -1)
+                        if run_sides[r] == prev_side
+                    ]
+                    outgoing_bounds = outgoing_column_bounds(
+                        run_bounds[prev_run],
+                        run_bounds[curr_run],
+                        prior_runs,
+                        section_end_y=run_section_end_y[prev_run],
+                    )
                     incoming_bounds = (
                         incoming_column_bounds(
-                            run_bounds[prev_run],
+                            outgoing_bounds,
                             run_bounds[curr_run],
                             [
                                 (run_bounds[r], run_is_heading[r])
@@ -412,7 +432,7 @@ class BookRenderer:
                         if m not in emitted_assets and asset_sides[m] == prev_side
                     )
                     effective_sec_end = column_continuation_end_y(
-                        run_bounds[prev_run],
+                        outgoing_bounds,
                         incoming_bounds,
                         continuation_candidates,
                         section_end_y=run_section_end_y[prev_run],
@@ -430,7 +450,7 @@ class BookRenderer:
                             and asset_sides[k] == prev_side
                             and should_flush_on_run_change(
                                 p.assets[k],
-                                run_bounds[prev_run],
+                                outgoing_bounds,
                                 incoming_bounds,
                                 prev_is_heading=run_is_heading[prev_run],
                                 prev_section_end_y=effective_sec_end,

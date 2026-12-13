@@ -296,6 +296,33 @@ def incoming_anchor_column_bounds(
     return ax0, ay0, ax2
 
 
+def outgoing_column_bounds(
+    prev_bounds: tuple[int, int, int],
+    curr_box: tuple[int, int, int] | tuple[int, int, int, int],
+    prior_runs: Sequence[tuple[tuple[int, int, int], int | None]],
+    *,
+    section_end_y: int | None = None,
+) -> tuple[int, int, int]:
+    """Expand a narrow finishing run across preceding same-column runs when disjoint from ``curr_box``."""
+    prev_x0, prev_y0, prev_x2 = prev_bounds
+    cx0, _, cx2 = curr_box[0], curr_box[1], curr_box[2]
+    if not (prev_x2 <= cx0 or prev_x0 >= cx2):
+        return prev_bounds
+    right_of_curr = prev_x0 >= cx2
+    ox0, ox2 = prev_x0, prev_x2
+    cur_top = prev_y0
+    for (rx0, ry0, rx2), r_sec_end in prior_runs:
+        if r_sec_end != section_end_y or ry0 >= cur_top:
+            break
+        same_side = (rx0 >= cx2) if right_of_curr else (rx2 <= cx0)
+        if not same_side:
+            break
+        ox0 = min(ox0, rx0)
+        ox2 = max(ox2, rx2)
+        cur_top = ry0
+    return ox0, prev_y0, ox2
+
+
 def incoming_column_bounds(
     prev_bounds: tuple[int, int, int],
     curr_box: tuple[int, int, int] | tuple[int, int, int, int],
@@ -359,12 +386,13 @@ def should_flush_on_run_change(
     """Return True when an unanchored asset belongs at the bottom of the finishing column/run."""
     if prev_section_end_y is not None and curr_bounds[1] >= prev_section_end_y:
         return asset.box[1] < prev_section_end_y
-    if prev_is_heading:
+    prev_x0, prev_y0, prev_x2 = prev_bounds
+    curr_x0, curr_y0, curr_x2 = curr_bounds
+    is_column_rewind = curr_y0 < prev_y0 and min(prev_x2, curr_x2) <= max(prev_x0, curr_x0)
+    if prev_is_heading and not is_column_rewind:
         return False
     if prev_section_end_y is not None and asset.box[1] >= prev_section_end_y:
         return False
-    prev_x0, prev_y0, prev_x2 = prev_bounds
-    curr_x0, _, curr_x2 = curr_bounds
     if min(prev_x2, curr_x2) > max(prev_x0, curr_x0):
         return False
     overlaps_prev = min(asset.box[2], prev_x2) > max(asset.box[0], prev_x0)
@@ -535,7 +563,15 @@ class Page:
                     not _x_overlaps((prev_x0, 0, prev_x2, 0), anchor_box) and anchor_box[1] < run_y2[prev_run]
                 )
                 if is_section_end or is_col_transition:
-                    prev_span = (prev_x0, 0, prev_x2, 0)
+                    prior_runs = [
+                        (run_bounds[r], run_section_end_y[r])
+                        for r in range(prev_run - 1, -1, -1)
+                        if run_sides[r] == side_k
+                    ]
+                    outgoing_bounds = outgoing_column_bounds(
+                        run_bounds[prev_run], anchor_box, prior_runs, section_end_y=sec_end
+                    )
+                    prev_span = (outgoing_bounds[0], 0, outgoing_bounds[2], 0)
                     upcoming_runs: list[tuple[tuple[int, int, int], bool]] = []
                     seen_upcoming: set[int] = set()
                     for j in range(flow_seen, len(flow_indices)):
@@ -545,7 +581,7 @@ class Page:
                                 seen_upcoming.add(nxt_r)
                                 upcoming_runs.append((run_bounds[nxt_r], run_is_heading[nxt_r]))
                     anchor_bounds = incoming_column_bounds(
-                        run_bounds[prev_run], anchor_box, upcoming_runs, section_end_y=sec_end
+                        outgoing_bounds, anchor_box, upcoming_runs, section_end_y=sec_end
                     )
                     incoming_span = (anchor_bounds[0], 0, anchor_bounds[2], 0)
                     continuation_candidates: list[tuple[int, int, int] | tuple[int, int, int, int]] = list(future_boxes)
@@ -557,7 +593,7 @@ class Page:
                         and table_idx_by_id.get(id(a)) not in emitted
                     )
                     effective_sec_end = column_continuation_end_y(
-                        run_bounds[prev_run],
+                        outgoing_bounds,
                         anchor_bounds,
                         continuation_candidates,
                         section_end_y=sec_end,
@@ -576,7 +612,7 @@ class Page:
                             and not any(_x_overlaps(tables[u].box, fb) for fb in col_future_boxes)
                             and should_flush_on_run_change(
                                 tables[u],
-                                run_bounds[prev_run],
+                                outgoing_bounds,
                                 anchor_bounds,
                                 prev_is_heading=run_is_heading[prev_run],
                                 prev_section_end_y=effective_sec_end,
@@ -635,9 +671,20 @@ class Page:
                             if k not in emitted and table_sides[k] == prev_side:
                                 _emit_table(k)
                     else:
+                        prior_runs = [
+                            (run_bounds[r], run_section_end_y[r])
+                            for r in range(prev_run - 1, -1, -1)
+                            if run_sides[r] == prev_side
+                        ]
+                        outgoing_bounds = outgoing_column_bounds(
+                            run_bounds[prev_run],
+                            run_bounds[curr_run],
+                            prior_runs,
+                            section_end_y=run_section_end_y[prev_run],
+                        )
                         incoming_bounds = (
                             incoming_column_bounds(
-                                run_bounds[prev_run],
+                                outgoing_bounds,
                                 run_bounds[curr_run],
                                 [
                                     (run_bounds[r], run_is_heading[r])
@@ -658,7 +705,7 @@ class Page:
                             if all_asset_sides[a_idx] == prev_side and table_idx_by_id.get(id(a)) not in emitted
                         )
                         effective_sec_end = column_continuation_end_y(
-                            run_bounds[prev_run],
+                            outgoing_bounds,
                             incoming_bounds,
                             continuation_candidates,
                             section_end_y=run_section_end_y[prev_run],
@@ -676,7 +723,7 @@ class Page:
                                 and table_sides[k] == prev_side
                                 and should_flush_on_run_change(
                                     tables[k],
-                                    run_bounds[prev_run],
+                                    outgoing_bounds,
                                     incoming_bounds,
                                     prev_is_heading=run_is_heading[prev_run],
                                     prev_section_end_y=effective_sec_end,
