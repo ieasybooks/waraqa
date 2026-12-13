@@ -4984,3 +4984,69 @@ def test_raster_fallback_preserves_consecutive_digits_and_rtl_ranges_after_arabi
         out_arr = np.asarray(odoc[0].render(scale=1.0).to_pil().convert("RGB"))
     assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0
     assert out_line == orig_line, (orig_line, out_line)
+
+
+def test_raster_fallback_preserves_interior_glyph_selection_centers_across_mixed_size_and_width_spans(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Array, Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import _page_rect_to_view_box, iter_pages, pdfium_c
+
+    def _char_centers(pdf_path: Path):
+        with closing(pdfium.PdfDocument(pdf_path)) as doc:
+            pg = doc[0]
+            tp = pg.get_textpage()
+            pos: dict[str, list[tuple[float, float]]] = {}
+            for idx in range(tp.count_chars()):
+                ch = chr(int(pdfium_c.FPDFText_GetUnicode(tp, idx)))
+                if ch.isspace():
+                    continue
+                vb = _page_rect_to_view_box(pg, tp.get_charbox(idx))
+                pos.setdefault(ch, []).append((0.5 * (vb[0] + vb[2]), 0.5 * (vb[1] + vb[3])))
+            arr = np.asarray(pg.render(scale=2.0).to_pil().convert("RGB"))
+            return tp.get_text_bounded().splitlines()[0], pos, arr
+
+    cases = [
+        ("realistic", b"BT /F1 28 Tf 25 520 Td (WWW) Tj ET BT /F1 10 Tf 120 520 Td (Appendix) Tj ET "),
+        ("adjacent", b"BT /F1 19 Tf 25 520 Td (WWWWW) Tj ET BT /F1 19 Tf 125 520 Td (Aiiiiii) Tj ET "),
+        ("tight_mixed", b"BT /F1 28 Tf 25 520 Td (WWW) Tj ET BT /F1 10 Tf 105 520 Td (Appendix) Tj ET "),
+    ]
+    for kind, body_ops in cases:
+        for angle in (0, 90, 180, 270):
+            src_pdf = tmp_path / f"{kind}_{angle}.pdf"
+            with pikepdf.Pdf.new() as doc:
+                p = doc.add_blank_page(page_size=(400, 600))
+                p.Rotate = angle
+                p.CropBox = Array([10, 10, 380, 580])
+                p.Resources = Dictionary(
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+                )
+                p.Contents = doc.make_stream(body_ops + b"q 1 g BT /F1 14 Tf 25 350 Td 0 Tr (HIDDEN OCR) Tj ET Q\n")
+                doc.save(src_pdf)
+
+            src_line, src_pos, src_arr = _char_centers(src_pdf)
+            info = next(iter_pages(src_pdf))
+            assert info.source is not None and info.source.has_text is False
+            pg = Page(
+                "p0001",
+                src_arr.shape[1],
+                src_arr.shape[0],
+                [],
+                [],
+                [],
+                [],
+                source=Source(str(src_pdf), 0, 2.0, has_text=False, scan=False),
+            )
+            out_pdf = tmp_path / f"{kind}_{angle}_out.pdf"
+            assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+            out_line, out_pos, out_arr = _char_centers(out_pdf)
+            assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0, (kind, angle)
+            assert "Appendix" in out_line if kind != "adjacent" else "Aiiiiii" in out_line, (kind, angle, out_line)
+            assert "WWW" in out_line, (kind, angle, out_line)
+            sx, sy = src_pos["A"][0]
+            ox, oy = out_pos["A"][0]
+            assert abs(sx - ox) <= 5.0 and abs(sy - oy) <= 5.0, (kind, angle, (sx, sy), (ox, oy), src_line, out_line)

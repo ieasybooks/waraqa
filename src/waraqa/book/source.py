@@ -1353,6 +1353,32 @@ def _span_is_rtl_visual(
     return t0 > t1 + 1e-3
 
 
+def _is_punct_or_mark_text(text: str) -> bool:
+    nonws = [ch for ch in text if not ch.isspace()]
+    return bool(nonws) and all(unicodedata.category(ch)[0] in ("P", "S", "M") for ch in nonws)
+
+
+def _has_rtl_or_indic(text: str) -> bool:
+    return any(unicodedata.bidirectional(ch) in ("R", "AL", "AN") for ch in text)
+
+
+def _span_separator(prev, cur, tp, unit: float) -> str:
+    gap_t = cur[6] - prev[7]
+    p_min, p_max = prev[4], prev[5]
+    c_min, c_max = cur[4], cur[5]
+    if p_min >= 0 and c_min >= 0:
+        lo, hi = (p_max, c_min) if p_max < c_min else ((c_max, p_min) if c_max < p_min else (-1, -1))
+        if lo >= 0 and hi - lo <= 8:
+            if hi > lo + 1:
+                for k in range(lo + 1, hi):
+                    uc = int(pdfium_c.FPDFText_GetUnicode(tp, k))
+                    if uc != 0 and chr(uc).isspace():
+                        return " "
+            return ""
+        return " " if gap_t > 0.35 * unit else ""
+    return " " if gap_t > 0.35 * unit else ""
+
+
 def _merge_oriented_line_runs(
     items: Sequence[tuple[int, list[float], str, tuple[float, float, float, float], int, int, bool]],
     tp,
@@ -1416,13 +1442,75 @@ def _merge_oriented_line_runs(
             unit = max(line_h, 1.0)
             ordered = sorted(member_indices, key=lambda k: (projected[k][6], projected[k][7], projected[k][0]))
             segments: list[list[int]] = [[ordered[0]]]
+            first0 = projected[ordered[0]]
+            seg_punct0 = _is_punct_or_mark_text(first0[2])
+            h0 = max(first0[9] - first0[8], 1.0)
+            adv0 = max(first0[7] - first0[6], 1.0) / max(len(first0[2]), 1)
+            seg_min_h: float | None = None if seg_punct0 else h0
+            seg_max_h: float | None = None if seg_punct0 else h0
+            seg_min_adv: float | None = None if (seg_punct0 or len(first0[2]) < 2) else adv0
+            seg_max_adv: float | None = None if (seg_punct0 or len(first0[2]) < 2) else adv0
+            seg_has_rtl_or_an = _has_rtl_or_indic(first0[2])
             for pi in ordered[1:]:
                 prev = projected[segments[-1][-1]]
                 cur = projected[pi]
-                if cur[6] - prev[7] <= 1.5 * unit:
+                gap_t = cur[6] - prev[7]
+                sep = _span_separator(prev, cur, tp, unit)
+                prev_punct = _is_punct_or_mark_text(prev[2])
+                cur_punct = _is_punct_or_mark_text(cur[2])
+                h_cur = max(cur[9] - cur[8], 1.0)
+                adv_cur = max(cur[7] - cur[6], 1.0) / max(len(cur[2]), 1)
+                cur_rtl_or_an = _has_rtl_or_indic(cur[2])
+
+                can_merge = gap_t <= 1.5 * unit
+                if (
+                    can_merge
+                    and not cur_punct
+                    and seg_min_h is not None
+                    and seg_max_h is not None
+                    and max(seg_max_h, h_cur) > 1.6 * min(seg_min_h, h_cur)
+                ):
+                    can_merge = False
+                if (
+                    can_merge
+                    and not cur_punct
+                    and len(cur[2]) >= 2
+                    and seg_min_adv is not None
+                    and seg_max_adv is not None
+                    and max(seg_max_adv, adv_cur) > 1.5 * min(seg_min_adv, adv_cur)
+                ):
+                    can_merge = False
+                if (
+                    can_merge
+                    and sep
+                    and not (
+                        seg_has_rtl_or_an
+                        or cur_rtl_or_an
+                        or prev_punct
+                        or cur_punct
+                        or len(prev[2]) == 1
+                        or len(cur[2]) == 1
+                    )
+                ):
+                    can_merge = False
+
+                if can_merge:
                     segments[-1].append(pi)
+                    if not cur_punct:
+                        seg_min_h = h_cur if seg_min_h is None else min(seg_min_h, h_cur)
+                        seg_max_h = h_cur if seg_max_h is None else max(seg_max_h, h_cur)
+                        if len(cur[2]) >= 2:
+                            seg_min_adv = adv_cur if seg_min_adv is None else min(seg_min_adv, adv_cur)
+                            seg_max_adv = adv_cur if seg_max_adv is None else max(seg_max_adv, adv_cur)
+                    if cur_rtl_or_an:
+                        seg_has_rtl_or_an = True
                 else:
                     segments.append([pi])
+                    seg_min_h = None if cur_punct else h_cur
+                    seg_max_h = None if cur_punct else h_cur
+                    seg_min_adv = None if (cur_punct or len(cur[2]) < 2) else adv_cur
+                    seg_max_adv = None if (cur_punct or len(cur[2]) < 2) else adv_cur
+                    seg_has_rtl_or_an = cur_rtl_or_an
 
             for seg in segments:
                 seg_has_rtl = any(
@@ -1443,23 +1531,7 @@ def _merge_oriented_line_runs(
                 prev = first
                 for pi in seg[1:]:
                     cur = projected[pi]
-                    gap_t = cur[6] - prev[7]
-                    sep = ""
-                    p_min, p_max = prev[4], prev[5]
-                    c_min, c_max = cur[4], cur[5]
-                    if p_min >= 0 and c_min >= 0:
-                        lo, hi = (p_max, c_min) if p_max < c_min else ((c_max, p_min) if c_max < p_min else (-1, -1))
-                        if lo >= 0 and hi - lo <= 8:
-                            if hi > lo + 1:
-                                for k in range(lo + 1, hi):
-                                    uc = int(pdfium_c.FPDFText_GetUnicode(tp, k))
-                                    if uc != 0 and chr(uc).isspace():
-                                        sep = " "
-                                        break
-                        elif gap_t > 0.35 * unit:
-                            sep = " "
-                    elif gap_t > 0.35 * unit:
-                        sep = " "
+                    sep = _span_separator(prev, cur, tp, unit)
                     if sep:
                         parts.append(sep)
                     parts.append(_seg_text(cur, seg_has_rtl))
