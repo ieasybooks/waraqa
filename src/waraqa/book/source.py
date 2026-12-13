@@ -301,6 +301,25 @@ def _text_obj_user_basis(
     return nbx, nby, nux, nuy
 
 
+def _text_obj_effective_font_size(
+    obj,
+    parent_m: tuple[float, float, float, float, float, float],
+) -> float:
+    """Return effective rendered font size of ``obj`` in source page user space, or 0.0 if unavailable."""
+    fs = ctypes.c_float()
+    if not pdfium_c.FPDFTextObj_GetFontSize(obj, ctypes.byref(fs)) or fs.value <= 0.0:
+        return 0.0
+    m = pdfium_c.FS_MATRIX()
+    if pdfium_c.FPDFPageObj_GetMatrix(obj, ctypes.byref(m)):
+        pa, pb, pc, pd, _, _ = parent_m
+        ux = pa * m.c + pc * m.d
+        uy = pb * m.c + pd * m.d
+    else:
+        ux, uy = parent_m[2], parent_m[3]
+    un = math.hypot(ux, uy)
+    return float(fs.value) * (un if un > 1e-9 else 1.0)
+
+
 def _page_basis_to_dst(
     page: pdfium.PdfPage,
     user_rect: tuple[float, float, float, float],
@@ -1015,7 +1034,7 @@ def _analyze_visible_text_full(
     int,
     list[tuple[float, float, float, float]],
     bool,
-    list[tuple[tuple[float, float, float, float], str, tuple[float, float, float, float], int, int]],
+    list[tuple[tuple[float, float, float, float], str, tuple[float, float, float, float], int, int, float]],
 ]:
     """Return ``(visible_nonws_chars, visible_text_boxes, has_unstripped_nonclip_invisible, visible_runs)``."""
     tp = page.get_textpage()
@@ -1064,7 +1083,7 @@ def _analyze_visible_text_full(
     count = 0
     boxes: list[tuple[float, float, float, float]] = []
     indexed_runs: list[
-        tuple[int, int, tuple[float, float, float, float], str, tuple[float, float, float, float], int, int]
+        tuple[int, int, tuple[float, float, float, float], str, tuple[float, float, float, float], int, int, float]
     ] = []
     has_unstripped_nonclip = False
     ambiguous: list[
@@ -1136,13 +1155,14 @@ def _analyze_visible_text_full(
             ]
             if need_runs:
                 basis = _text_obj_user_basis(obj, parent_m)
+                font_size = _text_obj_effective_font_size(obj, parent_m)
                 if clipped_items:
                     span_runs = _split_glyph_spans_with_ranges(clipped_items, tp, full_raw_text=raw_text)
                 else:
                     norm = " ".join(raw_text.split())
                     span_runs = [(obj_rect, norm, -1, -1)] if norm else []
                 for sub_idx, (sr, st, ci_min, ci_max) in enumerate(span_runs):
-                    indexed_runs.append((entry_idx, sub_idx, sr, st, basis, ci_min, ci_max))
+                    indexed_runs.append((entry_idx, sub_idx, sr, st, basis, ci_min, ci_max, font_size))
                 if need_boxes:
                     boxes.extend(r for r, _, _, _ in span_runs)
             else:
@@ -1202,6 +1222,7 @@ def _analyze_visible_text_full(
                             tuple[float, float, float, float],
                             int,
                             int,
+                            float,
                         ]
                     ],
                 ]
@@ -1217,7 +1238,16 @@ def _analyze_visible_text_full(
                 obj_visible = 0
                 obj_boxes: list[tuple[float, float, float, float]] = []
                 obj_runs: list[
-                    tuple[int, int, tuple[float, float, float, float], str, tuple[float, float, float, float], int, int]
+                    tuple[
+                        int,
+                        int,
+                        tuple[float, float, float, float],
+                        str,
+                        tuple[float, float, float, float],
+                        int,
+                        int,
+                        float,
+                    ]
                 ] = []
                 if own_chars and obj_mask.any():
                     all_clipped_items: list[_GlyphItem] = [
@@ -1247,13 +1277,14 @@ def _analyze_visible_text_full(
                             )
                             if need_runs:
                                 basis = _text_obj_user_basis(obj, parent_m)
+                                font_size = _text_obj_effective_font_size(obj, parent_m)
                                 sub_idx = 0
                                 for span_items in contributing_spans:
                                     full_text = raw_text if (all_contributed and len(contributing_spans) == 1) else None
                                     for sr, st, ci_min, ci_max in _split_glyph_spans_with_ranges(
                                         span_items, tp, full_raw_text=full_text
                                     ):
-                                        obj_runs.append((entry_idx, sub_idx, sr, st, basis, ci_min, ci_max))
+                                        obj_runs.append((entry_idx, sub_idx, sr, st, basis, ci_min, ci_max, font_size))
                                         sub_idx += 1
                                         if need_boxes:
                                             obj_boxes.append(sr)
@@ -1279,6 +1310,7 @@ def _analyze_visible_text_full(
                         obj_visible = min(obj_visible, raw_chars)
                         if need_runs and intact_spans:
                             basis = _text_obj_user_basis(obj, parent_m)
+                            font_size = _text_obj_effective_font_size(obj, parent_m)
                             all_intact = len(intact_spans) == len(all_spans) and obj_visible == raw_chars
                             sub_idx = 0
                             for span_items in intact_spans:
@@ -1286,7 +1318,7 @@ def _analyze_visible_text_full(
                                 for sr, st, ci_min, ci_max in _split_glyph_spans_with_ranges(
                                     span_items, tp, full_raw_text=full_text
                                 ):
-                                    obj_runs.append((entry_idx, sub_idx, sr, st, basis, ci_min, ci_max))
+                                    obj_runs.append((entry_idx, sub_idx, sr, st, basis, ci_min, ci_max, font_size))
                                     sub_idx += 1
                             if need_boxes and visible_items:
                                 obj_boxes.extend(_split_glyph_spans([r for _, r, _ in visible_items]))
@@ -1317,7 +1349,9 @@ def _analyze_visible_text_full(
                 if obj_runs:
                     indexed_runs.extend(obj_runs)
     indexed_runs.sort(key=lambda item: (item[0], item[1]))
-    runs = [(sr, st, basis, ci_min, ci_max) for _, _, sr, st, basis, ci_min, ci_max in indexed_runs]
+    runs = [
+        (sr, st, basis, ci_min, ci_max, font_size) for _, _, sr, st, basis, ci_min, ci_max, font_size in indexed_runs
+    ]
     return count, boxes, has_unstripped_nonclip, runs
 
 
@@ -1380,21 +1414,23 @@ def _span_separator(prev, cur, tp, unit: float) -> str:
 
 
 def _merge_oriented_line_runs(
-    items: Sequence[tuple[int, list[float], str, tuple[float, float, float, float], int, int, bool]],
+    items: Sequence[tuple[int, list[float], str, tuple[float, float, float, float], int, int, bool, float]],
     tp,
     page_height: float,
 ) -> list[tuple[list[float], str, tuple[float, float, float, float]]]:
     """Merge adjacent same-baseline native spans along their visual advance direction while preserving line order."""
     if len(items) <= 1:
-        return [(vb, text, basis) for _, vb, text, basis, _, _, _ in items]
+        return [(vb, text, basis) for _, vb, text, basis, _, _, _, _ in items]
 
     from ..bidi import visual_label
 
     projected: list[
-        tuple[int, list[float], str, tuple[float, float, float, float], int, int, float, float, float, float, bool]
+        tuple[
+            int, list[float], str, tuple[float, float, float, float], int, int, float, float, float, float, bool, float
+        ]
     ] = []
     by_basis: dict[tuple[float, float, float, float], list[int]] = {}
-    for idx, (order_idx, vb, text, basis, ci_min, ci_max, rtl_visual) in enumerate(items):
+    for idx, (order_idx, vb, text, basis, ci_min, ci_max, rtl_visual, font_size) in enumerate(items):
         dbx, dby, dux, duy = basis
         perp_sign = 1.0 if (-dby * dux + dbx * duy) >= 0.0 else -1.0
         pux, puy = -dby * perp_sign, dbx * perp_sign
@@ -1407,7 +1443,20 @@ def _merge_oriented_line_runs(
         t_vals = [px * dbx + py * dby for px, py in corners]
         s_vals = [px * pux + py * puy for px, py in corners]
         projected.append(
-            (order_idx, vb, text, basis, ci_min, ci_max, min(t_vals), max(t_vals), min(s_vals), max(s_vals), rtl_visual)
+            (
+                order_idx,
+                vb,
+                text,
+                basis,
+                ci_min,
+                ci_max,
+                min(t_vals),
+                max(t_vals),
+                min(s_vals),
+                max(s_vals),
+                rtl_visual,
+                font_size,
+            )
         )
         key = (round(dbx, 3), round(dby, 3), round(dux, 3), round(duy, 3))
         by_basis.setdefault(key, []).append(idx)
@@ -1444,7 +1493,7 @@ def _merge_oriented_line_runs(
             segments: list[list[int]] = [[ordered[0]]]
             first0 = projected[ordered[0]]
             seg_punct0 = _is_punct_or_mark_text(first0[2])
-            h0 = max(first0[9] - first0[8], 1.0)
+            h0 = first0[11] if first0[11] > 0.0 else max(first0[9] - first0[8], 1.0)
             adv0 = max(first0[7] - first0[6], 1.0) / max(len(first0[2]), 1)
             seg_min_h: float | None = None if seg_punct0 else h0
             seg_max_h: float | None = None if seg_punct0 else h0
@@ -1458,7 +1507,7 @@ def _merge_oriented_line_runs(
                 sep = _span_separator(prev, cur, tp, unit)
                 prev_punct = _is_punct_or_mark_text(prev[2])
                 cur_punct = _is_punct_or_mark_text(cur[2])
-                h_cur = max(cur[9] - cur[8], 1.0)
+                h_cur = cur[11] if cur[11] > 0.0 else max(cur[9] - cur[8], 1.0)
                 adv_cur = max(cur[7] - cur[6], 1.0) / max(len(cur[2]), 1)
                 cur_rtl_or_an = _has_rtl_or_indic(cur[2])
 
@@ -1474,6 +1523,7 @@ def _merge_oriented_line_runs(
                 if (
                     can_merge
                     and not cur_punct
+                    and not (seg_has_rtl_or_an or cur_rtl_or_an)
                     and len(cur[2]) >= 2
                     and seg_min_adv is not None
                     and seg_max_adv is not None
@@ -1561,8 +1611,8 @@ def _visible_text_runs_oriented(
         return [], []
     _, h = page.get_size()
     tp = page.get_textpage()
-    span_items: list[tuple[int, list[float], str, tuple[float, float, float, float], int, int, bool]] = []
-    for order_idx, (user_rect, text, user_basis, ci_min, ci_max) in enumerate(raw_runs):
+    span_items: list[tuple[int, list[float], str, tuple[float, float, float, float], int, int, bool, float]] = []
+    for order_idx, (user_rect, text, user_basis, ci_min, ci_max, font_size) in enumerate(raw_runs):
         vb = _page_rect_to_view_box(page, user_rect)
         if vb[2] <= vb[0] or vb[3] <= vb[1]:
             continue
@@ -1572,8 +1622,8 @@ def _visible_text_runs_oriented(
             continue
         dst_basis = _page_basis_to_dst(page, user_rect, user_basis)
         rtl_visual = not has_strong_rtl and _span_is_rtl_visual(page, tp, ci_min, ci_max, dst_basis, h)
-        span_items.append((order_idx, vb, stream_text, dst_basis, ci_min, ci_max, rtl_visual))
-    dst_boxes = [(vb[0], h - vb[3], vb[2], h - vb[1]) for _, vb, _, _, _, _, _ in span_items]
+        span_items.append((order_idx, vb, stream_text, dst_basis, ci_min, ci_max, rtl_visual, font_size))
+    dst_boxes = [(vb[0], h - vb[3], vb[2], h - vb[1]) for _, vb, _, _, _, _, _, _ in span_items]
     merged = _merge_oriented_line_runs(span_items, tp, h)
     return merged, dst_boxes
 

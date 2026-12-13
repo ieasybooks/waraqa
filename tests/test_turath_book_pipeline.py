@@ -5050,3 +5050,134 @@ def test_raster_fallback_preserves_interior_glyph_selection_centers_across_mixed
             sx, sy = src_pos["A"][0]
             ox, oy = out_pos["A"][0]
             assert abs(sx - ox) <= 5.0 and abs(sy - oy) <= 5.0, (kind, angle, (sx, sy), (ox, oy), src_line, out_line)
+
+
+def test_raster_fallback_merges_same_font_size_proportional_arabic_letters_with_varying_ink_heights(tmp_path: Path):
+    import io
+
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    from pikepdf import Array, Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+
+    # Build a proportional TrueType font where أ, ب, ج have realistic FreeSerif-like ink heights
+    # (950, 510, 615 units -> 1.86x ink-height ratio) at one shared font size.
+    fb = FontBuilder(1000, isTTF=True)
+    glyph_order = [".notdef", "alef", "beh", "jeem"]
+    fb.setupGlyphOrder(glyph_order)
+    fb.setupCharacterMap({0x0623: "alef", 0x0628: "beh", 0x062C: "jeem"})
+
+    def _rect_glyph(x0: int, y0: int, x1: int, y1: int):
+        pen = TTGlyphPen(None)
+        pen.moveTo((x0, y0))
+        pen.lineTo((x1, y0))
+        pen.lineTo((x1, y1))
+        pen.lineTo((x0, y1))
+        pen.closePath()
+        return pen.glyph()
+
+    fb.setupGlyf(
+        {
+            ".notdef": _rect_glyph(0, 0, 500, 700),
+            "alef": _rect_glyph(100, 0, 260, 950),
+            "beh": _rect_glyph(50, -130, 480, 380),
+            "jeem": _rect_glyph(50, -230, 460, 385),
+        }
+    )
+    fb.setupHorizontalMetrics({".notdef": (500, 0), "alef": (360, 100), "beh": (550, 50), "jeem": (540, 50)})
+    fb.setupHorizontalHeader(ascent=950, descent=-250)
+    fb.setupNameTable({"familyName": "PropAr", "styleName": "Regular"})
+    fb.setupOS2()
+    fb.setupPost()
+    ttf_buf = io.BytesIO()
+    fb.font.save(ttf_buf)
+    ttf_bytes = ttf_buf.getvalue()
+
+    tounicode = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        b"/CMapName /PropAr def /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        b"3 beginbfchar <0001> <0623> <0002> <0628> <0003> <062C> endbfchar\n"
+        b"endcmap CMapName currentdict /CMap defineresource pop end end\n"
+    )
+    src_pdf = tmp_path / "prop_abj.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(400, 600))
+        ff2 = doc.make_stream(ttf_bytes, Length1=len(ttf_bytes))
+        desc = doc.make_indirect(
+            Dictionary(
+                Type=Name.FontDescriptor,
+                FontName=Name("/PropAr"),
+                Flags=4,
+                FontBBox=Array([0, -250, 600, 950]),
+                ItalicAngle=0,
+                Ascent=950,
+                Descent=-250,
+                CapHeight=950,
+                StemV=80,
+                FontFile2=ff2,
+            )
+        )
+        cid = doc.make_indirect(
+            Dictionary(
+                Type=Name.Font,
+                Subtype=Name.CIDFontType2,
+                BaseFont=Name("/PropAr"),
+                CIDSystemInfo=Dictionary(Registry="Adobe", Ordering="Identity", Supplement=0),
+                FontDescriptor=desc,
+                CIDToGIDMap=Name.Identity,
+                W=Array([1, Array([360, 550, 540])]),
+            )
+        )
+        f_ar = doc.make_indirect(
+            Dictionary(
+                Type=Name.Font,
+                Subtype=Name.Type0,
+                BaseFont=Name("/PropAr"),
+                Encoding=Name("/Identity-H"),
+                DescendantFonts=Array([cid]),
+                ToUnicode=doc.make_stream(tounicode),
+            )
+        )
+        p.Resources = Dictionary(
+            Font=Dictionary(
+                FAr=f_ar,
+                FH=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica),
+            )
+        )
+        # Visual LTR: أ at x=60 (first in stream, mirroring Pango), ب at x=42, ج at x=25.
+        p.Contents = doc.make_stream(
+            b"q 0 g BT /FAr 1 Tf 18.667 0 0 18.667 60 535 Tm <0001> Tj ET Q\n"
+            b"q 0 g BT /FAr 1 Tf 18.667 0 0 18.667 42 535 Tm <0002> Tj ET Q\n"
+            b"q 0 g BT /FAr 1 Tf 18.667 0 0 18.667 25 535 Tm <0003> Tj ET Q\n"
+            b"q 1 g BT /FH 12 Tf 25 300 Td (HIDDEN OCR) Tj ET Q\n"
+        )
+        doc.save(src_pdf)
+
+    with closing(pdfium.PdfDocument(src_pdf)) as sdoc:
+        orig_line = sdoc[0].get_textpage().get_text_bounded().splitlines()[0]
+        src_arr = np.asarray(sdoc[0].render(scale=1.0).to_pil().convert("RGB"))
+    assert orig_line == "أ ب ج", orig_line
+
+    pg = Page(
+        "p0001",
+        400,
+        600,
+        [Line((40, 380, 240, 410), "REAL SCAN", "REAL SCAN")],
+        [0],
+        [],
+        [],
+        source=Source(str(src_pdf), 0, 1.0, has_text=False, scan=False),
+    )
+    out_pdf = tmp_path / "prop_abj_out.pdf"
+    assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+    with closing(pdfium.PdfDocument(out_pdf)) as odoc:
+        out_line = odoc[0].get_textpage().get_text_bounded().splitlines()[0]
+        out_arr = np.asarray(odoc[0].render(scale=1.0).to_pil().convert("RGB"))
+    assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0
+    assert out_line == "أ ب ج", out_line
