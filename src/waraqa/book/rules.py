@@ -16,6 +16,7 @@ import numpy as np
 
 from ..alphabet import strip_diacritics
 from .geometry import line_height
+from .page import _disjoint_column_clusters
 from .roles import Role
 
 Boxes = Sequence[Sequence[float]]
@@ -722,11 +723,7 @@ def _insert_out_of_flow_blocks(
         if not all(roles.get(flow[p]) == Role.HEADING or flow[p] in separators for p in run)
     ]
     col_candidates = prose_runs or runs
-    picked_cols: list[tuple[int, float, float]] = []
-    for idx, (_run, rx0, rx2) in sorted(enumerate(col_candidates), key=lambda item: (item[1][2] - item[1][1], item[0])):
-        if not any(min(rx2, cx2) > max(rx0, cx0) for _, cx0, cx2 in picked_cols):
-            picked_cols.append((idx, rx0, rx2))
-    disjoint_cols: list[tuple[float, float]] = [(cx0, cx2) for _, cx0, cx2 in sorted(picked_cols)]
+    disjoint_cols = _disjoint_column_clusters([(rx0, rx2) for _run, rx0, rx2 in col_candidates])
     if len(disjoint_cols) >= 2:
         col_buckets: dict[int, list[int]] = {}
         for i in kind_ids:
@@ -801,24 +798,47 @@ def _insert_out_of_flow_blocks(
                 sec_hi = section_starts[sec_idx + 1] if sec_idx + 1 < len(section_starts) else len(cur_runs)
                 sec_runs = cur_runs[sec_lo:sec_hi]
 
-                other_col_spans = [
-                    (rx0, rx2)
-                    for offset, (_run, rx0, rx2) in enumerate(sec_runs)
-                    if not run_is_sep[sec_lo + offset] and min(bx2, rx2) <= max(bx0, rx0)
+                sec_prose_spans = [
+                    (rx0, rx2) for offset, (_run, rx0, rx2) in enumerate(sec_runs) if not run_is_sep[sec_lo + offset]
                 ]
-                col_body_spans = [
-                    (rx0, rx2)
-                    for offset, (_run, rx0, rx2) in enumerate(sec_runs)
-                    if not run_is_sep[sec_lo + offset]
-                    and min(bx2, rx2) > max(bx0, rx0)
-                    and not any(min(rx2, ox2) > max(rx0, ox0) for ox0, ox2 in other_col_spans)
-                ]
-                col_x0 = min((bx0, *(rx0 for rx0, _ in col_body_spans)))
-                col_x2 = max((bx2, *(rx2 for _, rx2 in col_body_spans)))
+                sec_cols = _disjoint_column_clusters(sec_prose_spans)
+                if len(sec_cols) >= 2:
+                    hit_cols = [c for c in sec_cols if min(bx2, c[1]) > max(bx0, c[0])]
+                    if len(hit_cols) == 1:
+                        own_x0, own_x2 = hit_cols[0]
+                        other_col_spans = [c for c in sec_cols if c != hit_cols[0]]
+                        col_x0, col_x2 = min(bx0, own_x0), max(bx2, own_x2)
+                    else:
+                        other_col_spans = [c for c in sec_cols if min(bx2, c[1]) <= max(bx0, c[0])]
+                        col_x0, col_x2 = bx0, bx2
+                else:
+                    other_col_spans = [
+                        (rx0, rx2)
+                        for offset, (_run, rx0, rx2) in enumerate(sec_runs)
+                        if not run_is_sep[sec_lo + offset] and min(bx2, rx2) <= max(bx0, rx0)
+                    ]
+                    col_body_spans = [
+                        (rx0, rx2)
+                        for offset, (_run, rx0, rx2) in enumerate(sec_runs)
+                        if not run_is_sep[sec_lo + offset]
+                        and min(bx2, rx2) > max(bx0, rx0)
+                        and not any(min(rx2, ox2) > max(rx0, ox0) for ox0, ox2 in other_col_spans)
+                    ]
+                    col_x0 = min((bx0, *(rx0 for rx0, _ in col_body_spans)))
+                    col_x2 = max((bx2, *(rx2 for _, rx2 in col_body_spans)))
                 col_matching = [
                     (offset, run)
                     for offset, (run, rx0, rx2) in enumerate(sec_runs)
-                    if (not run_is_sep[sec_lo + offset] and min(bx2, rx2) > max(bx0, rx0))
+                    if (
+                        not run_is_sep[sec_lo + offset]
+                        and (
+                            min(bx2, rx2) > max(bx0, rx0)
+                            or (
+                                min(col_x2, rx2) > max(col_x0, rx0)
+                                and not any(min(rx2, ox2) > max(rx0, ox0) for ox0, ox2 in other_col_spans)
+                            )
+                        )
+                    )
                     or (
                         run_is_sep[sec_lo + offset]
                         and min(col_x2, rx2) > max(col_x0, rx0)
@@ -830,7 +850,7 @@ def _insert_out_of_flow_blocks(
                     run for run, rx0, rx2 in sec_runs if min(bx2, rx2) > max(bx0, rx0)
                 ]
                 if len(matching_runs) > 1:
-                    # Prefer runs whose individual lines actually overlap the block (while keeping matched
+                    # Prefer runs whose individual lines belong to the owning column (while keeping matched
                     # local column headings) so an unhinted full-width line in one run cannot steal another
                     # column's block.
                     local_head_runs = {id(run) for offset, run in col_matching if run_is_sep[sec_lo + offset]}
@@ -838,7 +858,15 @@ def _insert_out_of_flow_blocks(
                         run
                         for run in matching_runs
                         if id(run) in local_head_runs
-                        or sum(1 for p in run if min(bx2, boxes[flow[p]][2]) > max(bx0, boxes[flow[p]][0]))
+                        or sum(
+                            1
+                            for p in run
+                            if min(col_x2, boxes[flow[p]][2]) > max(col_x0, boxes[flow[p]][0])
+                            and not any(
+                                min(boxes[flow[p]][2], ox2) > max(boxes[flow[p]][0], ox0)
+                                for ox0, ox2 in other_col_spans
+                            )
+                        )
                         > len(run) / 2
                     ]
                     if narrow_matches:

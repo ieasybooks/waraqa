@@ -8944,3 +8944,43 @@ def test_unanchored_left_table_waits_for_left_column_when_right_column_starts_wi
     html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([page])[0]).split())
     assert plain == expected, plain
     assert html == expected, html
+
+
+def test_narrow_paragraph_in_same_column_does_not_disqualify_column_headings_for_short_table_cell():
+    import re
+
+    from waraqa.book.page import Asset, Page
+    from waraqa.book.render import BookRenderer
+    from waraqa.book.rules import order_page
+
+    boxes: list[tuple[int, int, int, int]] = []
+    texts: list[str] = []
+    roles: dict[int, Role] = {}
+
+    def _add(x0: int, x1: int, y0: int, text: str, role: Role = Role.BODY) -> None:
+        idx = len(boxes)
+        boxes.append((x0, y0, x1, y0 + 28))
+        texts.append(text)
+        roles[idx] = role
+
+    for y in (100, 225, 350, 475, 600):
+        _add(650, 1100, y, f"R{y}")
+    _add(360, 550, 240, "LEFT_HEAD", Role.HEADING)
+    _add(285, 550, 310, "L310")
+    _add(100, 550, 425, "L425", Role.HEADING)
+    for y in (540, 655, 770):
+        _add(100, 550, y, f"L{y}")
+    _add(700, 1050, 680, "RIGHT_CELL", Role.TABLE)
+    _add(120, 210, 110, "LEFT_CELL", Role.TABLE)
+
+    order = order_page(boxes, texts, 1200, 1600, roles)
+    lines = [Line(b, t, t, role=roles[i]) for i, (b, t) in enumerate(zip(boxes, texts))]
+    right_asset = Asset("table", (650, 660, 1100, 820), "rt.png", 1.0, cells=[["RIGHT_TABLE"]])
+    left_asset = Asset("table", (100, 85, 550, 215), "lt.png", 1.0, cells=[["LEFT_TABLE"]])
+    page = Page("p0001", 1200, 1600, lines, order, [], [right_asset, left_asset])
+
+    expected = "R100 R225 R350 R475 R600 RIGHT_TABLE LEFT_TABLE LEFT_HEAD L310 L425 L540 L655 L770"
+    plain = " ".join(page.text.split())
+    html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([page])[0]).split())
+    assert plain == expected, plain
+    assert html == expected, html
