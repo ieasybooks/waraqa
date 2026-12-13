@@ -345,3 +345,12 @@ def test_ctc_min_steps_counts_repeated_adjacent_labels(tmp_path: Path):
     for seed in range(40):
         aug = augment_real_ink(base_ink, ctc_min_steps([5, 5, 5, 5, 5]), random.Random(seed))
         assert (aug.shape[1] + 3) // 4 >= 9
+
+
+def test_train_optional_dependencies_include_scipy():
+    import re
+
+    text = Path("pyproject.toml").read_text(encoding="utf-8")
+    m = re.search(r"train\s*=\s*\[([^\]]+)\]", text, re.DOTALL)
+    assert m is not None
+    assert '"scipy"' in m.group(1) or "'scipy'" in m.group(1)

@@ -53,6 +53,7 @@ train = [
     "torch",
     "torchvision",
     "safetensors",
+    "scipy",
     "onnx",
     "onnxscript",
     "transformers",
