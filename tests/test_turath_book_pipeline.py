@@ -778,6 +778,47 @@ def test_searchable_pdf_preserves_inherited_text_state_across_dropped_invisible_
         assert abs(a - b) <= 0.5, f"inherited Tf/Tz altered VISIBLE box: {out_box} vs {orig_box}"
 
 
+def test_searchable_pdf_isolates_page_cm_transform_before_appending_ocr_layer(tmp_path: Path):
+    import pikepdf
+    import pypdfium2 as pdfium
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+
+    src_pdf = tmp_path / "scaled_cm.pdf"
+    # Unwrapped CTM scale (600x800) left active at end of page stream — previously pushed OCR glyphs off-page.
+    stream = b"600 0 0 800 0 0 cm\n"
+    with pikepdf.Pdf.new() as pdf:
+        _make_pdf_page(pdf, 600, 800, stream)
+        pdf.save(src_pdf)
+
+    page = Page(
+        "p0001",
+        600,
+        800,
+        [Line((100, 200, 480, 240), "بسم الله الرحمن الرحيم", "ميحرلا نمحرلا هللا مسب", Role.BODY)],
+        [0],
+        [],
+        [],
+        source=Source(str(src_pdf), 0, 1.0, has_text=False, scan=True),
+    )
+    out_pdf = tmp_path / "out_cm.pdf"
+    assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+
+    doc = pdfium.PdfDocument(out_pdf)
+    try:
+        tp = doc[0].get_textpage()
+        extracted = tp.get_text_bounded()
+        assert "بسم" in extracted or "الله" in extracted
+        for k in range(tp.count_chars()):
+            left, bottom, right, top = tp.get_charbox(k)
+            if right > left or top > bottom:
+                assert -5 <= left <= 605 and -5 <= right <= 605
+                assert -5 <= bottom <= 805 and -5 <= top <= 805
+    finally:
+        doc.close()
+
+
 def test_searchable_pdf_rotation_maps_90_and_270_boxes_to_page_coordinates(tmp_path: Path):
     import pikepdf
     import pypdfium2 as pdfium

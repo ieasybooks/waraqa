@@ -317,6 +317,23 @@ def _runs(page: Page, mediabox: list[float], scale: float) -> list[tuple[list[fl
     return runs
 
 
+def _q_stack_balance(page: pikepdf.Page) -> tuple[int, int]:
+    """Return ``(prepend_q, append_Q)`` counts that isolate existing page state before appending OCR."""
+    depth = 0
+    min_depth = 0
+    with contextlib.suppress(pikepdf.PdfError, ValueError, TypeError):
+        for instruction in pikepdf.parse_content_stream(page):
+            op = str(instruction.operator)
+            if op == "q":
+                depth += 1
+            elif op == "Q":
+                depth -= 1
+                min_depth = min(min_depth, depth)
+    prepend_q = 1 + max(0, -min_depth)
+    append_Q = prepend_q + depth
+    return prepend_q, append_Q
+
+
 def _add_text_layer(
     pdf: pikepdf.Pdf,
     page: pikepdf.Page,
@@ -332,7 +349,11 @@ def _add_text_layer(
     if Name.Font not in resources:
         resources.Font = Dictionary()
     resources.Font[Name("/" + FONT_KEY)] = font
-    content = "".join(_run(box, text, mediabox, rotation) for box, text in runs).encode()
+    prepend_q, append_Q = _q_stack_balance(page)
+    page.contents_add(Stream(pdf, (b"q\n" * prepend_q)), prepend=True)
+    header = ("Q\n" * append_Q) + "q\n0 Tc 0 Tw 0 Ts 100 Tz\n"
+    body = "".join(_run(box, text, mediabox, rotation) for box, text in runs)
+    content = (header + body + "Q\n").encode()
     page.contents_add(Stream(pdf, content), prepend=False)
     return font
 
