@@ -1343,3 +1343,83 @@ def test_searchable_pdf_cropbox_and_rotate_for_non_scan_and_scan_pages(tmp_path:
                 assert 95 <= right <= 405 and 145 <= top <= 555, (left, bottom, right, top, pdf_rot)
             finally:
                 pdf.close()
+
+
+def test_source_detects_tiled_scans_and_ignores_invisible_ocr_text(tmp_path: Path):
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name, Stream
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    src_pdf = tmp_path / "tiled_and_invisible.pdf"
+    with pikepdf.Pdf.new() as doc:
+        # Page 1: two half-page scanned image tiles + stale invisible OCR text (>20 chars)
+        _make_pdf_page(doc, 400, 600)
+        p1 = doc.pages[-1]
+        img_stream = Stream(
+            doc,
+            bytes([240] * (10 * 10)),
+            Type=Name.XObject,
+            Subtype=Name.Image,
+            Width=10,
+            Height=10,
+            ColorSpace=Name.DeviceGray,
+            BitsPerComponent=8,
+        )
+        p1.Resources = Dictionary(
+            XObject=Dictionary(Im1=img_stream, Im2=img_stream),
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+        )
+        p1.Contents = doc.make_stream(
+            b"q 400 0 0 300 0 0 cm /Im1 Do Q\n"
+            b"q 400 0 0 300 0 300 cm /Im2 Do Q\n"
+            b"BT /F1 18 Tf 3 Tr 40 500 Td (STALE INVISIBLE OCR LAYER OVER TILED SCAN) Tj ET\n"
+        )
+
+        # Page 2: non-scan page whose only text is invisible 3 Tr text (>20 chars)
+        _make_pdf_page(doc, 400, 600)
+        p2 = doc.pages[-1]
+        p2.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        p2.Contents = doc.make_stream(
+            b"BT /F1 18 Tf 3 Tr 40 500 Td (ONLY INVISIBLE TEXT SHOULD NOT COUNT AS DIGITAL) Tj ET\n"
+        )
+
+        # Page 3: real digital page with visible 0 Tr text (>20 chars)
+        _make_pdf_page(doc, 400, 600)
+        p3 = doc.pages[-1]
+        p3.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        p3.Contents = doc.make_stream(b"BT /F1 18 Tf 0 Tr 40 500 Td (GENUINE VISIBLE DIGITAL PAGE TEXT LAYER) Tj ET\n")
+        doc.save(src_pdf)
+
+    extracted = list(iter_pages(src_pdf))
+    assert len(extracted) == 3
+    assert extracted[0].source.scan is True and extracted[0].source.has_text is False
+    assert extracted[1].source.scan is False and extracted[1].source.has_text is False
+    assert extracted[2].source.scan is False and extracted[2].source.has_text is True
+
+    # Confirm tiled scan replaces stale OCR layer in searchable.pdf
+    out_pdf = tmp_path / "out.pdf"
+    p_obj = Page(
+        "p0001",
+        extracted[0].image.width,
+        extracted[0].image.height,
+        [Line((40, 80, 300, 120), "FRESH_OCR", "FRESH_OCR", Role.BODY)],
+        [0],
+        [],
+        [],
+        source=extracted[0].source,
+    )
+    assert write_searchable_pdf([p_obj], tmp_path, out_pdf) == 1
+    pdf = pdfium.PdfDocument(out_pdf)
+    try:
+        txt = pdf[0].get_textpage().get_text_bounded()
+        assert "FRESH_OCR" in txt
+        assert "STALE INVISIBLE" not in txt
+    finally:
+        pdf.close()

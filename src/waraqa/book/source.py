@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,7 +50,7 @@ def _pdf_pages(path: Path, pages: Sequence[int] | None) -> Iterator[PageImage]:
             width, height = page.get_size()
             scale = min(DPI / 72, MAX_SIDE / max(width, height))
             scan = _is_scan(page, width * height)
-            has_text = not scan and page.get_textpage().count_chars() > 20
+            has_text = not scan and _visible_text_char_count(page) > 20
             image = colour_or_gray(page.render(scale=scale).to_pil())
             yield PageImage(
                 f"{path.stem[:30]}_p{number:04d}",
@@ -72,13 +73,72 @@ def colour_or_gray(image: Image.Image) -> Image.Image:
     return rgb if np.percentile(spread, 99.5) >= 16 else rgb.convert("L")
 
 
+def _rect_union_area(rects: list[tuple[float, float, float, float]]) -> float:
+    """Exact area of the union of axis-aligned rectangles ``(x0, y0, x1, y1)``."""
+    if not rects:
+        return 0.0
+    xs = sorted({x for r in rects for x in (r[0], r[2])})
+    area = 0.0
+    for i in range(len(xs) - 1):
+        xa, xb = xs[i], xs[i + 1]
+        if xb <= xa:
+            continue
+        intervals = sorted((r[1], r[3]) for r in rects if r[0] <= xa and r[2] >= xb)
+        if not intervals:
+            continue
+        cur_y0, cur_y1 = intervals[0]
+        covered_y = 0.0
+        for y0, y1 in intervals[1:]:
+            if y0 <= cur_y1:
+                cur_y1 = max(cur_y1, y1)
+            else:
+                covered_y += cur_y1 - cur_y0
+                cur_y0, cur_y1 = y0, y1
+        covered_y += cur_y1 - cur_y0
+        area += (xb - xa) * covered_y
+    return area
+
+
+def _visible_text_char_count(page: pdfium.PdfPage) -> int:
+    """Count non-whitespace characters belonging to visible (non-invisible/non-clip) text objects."""
+    tp = page.get_textpage()
+    if tp.count_chars() == 0:
+        return 0
+    invisible_modes = {
+        int(pdfium_c.FPDF_TEXTRENDERMODE_INVISIBLE),
+        int(pdfium_c.FPDF_TEXTRENDERMODE_CLIP),
+    }
+    count = 0
+    for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_TEXT], max_depth=8):
+        if int(pdfium_c.FPDFTextObj_GetTextRenderMode(obj)) in invisible_modes:
+            continue
+        n_bytes = int(pdfium_c.FPDFTextObj_GetText(obj, tp, None, 0))
+        if n_bytes <= 2:
+            continue
+        buf = (ctypes.c_ushort * (n_bytes // 2))()
+        written = int(pdfium_c.FPDFTextObj_GetText(obj, tp, buf, n_bytes))
+        if written <= 2:
+            continue
+        text = ctypes.string_at(buf, written - 2).decode("utf-16-le", errors="ignore")
+        count += sum(1 for ch in text if not ch.isspace())
+    return count
+
+
 def _is_scan(page: pdfium.PdfPage, page_area: float) -> bool:
-    """A scanned page is one image covering (nearly) all of it."""
-    for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=3):
+    """A scanned page has one or more images covering at least 80% of its visible area."""
+    if page_area <= 0:
+        return False
+    bx0, by0, bx1, by1 = page.get_bbox()
+    bx0, bx1 = min(bx0, bx1), max(bx0, bx1)
+    by0, by1 = min(by0, by1), max(by0, by1)
+    rects: list[tuple[float, float, float, float]] = []
+    for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=8):
         x0, y0, x1, y1 = obj.get_bounds()
-        if (x1 - x0) * (y1 - y0) >= 0.8 * page_area:
-            return True
-    return False
+        cx0, cy0 = max(bx0, min(x0, x1)), max(by0, min(y0, y1))
+        cx1, cy1 = min(bx1, max(x0, x1)), min(by1, max(y0, y1))
+        if cx1 > cx0 and cy1 > cy0:
+            rects.append((cx0, cy0, cx1, cy1))
+    return _rect_union_area(rects) >= 0.8 * page_area
 
 
 def parse_page_range(spec: str) -> list[int]:
