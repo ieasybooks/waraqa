@@ -9405,3 +9405,103 @@ def test_searchable_pdf_glyph_slot_type_annotations_match_five_field_source_slot
         assert "tuple[str, float, float]" in hint_str, (fn.__name__, param, hint)
         assert five_slot in typing.get_args(sp._GlyphSlotInput)
         assert three_slot in typing.get_args(sp._GlyphSlotInput)
+
+
+def test_outer_margin_rescue_trims_covered_native_prefix_without_duplicating_native_text(tmp_path: Path):
+    from contextlib import closing
+
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    font_path = Path("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
+
+    def _font(px: int):
+        return ImageFont.truetype(str(font_path), px) if font_path.is_file() else ImageFont.load_default(size=px)
+
+    cases = [
+        (
+            "abc_space_9",
+            "ABC",
+            "9",
+            "ABC 9",
+            36,
+            224,
+            305,
+            697,
+            (118.0, 540.0, 217.0, 585.0),
+            (217.5, 540.0, 255.0, 585.0),
+        ),
+        (
+            "abc_tight_8",
+            "ABC",
+            "8",
+            "ABC8",
+            36,
+            224,
+            305,
+            697,
+            (118.0, 540.0, 217.0, 585.0),
+            (217.5, 540.0, 255.0, 585.0),
+        ),
+        (
+            "iii_space_8",
+            "I I I",
+            "8",
+            "I I I 8",
+            44,
+            190,
+            271,
+            620,
+            (118.0, 540.0, 183.0, 585.0),
+            (183.5, 540.0, 225.0, 585.0),
+        ),
+    ]
+    for tag, label, d, ocr, fs, dx, low, high, native_sel, digit_sel in cases:
+        for hidden in (False, True):
+            pdf_path = tmp_path / f"trim_{tag}_{int(hidden)}.pdf"
+            im = Image.new("L", (1200, 1800), 255)
+            ImageDraw.Draw(im).text((dx * 3, 55 * 3), d, 0, anchor="ls", font=_font(fs * 3))
+            ops = (
+                "q 400 0 0 600 0 0 cm /Im Do Q "
+                "q 0.65 g 118 539 70 47 re f Q "
+                f"q 0 g BT /F1 48 Tf 120 545 Td ({label}) Tj ET Q "
+            )
+            if hidden:
+                ops += "q 1 g BT /F1 12 Tf 25 350 Td (HIDDEN OCR) Tj ET Q"
+            with pikepdf.Pdf.new() as pdf:
+                pg = pdf.add_blank_page(page_size=(400, 600))
+                img = pdf.make_stream(
+                    im.tobytes(),
+                    Type=Name.XObject,
+                    Subtype=Name.Image,
+                    ColorSpace=Name.DeviceGray,
+                    BitsPerComponent=8,
+                    Width=1200,
+                    Height=1800,
+                )
+                pg.Resources = Dictionary(
+                    XObject=Dictionary(Im=img),
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                )
+                pg.Contents = pdf.make_stream(ops.encode())
+                pdf.save(pdf_path)
+
+            it = next(iter_pages(pdf_path))
+            assert it.source is not None and it.source.scan
+            page = Page("p0001", *it.image.size, [Line((low, 33, high, 175), ocr, ocr)], [0], [], [], source=it.source)
+            out_pdf = tmp_path / f"out_{pdf_path.name}"
+            assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+            with closing(pdfium.PdfDocument(out_pdf)) as doc:
+                tp = doc[0].get_textpage()
+                full_text = tp.get_text_bounded()
+                native_text = tp.get_text_bounded(*native_sel)
+                digit_text = tp.get_text_bounded(*digit_sel)
+            assert full_text.count(label) == 1, (tag, hidden, full_text)
+            assert d in full_text, (tag, hidden, full_text)
+            assert native_text.strip() == label, (tag, hidden, native_text)
+            assert digit_text.strip() == d, (tag, hidden, digit_text)

@@ -135,18 +135,36 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
                 existing_visible = _visible_text_boxes(src.pdf, src.index)
             if existing_visible:
                 gap_ink_checker = _make_gap_ink_checker(src.pdf, src.index, vb, pdf_rot)
-                runs = [
-                    (box, text)
-                    for box, text in runs
-                    if not _overlaps_visible_text(
+                native_spans: list[tuple[tuple[float, float, float, float], str]] | None = None
+                filtered_runs: list[tuple[list[float], str]] = []
+                for box, text in runs:
+                    if _overlaps_visible_text(
                         box,
                         vb,
                         page.rotation,
                         pdf_rot,
                         existing_visible,
                         gap_has_ink=gap_ink_checker,
+                    ):
+                        continue
+                    if native_spans is None:
+                        src_native = native_runs if rasterized else _visible_text_runs_for_raster(src.pdf, src.index)[0]
+                        native_spans = [
+                            (_run_user_box(n_box, vb, 0, pdf_rot), n_text)
+                            for n_box, n_text, _basis, _slots in src_native
+                        ]
+                    trimmed_box, trimmed_text = _trim_covered_ocr_run(
+                        box,
+                        text,
+                        vb,
+                        page.rotation,
+                        pdf_rot,
+                        existing_visible,
+                        native_spans,
+                        gap_has_ink=gap_ink_checker,
                     )
-                ]
+                    filtered_runs.append((trimmed_box, trimmed_text))
+                runs = filtered_runs
             if native_runs or runs:
                 font = _add_text_layer(
                     out,
@@ -836,6 +854,26 @@ def _visible_text_runs_for_raster(
         doc.close()
 
 
+def _ocr_point_to_user(
+    cx: float,
+    cy: float,
+    visible_box: list[float],
+    rotation: int,
+    pdf_rotation: int,
+) -> tuple[float, float]:
+    """Map a single OCR-image PDF point ``(cx, cy)`` into page user space."""
+    vx0, vy0, vx1, vy1 = visible_box
+    vw, vh = vx1 - vx0, vy1 - vy0
+    view_w, view_h = (vh, vw) if pdf_rotation in (90, 270) else (vw, vh)
+    if rotation == 90:
+        ix, iy = view_w - cy, cx
+    elif rotation == 270:
+        ix, iy = cy, view_h - cx
+    else:
+        ix, iy = cx, cy
+    return _view_to_user_point(ix, iy, visible_box, pdf_rotation)
+
+
 def _run_user_box(
     box: list[float],
     visible_box: list[float],
@@ -844,19 +882,10 @@ def _run_user_box(
 ) -> tuple[float, float, float, float]:
     """Map an OCR run box (in rotated-image PDF points) to its user-space bounding box."""
     x0, y0, x1, y1 = box
-    vx0, vy0, vx1, vy1 = visible_box
-    vw, vh = vx1 - vx0, vy1 - vy0
-    view_w, view_h = (vh, vw) if pdf_rotation in (90, 270) else (vw, vh)
-    corners_ocr = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
-    user_pts: list[tuple[float, float]] = []
-    for cx, cy in corners_ocr:
-        if rotation == 90:
-            ix, iy = view_w - cy, cx
-        elif rotation == 270:
-            ix, iy = cy, view_h - cx
-        else:
-            ix, iy = cx, cy
-        user_pts.append(_view_to_user_point(ix, iy, visible_box, pdf_rotation))
+    user_pts = [
+        _ocr_point_to_user(cx, cy, visible_box, rotation, pdf_rotation)
+        for cx, cy in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+    ]
     xs = [p[0] for p in user_pts]
     ys = [p[1] for p in user_pts]
     return min(xs), min(ys), max(xs), max(ys)
@@ -1260,6 +1289,183 @@ def _overlaps_visible_text(
             ):
                 return True
     return False
+
+
+def _strip_matching_native_edge(ocr_text: str, native_text: str, *, from_start: bool) -> tuple[str, bool] | None:
+    """Strip an agreeing native prefix or suffix (ignoring whitespace) from ``ocr_text``.
+
+    Returns ``(remainder, had_separator_space)`` or ``None`` when the edge does not match.
+    """
+    norm_native = "".join(ch for ch in native_text if not ch.isspace())
+    if not norm_native:
+        return None
+    if from_start:
+        j = 0
+        end_idx = 0
+        for idx, ch in enumerate(ocr_text):
+            if ch.isspace():
+                continue
+            if j < len(norm_native) and ch == norm_native[j]:
+                j += 1
+                end_idx = idx + 1
+                if j == len(norm_native):
+                    break
+            else:
+                return None
+        if j != len(norm_native):
+            return None
+        raw_rest = ocr_text[end_idx:]
+        rest = raw_rest.strip()
+        if not rest:
+            return None
+        return rest, bool(raw_rest) and raw_rest[0].isspace()
+    j = len(norm_native) - 1
+    start_idx = len(ocr_text)
+    for idx in range(len(ocr_text) - 1, -1, -1):
+        ch = ocr_text[idx]
+        if ch.isspace():
+            continue
+        if j >= 0 and ch == norm_native[j]:
+            j -= 1
+            start_idx = idx
+            if j < 0:
+                break
+        else:
+            return None
+    if j >= 0:
+        return None
+    raw_rest = ocr_text[:start_idx]
+    rest = raw_rest.strip()
+    if not rest:
+        return None
+    return rest, bool(raw_rest) and raw_rest[-1].isspace()
+
+
+def _trim_covered_ocr_run(
+    box: list[float],
+    text: str,
+    visible_box: list[float],
+    rotation: int,
+    pdf_rotation: int,
+    existing_boxes: list[tuple[float, float, float, float]],
+    native_spans: Sequence[tuple[tuple[float, float, float, float], str]],
+    *,
+    gap_has_ink: Callable[[tuple[float, float, float, float], bool], bool] | None = None,
+) -> tuple[list[float], str]:
+    """Trim an OCR run to its uncovered outer margin when native text already covers and matches the other side."""
+    if gap_has_ink is None or not native_spans or not existing_boxes:
+        return box, text
+    rx0, ry0, rx1, ry1 = _run_user_box(box, visible_box, rotation, pdf_rotation)
+    if rx1 <= rx0 or ry1 <= ry0:
+        return box, text
+    horizontal = ((rotation + pdf_rotation) % 180) == 0
+    line_ht = (ry1 - ry0) if horizontal else (rx1 - rx0)
+    aligned: list[tuple[float, float, float, float]] = []
+    for tx0, ty0, tx1, ty1 in existing_boxes:
+        ux0, ux1 = max(rx0, tx0), min(rx1, tx1)
+        uy0, uy1 = max(ry0, ty0), min(ry1, ty1)
+        if ux1 <= ux0 or uy1 <= uy0:
+            continue
+        cross = (uy1 - uy0) if horizontal else (ux1 - ux0)
+        if cross >= 0.4 * line_ht:
+            aligned.append((ux0, ux1, ty0, ty1) if horizontal else (uy0, uy1, tx0, tx1))
+    if not aligned:
+        return box, text
+    aligned.sort()
+    merged: list[tuple[float, float, float, float]] = [aligned[0]]
+    for a, b, c0, c1 in aligned[1:]:
+        pa, pb, pc0, pc1 = merged[-1]
+        if a <= pb:
+            merged[-1] = (pa, max(pb, b), min(pc0, c0), max(pc1, c1))
+        else:
+            merged.append((a, b, c0, c1))
+    for prv, nxt in zip(merged, merged[1:]):
+        if nxt[0] - prv[1] > 2.0:
+            gc0, gc1 = min(prv[2], nxt[2]), max(prv[3], nxt[3])
+            gap_rect = (prv[1], gc0, nxt[0], gc1) if horizontal else (gc0, prv[1], gc1, nxt[0])
+            if gap_has_ink(gap_rect, horizontal):
+                return box, text
+    native_hts = sorted(c1 - c0 for _, _, c0, c1 in aligned)
+    ref_ht = max(line_ht, native_hts[len(native_hts) // 2])
+    cov_lo, cov_hi = merged[0][0], merged[-1][1]
+    run_lo, run_hi = (rx0, rx1) if horizontal else (ry0, ry1)
+    run_c0, run_c1 = (ry0, ry1) if horizontal else (rx0, rx1)
+
+    def _margin_ink(m0: float, m1: float) -> bool:
+        if m1 - m0 <= 2.0:
+            return False
+        win = max(ref_ht, 12.0)
+        if m1 - m0 <= win * 1.25:
+            rect = (m0, run_c0, m1, run_c1) if horizontal else (run_c0, m0, run_c1, m1)
+            return gap_has_ink(rect, horizontal)
+        pos = m0
+        stride = max(6.0, 0.5 * win)
+        while pos < m1 - 2.0:
+            hi_pos = min(m1, pos + win)
+            rect = (pos, run_c0, hi_pos, run_c1) if horizontal else (run_c0, pos, run_c1, hi_pos)
+            if gap_has_ink(rect, horizontal):
+                return True
+            if hi_pos >= m1:
+                break
+            pos += stride
+        return False
+
+    lo_ink = _margin_ink(run_lo, cov_lo)
+    hi_ink = _margin_ink(cov_hi, run_hi)
+    if lo_ink == hi_ink:
+        return box, text
+
+    bx0, by0, bx1, by1 = box
+    mid_y = 0.5 * (by0 + by1)
+    l_ux, l_uy = _ocr_point_to_user(bx0, mid_y, visible_box, rotation, pdf_rotation)
+    r_ux, r_uy = _ocr_point_to_user(bx1, mid_y, visible_box, rotation, pdf_rotation)
+    u_left = l_ux if horizontal else l_uy
+    u_right = r_ux if horizontal else r_uy
+    u_span = u_right - u_left
+    if abs(u_span) < 1e-6:
+        return box, text
+
+    def _to_ocr_x(u: float) -> float:
+        return bx0 + ((u - u_left) / u_span) * (bx1 - bx0)
+
+    matched_native: list[tuple[float, str]] = []
+    for nbox, ntext in native_spans:
+        nx0, ny0, nx1, ny1 = nbox
+        ux0, ux1 = max(rx0, nx0), min(rx1, nx1)
+        uy0, uy1 = max(ry0, ny0), min(ry1, ny1)
+        if ux1 <= ux0 or uy1 <= uy0:
+            continue
+        cross = (uy1 - uy0) if horizontal else (ux1 - ux0)
+        if cross >= 0.4 * line_ht and ntext.strip():
+            n_mid_u = 0.5 * (nx0 + nx1) if horizontal else 0.5 * (ny0 + ny1)
+            matched_native.append((_to_ocr_x(n_mid_u), ntext.strip()))
+    if not matched_native:
+        return box, text
+    matched_native.sort(key=lambda item: item[0])
+    native_joined = " ".join(nt for _, nt in matched_native)
+
+    c_ocr_lo, c_ocr_hi = sorted((_to_ocr_x(cov_lo), _to_ocr_x(cov_hi)))
+    ocr_left_ink = lo_ink if u_left < u_right else hi_ink
+    ocr_right_ink = hi_ink if u_left < u_right else lo_ink
+    if ocr_right_ink and not ocr_left_ink:
+        stripped = _strip_matching_native_edge(text, native_joined, from_start=True)
+        if stripped is not None:
+            trimmed, had_space = stripped
+            avail = max(0.0, bx1 - c_ocr_hi)
+            pad_sep = min(1.0, 0.25 * avail)
+            new_bx0 = max(bx0, min(bx1 - 1.0, c_ocr_hi + pad_sep))
+            if bx1 - new_bx0 >= 1.0:
+                return [new_bx0, by0, bx1, by1], (f" {trimmed}" if had_space else trimmed)
+    elif ocr_left_ink and not ocr_right_ink:
+        stripped = _strip_matching_native_edge(text, native_joined, from_start=False)
+        if stripped is not None:
+            trimmed, had_space = stripped
+            avail = max(0.0, c_ocr_lo - bx0)
+            pad_sep = min(1.0, 0.25 * avail)
+            new_bx1 = min(bx1, max(bx0 + 1.0, c_ocr_lo - pad_sep))
+            if new_bx1 - bx0 >= 1.0:
+                return [bx0, by0, new_bx1, by1], (f"{trimmed} " if had_space else trimmed)
+    return box, text
 
 
 def _slot_metrics(
