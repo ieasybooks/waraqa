@@ -337,7 +337,7 @@ def _text_needs_render_check(obj) -> bool:
     return False
 
 
-def _text_obj_nonws_text(obj, tp) -> str:
+def _text_obj_raw_text(obj, tp) -> str:
     n_bytes = int(pdfium_c.FPDFTextObj_GetText(obj, tp, None, 0))
     if n_bytes <= 2:
         return ""
@@ -345,8 +345,11 @@ def _text_obj_nonws_text(obj, tp) -> str:
     written = int(pdfium_c.FPDFTextObj_GetText(obj, tp, buf, n_bytes))
     if written <= 2:
         return ""
-    text = ctypes.string_at(buf, written - 2).decode("utf-16-le", errors="ignore")
-    return "".join(ch for ch in text if not ch.isspace())
+    return ctypes.string_at(buf, written - 2).decode("utf-16-le", errors="ignore")
+
+
+def _text_obj_nonws_text(obj, tp) -> str:
+    return "".join(ch for ch in _text_obj_raw_text(obj, tp) if not ch.isspace())
 
 
 def _text_obj_nonws_count(obj, tp) -> int:
@@ -375,24 +378,50 @@ def _page_rect_to_device_box(
     )
 
 
+def _page_rect_to_view_box(
+    page: pdfium.PdfPage,
+    rect: tuple[float, float, float, float],
+) -> list[float]:
+    """Map a PDF user-space rect into top-down rendered view coordinates matching ``page.get_size()``."""
+    w, h = page.get_size()
+    scale = 100.0
+    iw, ih = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+    dx, dy = ctypes.c_int(), ctypes.c_int()
+    xs: list[float] = []
+    ys: list[float] = []
+    x0, y0, x1, y1 = rect
+    for px, py in ((x0, y0), (x0, y1), (x1, y0), (x1, y1)):
+        pdfium_c.FPDF_PageToDevice(page, 0, 0, iw, ih, 0, px, py, ctypes.byref(dx), ctypes.byref(dy))
+        xs.append(dx.value / scale)
+        ys.append(dy.value / scale)
+    vx0 = max(0.0, min(w, min(xs)))
+    vy0 = max(0.0, min(h, min(ys)))
+    vx1 = max(vx0, min(w, max(xs)))
+    vy1 = max(vy0, min(h, max(ys)))
+    return [vx0, vy0, vx1, vy1]
+
+
 def _obj_ptr(obj) -> int | None:
     return ctypes.cast(obj, ctypes.c_void_p).value if obj else None
+
+
+_GlyphItem = tuple[str, tuple[float, float, float, float], int]
 
 
 def _nonws_char_boxes(
     tp,
 ) -> tuple[
-    dict[int, list[tuple[float, float, float, float]]] | None,
-    list[tuple[str, tuple[float, float, float, float]]],
+    dict[int, list[_GlyphItem]] | None,
+    list[_GlyphItem],
 ]:
-    """Return ``(by_obj, all_chars)`` for non-whitespace glyphs on ``tp``.
+    """Return ``(by_obj, all_chars)`` of ``(char, rect, char_index)`` for non-whitespace glyphs on ``tp``.
 
     Uses ``FPDFText_GetTextObject`` when available (PDFium 5.x+) for exact per-object ownership,
-    falling back to bounded ``(char, rect)`` pairs on older PDFium 4.x builds.
+    falling back to bounded ``(char, rect, char_index)`` tuples on older PDFium 4.x builds.
     """
     get_text_obj = getattr(pdfium_c, "FPDFText_GetTextObject", None)
-    by_obj: dict[int, list[tuple[float, float, float, float]]] | None = {} if get_text_obj is not None else None
-    all_chars: list[tuple[str, tuple[float, float, float, float]]] = []
+    by_obj: dict[int, list[_GlyphItem]] | None = {} if get_text_obj is not None else None
+    all_chars: list[_GlyphItem] = []
     left, right, bottom, top = ctypes.c_double(), ctypes.c_double(), ctypes.c_double(), ctypes.c_double()
     for ci in range(tp.count_chars()):
         ucode = int(pdfium_c.FPDFText_GetUnicode(tp, ci))
@@ -408,38 +437,39 @@ def _nonws_char_boxes(
             max(left.value, right.value),
             max(bottom.value, top.value),
         )
+        item: _GlyphItem = (chr(ucode), rect, ci)
         if by_obj is not None:
             owner = get_text_obj(tp, ci)
             ptr = _obj_ptr(owner)
             if ptr is None:
                 continue
-            by_obj.setdefault(ptr, []).append(rect)
+            by_obj.setdefault(ptr, []).append(item)
         else:
-            all_chars.append((chr(ucode), rect))
+            all_chars.append(item)
     return by_obj, all_chars
 
 
 def _fallback_own_char_boxes(
     obj_text: str,
     obj_rect: tuple[float, float, float, float],
-    all_chars: Sequence[tuple[str, tuple[float, float, float, float]]],
+    all_chars: Sequence[_GlyphItem],
     *,
     page_text: str | None = None,
     char_index: _RectSpatialIndex | None = None,
-) -> list[tuple[float, float, float, float]]:
+) -> list[_GlyphItem]:
     """Match an object's glyphs within ``obj_rect`` when ``FPDFText_GetTextObject`` is absent."""
     if not obj_text:
         return []
     n = len(obj_text)
     if page_text is None:
-        page_text = "".join(ch for ch, _ in all_chars)
+        page_text = "".join(ch for ch, _, _ in all_chars)
 
     if char_index is not None:
         cand_indices = char_index.query(obj_rect)
         if not cand_indices:
             return []
         cand_set = set(cand_indices)
-        best_slice: list[tuple[float, float, float, float]] | None = None
+        best_slice: list[_GlyphItem] | None = None
         best_hits = 0
         checked_starts: set[int] = set()
         first_ch = obj_text[0]
@@ -451,7 +481,7 @@ def _fallback_own_char_boxes(
                     hits = sum(1 for j in range(ci, ci + n) if j in cand_set)
                     if hits > best_hits:
                         best_hits = hits
-                        best_slice = [all_chars[j][1] for j in range(ci, ci + n)]
+                        best_slice = list(all_chars[ci : ci + n])
                         if best_hits == n:
                             return best_slice
         # Secondary path for clipped prefixes where char 0 falls outside ``obj_rect``.
@@ -469,12 +499,12 @@ def _fallback_own_char_boxes(
                         hits = sum(1 for j in range(start, start + n) if j in cand_set)
                         if hits > best_hits:
                             best_hits = hits
-                            best_slice = [all_chars[j][1] for j in range(start, start + n)]
+                            best_slice = list(all_chars[start : start + n])
                             if best_hits == n:
                                 return best_slice
         if best_slice is not None:
             return best_slice
-        return [all_chars[ci][1] for ci in cand_indices]
+        return [all_chars[ci] for ci in cand_indices]
 
     best_slice = None
     best_hits = 0
@@ -483,18 +513,20 @@ def _fallback_own_char_boxes(
         idx = page_text.find(obj_text, start)
         if idx < 0:
             break
-        rects = [rect for _, rect in all_chars[idx : idx + n]]
-        hits = sum(1 for r in rects if (hit := _intersect_rects(r, obj_rect)) is not None and not _is_empty_rect(hit))
+        items = list(all_chars[idx : idx + n])
+        hits = sum(
+            1 for _, r, _ in items if (hit := _intersect_rects(r, obj_rect)) is not None and not _is_empty_rect(hit)
+        )
         if hits > best_hits:
             best_hits = hits
-            best_slice = rects
+            best_slice = items
         start = idx + 1
     if best_slice is not None:
         return best_slice
     return [
-        rect
-        for _, rect in all_chars
-        if (hit := _intersect_rects(rect, obj_rect)) is not None and not _is_empty_rect(hit)
+        item
+        for item in all_chars
+        if (hit := _intersect_rects(item[1], obj_rect)) is not None and not _is_empty_rect(hit)
     ]
 
 
@@ -560,6 +592,63 @@ def _split_glyph_spans(
     if cur is not None:
         spans.append(cur)
     return spans
+
+
+def _split_glyph_spans_with_text(
+    glyphs: Sequence[_GlyphItem],
+    tp,
+    *,
+    full_raw_text: str | None = None,
+    gap_factor: float = 1.5,
+) -> list[tuple[tuple[float, float, float, float], str]]:
+    """Group ``(char, rect, char_index)`` glyphs into tight ``(rect, logical_text)`` spans."""
+    spans: list[tuple[tuple[float, float, float, float], list[str]]] = []
+    cur_rect: tuple[float, float, float, float] | None = None
+    cur_chars: list[str] = []
+    prev_rect: tuple[float, float, float, float] | None = None
+    prev_ci = -1
+    for ch, rect, ci in glyphs:
+        if rect[2] <= rect[0] or rect[3] <= rect[1]:
+            continue
+        if cur_rect is None or prev_rect is None:
+            cur_rect = rect
+            cur_chars = [ch]
+            prev_rect = rect
+            prev_ci = ci
+            continue
+        dx = max(0.0, max(prev_rect[0], rect[0]) - min(prev_rect[2], rect[2]))
+        dy = max(0.0, max(prev_rect[1], rect[1]) - min(prev_rect[3], rect[3]))
+        unit = max(prev_rect[3] - prev_rect[1], rect[3] - rect[1], prev_rect[2] - prev_rect[0], rect[2] - rect[0], 1.0)
+        if dx > gap_factor * unit or dy > gap_factor * unit:
+            spans.append((cur_rect, cur_chars))
+            cur_rect = rect
+            cur_chars = [ch]
+        else:
+            has_ws = False
+            if ci > prev_ci + 1:
+                for k in range(prev_ci + 1, min(ci, prev_ci + 8)):
+                    uc = int(pdfium_c.FPDFText_GetUnicode(tp, k))
+                    if uc != 0 and chr(uc).isspace():
+                        has_ws = True
+                        break
+            if has_ws or dx > 0.25 * unit:
+                cur_chars.append(" ")
+            cur_chars.append(ch)
+            cur_rect = (
+                min(cur_rect[0], rect[0]),
+                min(cur_rect[1], rect[1]),
+                max(cur_rect[2], rect[2]),
+                max(cur_rect[3], rect[3]),
+            )
+        prev_rect = rect
+        prev_ci = ci
+    if cur_rect is not None and cur_chars:
+        spans.append((cur_rect, cur_chars))
+    if len(spans) == 1 and full_raw_text is not None:
+        normalized = " ".join(full_raw_text.split())
+        if normalized:
+            return [(spans[0][0], normalized)]
+    return [(rect, "".join(chars).strip()) for rect, chars in spans if "".join(chars).strip()]
 
 
 class _RectSpatialIndex:
@@ -691,15 +780,21 @@ class _RectSpatialIndex:
         return sorted(hits)
 
 
-def _analyze_visible_text(
+def _analyze_visible_text_full(
     page: pdfium.PdfPage,
     *,
     need_boxes: bool = True,
-) -> tuple[int, list[tuple[float, float, float, float]], bool]:
-    """Return ``(visible_nonws_chars, visible_text_boxes, has_unstripped_nonclip_invisible)``."""
+    need_runs: bool = False,
+) -> tuple[
+    int,
+    list[tuple[float, float, float, float]],
+    bool,
+    list[tuple[tuple[float, float, float, float], str]],
+]:
+    """Return ``(visible_nonws_chars, visible_text_boxes, has_unstripped_nonclip_invisible, visible_runs)``."""
     tp = page.get_textpage()
     if tp.count_chars() == 0:
-        return 0, [], False
+        return 0, [], False, []
     text_type = int(pdfium_c.FPDF_PAGEOBJ_TEXT)
     cover_types = frozenset(
         {
@@ -742,9 +837,10 @@ def _analyze_visible_text(
 
     count = 0
     boxes: list[tuple[float, float, float, float]] = []
+    runs: list[tuple[tuple[float, float, float, float], str]] = []
     has_unstripped_nonclip = False
     ambiguous: list[tuple[object, tuple[float, float, float, float], bool, bool]] = []
-    direct_objs: list[tuple[object, tuple[float, float, float, float], str]] = []
+    direct_objs: list[tuple[object, tuple[float, float, float, float], str, str]] = []
     for idx, (otype, obj, rect, in_zero_alpha_form, has_clip) in enumerate(entries):
         if otype != text_type:
             continue
@@ -760,30 +856,31 @@ def _analyze_visible_text(
             opaque_backdrop_only = (idx in backdrop_indices) and not (occluded_or_clipped or needs_color_check)
             ambiguous.append((obj, rect, is_nonclip, opaque_backdrop_only))
             continue
-        obj_text = _text_obj_nonws_text(obj, tp)
+        raw_text = _text_obj_raw_text(obj, tp)
+        obj_text = "".join(ch for ch in raw_text if not ch.isspace())
         if obj_text:
             count += len(obj_text)
-            if need_boxes and rect[2] > rect[0] and rect[3] > rect[1]:
-                direct_objs.append((obj, rect, obj_text))
+            if (need_boxes or need_runs) and rect[2] > rect[0] and rect[3] > rect[1]:
+                direct_objs.append((obj, rect, obj_text, raw_text))
 
     char_cache: (
         tuple[
-            dict[int, list[tuple[float, float, float, float]]] | None,
-            list[tuple[str, tuple[float, float, float, float]]],
+            dict[int, list[_GlyphItem]] | None,
+            list[_GlyphItem],
             str,
             _RectSpatialIndex | None,
         ]
         | None
     ) = None
 
-    def _own_char_boxes(obj, obj_text: str, obj_rect: tuple[float, float, float, float]):
+    def _own_char_boxes(obj, obj_text: str, obj_rect: tuple[float, float, float, float]) -> Sequence[_GlyphItem]:
         nonlocal char_cache
         if char_cache is None:
             chars_by_obj, all_chars = _nonws_char_boxes(tp)
             if chars_by_obj is None:
-                page_text = "".join(ch for ch, _ in all_chars)
+                page_text = "".join(ch for ch, _, _ in all_chars)
                 char_index = _RectSpatialIndex(page_bbox)
-                for ci, (_, crect) in enumerate(all_chars):
+                for ci, (_, crect, _) in enumerate(all_chars):
                     if not _is_empty_rect(crect):
                         char_index.add(crect, ci)
                 char_cache = (None, all_chars, page_text, char_index)
@@ -795,16 +892,26 @@ def _analyze_visible_text(
             return chars_by_obj.get(ptr, ()) if ptr is not None else ()
         return _fallback_own_char_boxes(obj_text, obj_rect, all_chars, page_text=page_text, char_index=char_index)
 
-    if need_boxes and direct_objs:
-        for obj, obj_rect, obj_text in direct_objs:
+    if (need_boxes or need_runs) and direct_objs:
+        for obj, obj_rect, obj_text, raw_text in direct_objs:
             own_chars = _own_char_boxes(obj, obj_text, obj_rect)
-            clipped_chars = [
-                hit
-                for cr in own_chars
+            clipped_items: list[_GlyphItem] = [
+                (ch, hit, ci)
+                for ch, cr, ci in own_chars
                 if (hit := _intersect_rects(cr, obj_rect)) is not None and not _is_empty_rect(hit)
             ]
-            spans = _split_glyph_spans(clipped_chars) if clipped_chars else [obj_rect]
-            boxes.extend(spans)
+            if need_runs:
+                if clipped_items:
+                    span_runs = _split_glyph_spans_with_text(clipped_items, tp, full_raw_text=raw_text)
+                else:
+                    norm = " ".join(raw_text.split())
+                    span_runs = [(obj_rect, norm)] if norm else []
+                runs.extend(span_runs)
+                if need_boxes:
+                    boxes.extend(r for r, _ in span_runs)
+            else:
+                spans = _split_glyph_spans([r for _, r, _ in clipped_items]) if clipped_items else [obj_rect]
+                boxes.extend(spans)
 
     if ambiguous:
         # Clipped paths (triangles, holes, disjoint rects, text clips, leading whitespace) and zero-alpha
@@ -825,7 +932,8 @@ def _analyze_visible_text(
             for other_idx, (_, other_rect, _, _) in enumerate(ambiguous):
                 ambiguous_index.add(other_rect, other_idx)
             for idx, (obj, obj_rect, is_nonclip, opaque_backdrop_only) in enumerate(ambiguous):
-                obj_text = _text_obj_nonws_text(obj, tp)
+                raw_text = _text_obj_raw_text(obj, tp)
+                obj_text = "".join(ch for ch in raw_text if not ch.isspace())
                 raw_chars = len(obj_text)
                 own_chars = _own_char_boxes(obj, obj_text, obj_rect)
                 obj_visible = 0
@@ -837,32 +945,79 @@ def _analyze_visible_text(
                         else batch_mask
                     )
                     if obj_mask.any():
-                        visible_hits: list[tuple[float, float, float, float]] = []
-                        all_clipped_hits: list[tuple[float, float, float, float]] = []
-                        for char_rect in own_chars:
+                        visible_items: list[_GlyphItem] = []
+                        all_clipped_items: list[_GlyphItem] = []
+                        for ch, char_rect, ci in own_chars:
                             hit = _intersect_rects(char_rect, obj_rect)
                             if hit is None or _is_empty_rect(hit):
                                 continue
-                            if opaque_backdrop_only and need_boxes:
-                                all_clipped_hits.append(hit)
+                            if opaque_backdrop_only and (need_boxes or need_runs):
+                                all_clipped_items.append((ch, hit, ci))
                             dx0, dy0, dx1, dy1 = _page_rect_to_device_box(page, iw, ih, hit)
                             if dx1 <= dx0 or dy1 <= dy0 or not obj_mask[dy0:dy1, dx0:dx1].any():
                                 continue
                             obj_visible += 1
-                            if need_boxes:
-                                visible_hits.append(hit)
+                            if need_boxes or need_runs:
+                                visible_items.append((ch, hit, ci))
                         if opaque_backdrop_only and obj_visible > 0:
                             obj_visible = raw_chars
-                            if need_boxes:
-                                visible_hits = all_clipped_hits or [obj_rect]
+                            if need_boxes or need_runs:
+                                visible_items = all_clipped_items
                         else:
                             obj_visible = min(obj_visible, raw_chars)
                         count += obj_visible
-                        if need_boxes and visible_hits:
-                            boxes.extend(_split_glyph_spans(visible_hits))
+                        if visible_items:
+                            if need_runs and obj_visible == raw_chars:
+                                span_runs = _split_glyph_spans_with_text(visible_items, tp, full_raw_text=raw_text)
+                                runs.extend(span_runs)
+                                if need_boxes:
+                                    boxes.extend(r for r, _ in span_runs)
+                            elif need_boxes:
+                                boxes.extend(_split_glyph_spans([r for _, r, _ in visible_items]))
+                        elif opaque_backdrop_only and obj_visible > 0:
+                            if need_runs:
+                                norm = " ".join(raw_text.split())
+                                if norm:
+                                    runs.append((obj_rect, norm))
+                            if need_boxes:
+                                boxes.append(obj_rect)
                 if is_nonclip and raw_chars > obj_visible:
                     has_unstripped_nonclip = True
-    return count, boxes, has_unstripped_nonclip
+    return count, boxes, has_unstripped_nonclip, runs
+
+
+def _analyze_visible_text(
+    page: pdfium.PdfPage,
+    *,
+    need_boxes: bool = True,
+) -> tuple[int, list[tuple[float, float, float, float]], bool]:
+    """Return ``(visible_nonws_chars, visible_text_boxes, has_unstripped_nonclip_invisible)``."""
+    count, boxes, has_unstripped, _ = _analyze_visible_text_full(page, need_boxes=need_boxes, need_runs=False)
+    return count, boxes, has_unstripped
+
+
+def _visible_text_runs_view(
+    page: pdfium.PdfPage,
+) -> tuple[list[tuple[list[float], str]], list[tuple[float, float, float, float]]]:
+    """Return ``(view_runs, dst_user_boxes)`` for verified visible native text mapped onto a rasterized view."""
+    from ..bidi import paragraph_base, visual_label
+
+    _, _, _, raw_runs = _analyze_visible_text_full(page, need_boxes=False, need_runs=True)
+    if not raw_runs:
+        return [], []
+    _, h = page.get_size()
+    view_runs: list[tuple[list[float], str]] = []
+    dst_boxes: list[tuple[float, float, float, float]] = []
+    for user_rect, text in raw_runs:
+        vb = _page_rect_to_view_box(page, user_rect)
+        if vb[2] <= vb[0] or vb[3] <= vb[1]:
+            continue
+        stream_text = visual_label(text, paragraph_base(text))
+        if not stream_text:
+            continue
+        view_runs.append((vb, stream_text))
+        dst_boxes.append((vb[0], h - vb[3], vb[2], h - vb[1]))
+    return view_runs, dst_boxes
 
 
 def _visible_text_stats(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, float, float, float]]]:

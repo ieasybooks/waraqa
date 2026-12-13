@@ -119,16 +119,28 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
             vb = _visible_box(pdf_page)
             pdf_rot = _page_rotation(pdf_page)
             runs = _runs(page, src.scale)
-            if not rasterized:
+            native_runs: list[tuple[list[float], str]] = []
+            if rasterized:
+                native_runs, existing_visible = _visible_text_runs_for_raster(src.pdf, src.index)
+            else:
                 existing_visible = _visible_text_boxes(src.pdf, src.index)
-                if existing_visible:
-                    runs = [
-                        (box, text)
-                        for box, text in runs
-                        if not _overlaps_visible_text(box, vb, page.rotation, pdf_rot, existing_visible)
-                    ]
-            if runs:
-                font = _add_text_layer(out, pdf_page, runs, vb, page.rotation, font, pdf_rotation=pdf_rot)
+            if existing_visible:
+                runs = [
+                    (box, text)
+                    for box, text in runs
+                    if not _overlaps_visible_text(box, vb, page.rotation, pdf_rot, existing_visible)
+                ]
+            if native_runs or runs:
+                font = _add_text_layer(
+                    out,
+                    pdf_page,
+                    runs,
+                    vb,
+                    page.rotation,
+                    font,
+                    pdf_rotation=pdf_rot,
+                    prefix_runs=native_runs,
+                )
             written += 1
 
         if written:
@@ -647,16 +659,20 @@ def _add_text_layer(
     font=None,
     *,
     pdf_rotation: int = 0,
+    prefix_runs: list[tuple[list[float], str]] | tuple[tuple[list[float], str], ...] = (),
 ):
     font = font or _glyphless_font(pdf)
     font_key = _allocate_font_key(page, font)
     prepend_q, append_Q = _q_stack_balance(page)
     page.contents_add(Stream(pdf, (b"q\n" * prepend_q)), prepend=True)
     header = ("Q\n" * append_Q) + "q\n0 Tc 0 Tw 0 Ts 100 Tz\n"
+    prefix_body = "".join(
+        _run(box, text, visible_box, 0, font_key=font_key, pdf_rotation=0) for box, text in prefix_runs
+    )
     body = "".join(
         _run(box, text, visible_box, rotation, font_key=font_key, pdf_rotation=pdf_rotation) for box, text in runs
     )
-    content = (header + body + "Q\n").encode()
+    content = (header + prefix_body + body + "Q\n").encode()
     page.contents_add(Stream(pdf, content), prepend=False)
     return font
 
@@ -692,6 +708,22 @@ def _visible_text_boxes(pdf_path: str, page_index: int) -> list[tuple[float, flo
     try:
         _, boxes = _visible_text_stats(doc[page_index])
         return boxes
+    finally:
+        doc.close()
+
+
+def _visible_text_runs_for_raster(
+    pdf_path: str,
+    page_index: int,
+) -> tuple[list[tuple[list[float], str]], list[tuple[float, float, float, float]]]:
+    """Return ``(view_runs, dst_user_boxes)`` for verified visible native text on ``pdf_path[page_index]``."""
+    import pypdfium2 as pdfium
+
+    from .source import _visible_text_runs_view
+
+    doc = pdfium.PdfDocument(pdf_path)
+    try:
+        return _visible_text_runs_view(doc[page_index])
     finally:
         doc.close()
 

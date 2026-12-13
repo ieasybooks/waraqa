@@ -4097,3 +4097,73 @@ def test_matching_foreground_and_painted_background_text_is_treated_as_invisible
     with closing(pdfium.PdfDocument(ctrl_path)) as doc:
         assert _visible_text_char_count(doc[0]) == 5
         assert _has_unstripped_invisible_text(doc[0]) is False
+
+
+def test_raster_fallback_preserves_verified_visible_native_text_and_suppresses_overlapping_ocr(tmp_path: Path):
+    from contextlib import closing
+
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+
+    # Page with visible white-on-dark "Vol. IV" + unrelated invisible white-on-white "HIDDEN OCR".
+    src_pdf = tmp_path / "combined.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(400, 600))
+        p.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        stream = (
+            b"q 0 g 0 510 400 50 re f Q "
+            b"BT /F1 12 Tf 25 520 Td 1 g (Vol. IV) Tj ET "
+            b"BT /F1 12 Tf 25 470 Td 1 g (HIDDEN OCR) Tj ET"
+        )
+        p.Contents = doc.make_stream(stream)
+        doc.save(src_pdf)
+
+    # Case 1: OCR misreads the visible label area ("BAD OCR") and reads body scan ("REAL SCAN").
+    pg_overlap = Page(
+        "p0001",
+        400,
+        600,
+        [
+            Line((24, 68, 70, 82), "BAD OCR", "BAD OCR"),
+            Line((40, 260, 220, 290), "REAL SCAN", "REAL SCAN"),
+        ],
+        [0, 1],
+        [],
+        [],
+        source=Source(str(src_pdf), 0, 1.0, has_text=False, scan=True),
+    )
+    out_overlap = tmp_path / "out_overlap.pdf"
+    assert write_searchable_pdf([pg_overlap], tmp_path, out_overlap) == 1
+
+    # Case 2: OCR misses the label completely; native visible label must still be preserved.
+    pg_missed = Page(
+        "p0001",
+        400,
+        600,
+        [Line((40, 260, 220, 290), "REAL SCAN", "REAL SCAN")],
+        [0],
+        [],
+        [],
+        source=Source(str(src_pdf), 0, 1.0, has_text=False, scan=True),
+    )
+    out_missed = tmp_path / "out_missed.pdf"
+    assert write_searchable_pdf([pg_missed], tmp_path, out_missed) == 1
+
+    with closing(pdfium.PdfDocument(src_pdf)) as sdoc:
+        src_arr = np.asarray(sdoc[0].render(scale=1.0).to_pil().convert("RGB"))
+    for out_pdf in (out_overlap, out_missed):
+        with closing(pdfium.PdfDocument(out_pdf)) as odoc:
+            txt = odoc[0].get_textpage().get_text_bounded()
+            out_arr = np.asarray(odoc[0].render(scale=1.0).to_pil().convert("RGB"))
+        assert "Vol. IV" in txt, (out_pdf.name, txt)
+        assert "REAL SCAN" in txt, (out_pdf.name, txt)
+        assert "HIDDEN OCR" not in txt, (out_pdf.name, txt)
+        assert "BAD OCR" not in txt, (out_pdf.name, txt)
+        assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0
