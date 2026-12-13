@@ -173,14 +173,18 @@ def evaluate_loss(model: torch.nn.Module, loader: DataLoader, device: str) -> fl
     model.eval()
     total = 0.0
     n = 0
-    for pixel_values, labels in loader:
-        pixel_values = pixel_values.to(device)
-        moved = [{k: v.to(device) for k, v in t.items()} for t in labels]
-        loss = model(pixel_values=pixel_values, labels=moved).loss
-        total += float(loss.item())
-        n += 1
-    model.train()
-    return total / max(n, 1)
+    try:
+        for pixel_values, labels in loader:
+            pixel_values = pixel_values.to(device)
+            moved = [{k: v.to(device) for k, v in t.items()} for t in labels]
+            loss = model(pixel_values=pixel_values, labels=moved).loss
+            total += float(loss.item())
+            n += 1
+    finally:
+        model.train()
+    if n == 0:
+        raise ValueError("validation loader produced zero batches")
+    return total / n
 
 
 def set_backbone_frozen(model: torch.nn.Module, frozen: bool) -> None:
@@ -211,6 +215,10 @@ def main(argv: list[str] | None = None) -> int:
 
     train_ds = CocoLayoutDataset(args.train_coco, args.train_images, TURATH_LAYOUT_LABELS)
     val_ds = CocoLayoutDataset(args.val_coco, args.val_images, TURATH_LAYOUT_LABELS)
+    if len(train_ds) == 0:
+        raise ValueError(f"training layout dataset is empty: {args.train_coco}")
+    if len(val_ds) == 0:
+        raise ValueError(f"validation layout dataset is empty: {args.val_coco}")
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, collate_fn=collate_fn)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, collate_fn=collate_fn)
 

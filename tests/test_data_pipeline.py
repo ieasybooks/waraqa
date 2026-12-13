@@ -354,3 +354,15 @@ def test_train_optional_dependencies_include_scipy():
     m = re.search(r"train\s*=\s*\[([^\]]+)\]", text, re.DOTALL)
     assert m is not None
     assert '"scipy"' in m.group(1) or "'scipy'" in m.group(1)
+
+
+def test_layout_evaluate_loss_rejects_empty_validation_loader():
+    import pytest
+
+    torch = pytest.importorskip("torch")
+    from train.layout import evaluate_loss
+
+    model = torch.nn.Linear(2, 2)
+    with pytest.raises(ValueError, match="zero batches"):
+        evaluate_loss(model, [], "cpu")
+    assert model.training is True
