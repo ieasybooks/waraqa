@@ -29,6 +29,8 @@ LINE_FINDER = "book/lines.onnx"
 FINDER_INK = 0.6  # the finder's lines are used only when they hold this much of the ink
 MAX_WIDTH = 2048  # allows 512 CTC steps for long, heavily vocalized classical Arabic lines
 BATCH_PIXELS = 64 * 1024
+MAX_BATCH_SIZE = 32
+RECOGNIZE_WINDOW = 64
 PAD_RIGHT = 16  # blank columns after each line, matching training
 FLATTEN = os.environ.get("WARAQA_FLATTEN", "1") == "1"
 UNEVEN = float(os.environ.get("WARAQA_UNEVEN", 40))  # paper brightness range that counts as uneven lighting
@@ -112,8 +114,32 @@ class Waraqa:
 
     def recognize(self, images: Iterable[ImageLike], crop: bool = True, split: bool = True) -> list[Recognition]:
         """Like ``read_many``, with the left-to-right visual string and a confidence for each image."""
+        results: list[Recognition] = []
         groups: list[range] = []
         inputs: list[np.ndarray] = []
+        buffered_cols = 0
+
+        def _flush_window() -> None:
+            nonlocal buffered_cols
+            if not groups:
+                return
+            lines = self._recognize_lines(inputs)
+            for g in groups:
+                parts = [lines[i] for i in g if lines[i].text]
+                if len(g) == 1 or not parts:
+                    results.append(lines[g[0]] if len(g) == 1 else Recognition("", "", 0.0))
+                else:
+                    results.append(
+                        Recognition(
+                            "\n".join(r.text for r in parts),
+                            "\n".join(r.visual for r in parts),
+                            float(np.mean([r.confidence for r in parts])),
+                        )
+                    )
+            groups.clear()
+            inputs.clear()
+            buffered_cols = 0
+
         for image in images:
             gray = to_gray(image)
             crops = (
@@ -121,22 +147,13 @@ class Waraqa:
                 if crop
                 else [normalize_contrast(gray, gentle=True)]
             )
-            groups.append(range(len(inputs), len(inputs) + len(crops)))
-            inputs += [scale_to_height(c, self.line_height, self.max_width) for c in crops]
-        lines = self._recognize_lines(inputs)
-        results = []
-        for g in groups:
-            parts = [lines[i] for i in g if lines[i].text]
-            if len(g) == 1 or not parts:
-                results.append(lines[g[0]] if len(g) == 1 else Recognition("", "", 0.0))
-            else:
-                results.append(
-                    Recognition(
-                        "\n".join(r.text for r in parts),
-                        "\n".join(r.visual for r in parts),
-                        float(np.mean([r.confidence for r in parts])),
-                    )
-                )
+            scaled = [scale_to_height(c, self.line_height, self.max_width) for c in crops]
+            groups.append(range(len(inputs), len(inputs) + len(scaled)))
+            inputs.extend(scaled)
+            buffered_cols += sum(arr.shape[1] + PAD_RIGHT for arr in scaled)
+            if len(inputs) >= RECOGNIZE_WINDOW or buffered_cols >= 4 * BATCH_PIXELS:
+                _flush_window()
+        _flush_window()
         return results
 
     def _recognize_lines(self, inputs: list[np.ndarray]) -> list[Recognition]:
@@ -466,7 +483,11 @@ def _batches(inputs: list[np.ndarray]) -> Iterable[list[int]]:
     start = 0
     while start < len(order):
         end = start + 1
-        while end < len(order) and (end - start + 1) * inputs[order[end]].shape[1] <= BATCH_PIXELS:
+        while end < len(order):
+            count = end - start + 1
+            padded_w = _round_up(inputs[order[end]].shape[1] + PAD_RIGHT, 4)
+            if count > MAX_BATCH_SIZE or count * padded_w > BATCH_PIXELS:
+                break
             end += 1
         yield order[start:end]
         start = end

@@ -113,3 +113,43 @@ def test_16bit_grayscale_images_scale_instead_of_clipping_to_white(tmp_path):
         assert g.dtype == np.uint8
         assert g[5, 5] >= 225, f"paper should stay bright, got {g[5, 5]}"
         assert g[30, 80] <= 25, f"16-bit ink should scale to dark gray, got {g[30, 80]}"
+
+
+def test_recognize_streams_in_bounded_windows_and_caps_batch_size():
+    from waraqa.ocr import MAX_BATCH_SIZE, RECOGNIZE_WINDOW, Recognition, Waraqa
+
+    # 1. _batches caps batch count even for hundreds of tiny narrow lines.
+    tiny = [np.zeros((64, 8), np.float32) for _ in range(200)]
+    batches = list(_batches(tiny))
+    assert all(len(b) <= MAX_BATCH_SIZE for b in batches)
+    assert sorted(i for b in batches for i in b) == list(range(200))
+
+    # 2. recognize() starts running _recognize_lines before exhausting a large generator.
+    ocr = Waraqa.__new__(Waraqa)
+    ocr.finder = None
+    ocr.line_height = 64
+    ocr.max_width = 2048
+
+    yielded = 0
+    yielded_at_first_infer: list[int] = []
+    max_window_seen = 0
+
+    def _fake_recognize_lines(inputs):
+        nonlocal max_window_seen
+        if not yielded_at_first_infer:
+            yielded_at_first_infer.append(yielded)
+        max_window_seen = max(max_window_seen, len(inputs))
+        return [Recognition(f"w={arr.shape[1]}", f"w={arr.shape[1]}", 1.0) for arr in inputs]
+
+    ocr._recognize_lines = _fake_recognize_lines  # type: ignore[method-assign]
+
+    def _gen():
+        nonlocal yielded
+        for k in range(150):
+            yielded += 1
+            yield np.full((32, 80 + (k % 10)), 255, dtype=np.uint8)
+
+    out = ocr.recognize(_gen(), crop=False, split=False)
+    assert len(out) == 150
+    assert yielded_at_first_infer == [RECOGNIZE_WINDOW]
+    assert max_window_seen <= RECOGNIZE_WINDOW
