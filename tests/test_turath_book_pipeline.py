@@ -9977,3 +9977,96 @@ def test_minor_table_region_overhang_does_not_steal_table_into_adjacent_column()
             for span in ("full", "partial"):
                 for anchor in (True, False):
                     _run_case(region_end, table_end, span, anchor)
+
+
+def test_repeated_edge_digits_still_split_around_unique_interior_native_span(tmp_path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pf
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.page import Line, Page, Source
+    from waraqa.book.searchable_pdf import _split_matching_native_interior, write_searchable_pdf
+
+    assert _split_matching_native_interior("998", "9") == ("9", False, "8", False)
+    assert _split_matching_native_interior("999", "9") == ("9", False, "9", False)
+    assert _split_matching_native_interior("799", "9") == ("7", False, "9", False)
+    assert _split_matching_native_interior("887", "8") == ("8", False, "7", False)
+    assert _split_matching_native_interior("877", "7") == ("8", False, "7", False)
+    assert _split_matching_native_interior("777", "7") == ("7", False, "7", False)
+    assert _split_matching_native_interior("9 9 8", "9") == ("9", True, "8", True)
+    assert _split_matching_native_interior("5558", "55") == ("5", False, "8", False)
+    # Multiple plausible interior positions must keep the conservative fallback.
+    assert _split_matching_native_interior("9999", "9") is None
+
+    font = ImageFont.truetype("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", 144)
+    for hidden in (False, True):
+        for spaced in (False, True):
+            for left_d, label, right_d in (("9", "9", "8"), ("9", "9", "9"), ("7", "9", "9"), ("8", "8", "7")):
+                right_edge = 120 + round(26.7 * len(label)) + 7
+                high = round((right_edge + 27) * 200 / 72)
+                transcript = (" " if spaced else "").join((left_d, label, right_d))
+
+                im = Image.new("L", (400 * 3, 600 * 3), 255)
+                draw = ImageDraw.Draw(im)
+                draw.text((94 * 3, 55 * 3), left_d, 0, anchor="ls", font=font)
+                draw.text((right_edge * 3, 55 * 3), right_d, 0, anchor="ls", font=font)
+
+                src_pdf = tmp_path / f"repeat_{int(hidden)}_{int(spaced)}_{left_d}{label}{right_d}.pdf"
+                with pikepdf.Pdf.new() as pdf:
+                    pg = pdf.add_blank_page(page_size=(400, 600))
+                    img_stream = pdf.make_stream(
+                        im.tobytes(),
+                        Type=pikepdf.Name.XObject,
+                        Subtype=pikepdf.Name.Image,
+                        ColorSpace=pikepdf.Name.DeviceGray,
+                        BitsPerComponent=8,
+                        Width=im.width,
+                        Height=im.height,
+                    )
+                    f1 = pikepdf.Dictionary(
+                        Type=pikepdf.Name.Font,
+                        Subtype=pikepdf.Name.Type1,
+                        BaseFont=pikepdf.Name.Helvetica,
+                    )
+                    pg.Resources = pikepdf.Dictionary(
+                        XObject=pikepdf.Dictionary(Im=img_stream),
+                        Font=pikepdf.Dictionary(F1=f1),
+                    )
+                    ops = f"q 400 0 0 600 0 0 cm /Im Do Q BT /F1 48 Tf 120 545 Td ({label}) Tj ET "
+                    if hidden:
+                        ops += "BT 3 Tr /F1 18 Tf 20 120 Td (STALE) Tj ET "
+                    pg.Contents = pdf.make_stream(ops.encode())
+                    pdf.save(src_pdf)
+
+                scale = 200 / 72
+                box = (round(94 * scale), 36, high, 242)
+                page = Page(
+                    "p0001",
+                    round(400 * scale),
+                    round(600 * scale),
+                    [Line(box, transcript, transcript)],
+                    [0],
+                    [],
+                    [],
+                    source=Source(str(src_pdf), 0, scale, has_text=False, scan=True),
+                )
+                out_pdf = tmp_path / f"out_{src_pdf.name}"
+                write_searchable_pdf([page], tmp_path, out_pdf)
+
+                src_doc = pf.PdfDocument(src_pdf)
+                out_doc = pf.PdfDocument(out_pdf)
+                try:
+                    extracted = out_doc[0].get_textpage().get_text_bounded()
+                    src_arr = np.asarray(src_doc[0].render(scale=1).to_pil().convert("RGB"))
+                    out_arr = np.asarray(out_doc[0].render(scale=1).to_pil().convert("RGB"))
+                finally:
+                    src_doc.close()
+                    out_doc.close()
+                assert "".join(extracted.split()) == "".join(transcript.split()), (
+                    hidden,
+                    spaced,
+                    transcript,
+                    extracted,
+                )
+                assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0

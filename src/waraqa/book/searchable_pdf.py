@@ -1397,9 +1397,10 @@ def _split_matching_native_interior(ocr_text: str, native_text: str) -> tuple[st
     if len(norm_ocr) <= nlen + 1:
         return None
     hits: list[int] = []
-    start = 0
-    while True:
-        pos = norm_ocr.find(norm_native, start)
+    start = 1
+    end_limit = len(norm_ocr) - 1
+    while start + nlen <= end_limit:
+        pos = norm_ocr.find(norm_native, start, end_limit)
         if pos < 0:
             break
         hits.append(pos)
@@ -1407,8 +1408,6 @@ def _split_matching_native_interior(ocr_text: str, native_text: str) -> tuple[st
     if len(hits) != 1:
         return None
     pos = hits[0]
-    if pos == 0 or pos + nlen >= len(norm_ocr):
-        return None
     match_start = nonspace_idx[pos]
     match_end = nonspace_idx[pos + nlen - 1] + 1
     raw_left = ocr_text[:match_start]
