@@ -90,3 +90,26 @@ def test_text_line_detector_small_image_scale_145_to_159():
         gray = np.full((h, 400), 255, dtype=np.uint8)
         boxes = det.detect(gray)
         assert boxes == [(50.0, 40.0, 250.0, 90.0)], f"height={h} distorted box: {boxes}"
+
+
+def test_16bit_grayscale_images_scale_instead_of_clipping_to_white(tmp_path):
+    from PIL import Image
+
+    from waraqa.book.source import colour_or_gray, iter_pages
+    from waraqa.ocr import to_gray
+
+    arr16 = np.full((60, 160), 60000, dtype=np.uint16)
+    arr16[15:45, 25:135] = 4000  # dark 16-bit ink (> 255, previously clipped to solid white 255!)
+    im16 = Image.fromarray(arr16)
+    png16 = tmp_path / "scan16.png"
+    im16.save(png16)
+
+    for g in (
+        to_gray(png16),
+        to_gray(arr16),
+        np.asarray(colour_or_gray(im16)),
+        np.asarray(next(iter_pages(png16)).image),
+    ):
+        assert g.dtype == np.uint8
+        assert g[5, 5] >= 225, f"paper should stay bright, got {g[5, 5]}"
+        assert g[30, 80] <= 25, f"16-bit ink should scale to dark gray, got {g[30, 80]}"

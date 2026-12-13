@@ -203,14 +203,43 @@ def flatten_alpha(image: Image.Image) -> Image.Image:
     return composited.convert("L") if image.mode == "LA" else composited.convert("RGB")
 
 
+def to_luma_image(image: Image.Image) -> Image.Image:
+    """Convert any PIL image (including 16-bit grayscale and transparent images) cleanly to 8-bit ``L``."""
+    image = flatten_alpha(image)
+    if image.mode.startswith("I;16"):
+        arr = np.asarray(image, dtype=np.float32)
+        return Image.fromarray(np.clip(np.rint(arr / 257.0), 0, 255).astype(np.uint8), mode="L")
+    if image.mode == "I":
+        arr = np.asarray(image, dtype=np.float32)
+        hi = float(arr.max()) if arr.size else 0.0
+        lo = float(arr.min()) if arr.size else 0.0
+        if hi > 255.0:
+            arr = arr / 257.0 if lo >= 0.0 and hi <= 65535.0 else (arr - lo) * (255.0 / max(1.0, hi - lo))
+        return Image.fromarray(np.clip(np.rint(arr), 0, 255).astype(np.uint8), mode="L")
+    if image.mode == "F":
+        arr = np.asarray(image, dtype=np.float32)
+        if arr.size:
+            lo, hi = float(arr.min()), float(arr.max())
+            if lo >= 0.0 and hi <= 1.0:
+                arr = arr * 255.0
+            elif hi > 255.0 or lo < 0.0:
+                arr = (arr - lo) * (255.0 / max(1e-6, hi - lo))
+        return Image.fromarray(np.clip(np.rint(arr), 0, 255).astype(np.uint8), mode="L")
+    return image.convert("L")
+
+
 def to_gray(image: ImageLike) -> np.ndarray:
     if isinstance(image, (str, os.PathLike)):
         image = Image.open(image)
     if isinstance(image, np.ndarray):
-        if image.ndim == 2:
-            return image.astype(np.uint8)
-        image = Image.fromarray(image[..., :4].astype(np.uint8))
-    return np.asarray(flatten_alpha(image).convert("L"))
+        if image.dtype == np.uint16:
+            scaled = np.clip(np.rint(image.astype(np.float32) / 257.0), 0, 255).astype(np.uint8)
+        else:
+            scaled = image.astype(np.uint8)
+        if scaled.ndim == 2:
+            return scaled
+        image = Image.fromarray(scaled[..., :4])
+    return np.asarray(to_luma_image(image))
 
 
 def _paper(gray: np.ndarray) -> np.ndarray:

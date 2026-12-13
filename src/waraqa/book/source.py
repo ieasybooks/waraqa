@@ -12,7 +12,7 @@ import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
 from PIL import Image
 
-from ..ocr import flatten_alpha
+from ..ocr import flatten_alpha, to_luma_image
 from .page import Source
 
 DPI = 200
@@ -63,10 +63,10 @@ def _pdf_pages(path: Path, pages: Sequence[int] | None) -> Iterator[PageImage]:
 
 
 def colour_or_gray(image: Image.Image) -> Image.Image:
-    """RGB when the page has colour, else grayscale (compositing transparency onto white first)."""
+    """RGB when the page has colour, else grayscale (compositing transparency and scaling 16-bit gray first)."""
     image = flatten_alpha(image)
-    if image.mode in ("1", "L", "I", "I;16", "F"):
-        return image.convert("L")
+    if image.mode in ("1", "L", "I", "F") or image.mode.startswith("I;16"):
+        return to_luma_image(image)
     rgb = image.convert("RGB")
     small = np.asarray(rgb.reduce(4) if min(rgb.size) >= 64 else rgb, dtype=np.int16)
     spread = small.max(axis=2) - small.min(axis=2)
