@@ -726,12 +726,23 @@ def _insert_out_of_flow_blocks(
     else:
         ordered_groups = [kind_ids]
 
+    def _is_local_single_col_heading(run: list[int], rx0: float, rx2: float) -> bool:
+        if len(disjoint_cols) < 2 or any(flow[p] in separators for p in run):
+            return False
+        hits = [idx for idx, (cx0, cx2) in enumerate(disjoint_cols) if min(rx2, cx2) > max(rx0, cx0)]
+        return len(hits) == 1
+
     intervening_ys = [boxes[i][1] for i in kind_ids]
     init_starts, init_run_y0, init_is_sep = _section_starts(
         runs, flow, boxes, roles, separators=separators, intervening_ys=intervening_ys, hm=hm
     )
     section_breaks = [init_run_y0[s] for s in init_starts[1:]]
-    if runs and init_is_sep[0] and all(init_run_y0[j] >= init_run_y0[0] for j in range(1, len(runs))):
+    if (
+        runs
+        and init_is_sep[0]
+        and not _is_local_single_col_heading(*runs[0])
+        and all(init_run_y0[j] >= init_run_y0[0] for j in range(1, len(runs)))
+    ):
         section_breaks.insert(0, init_run_y0[0])
 
     for group in ordered_groups:
@@ -750,8 +761,10 @@ def _insert_out_of_flow_blocks(
                     cur_runs, flow, boxes, roles, separators=separators, intervening_ys=intervening_ys, hm=hm
                 )
                 if cur_runs and run_is_sep[0] and y0 < run_y0[0]:
-                    flow[0:0] = seq
-                    continue
+                    r0_run, r0_x0, r0_x2 = cur_runs[0]
+                    if not _is_local_single_col_heading(r0_run, r0_x0, r0_x2) or min(bx2, r0_x2) > max(bx0, r0_x0):
+                        flow[0:0] = seq
+                        continue
                 sec_idx = 0
                 for s in range(1, len(section_starts)):
                     if y0 >= run_y0[section_starts[s]]:
