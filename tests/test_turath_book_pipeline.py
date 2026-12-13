@@ -1467,3 +1467,92 @@ def test_searchable_pdf_does_not_duplicate_short_visible_digital_text(tmp_path: 
         assert txt.count("SCANNED_BODY") == 1, f"expected SCANNED_BODY once, got: {txt!r}"
     finally:
         pdf.close()
+
+
+def test_searchable_pdf_form_xobject_caller_tr_and_no_shared_mutation(tmp_path: Path):
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Array, Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+
+    src_pdf = tmp_path / "shared_form.pdf"
+    with pikepdf.Pdf.new() as doc:
+        font_dict = Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        shared_form = doc.make_stream(
+            b"BT /F1 18 Tf 40 500 Td (SHARED_FORM_TEXT) Tj ET\n",
+            Type=Name.XObject,
+            Subtype=Name.Form,
+            BBox=Array([0, 0, 400, 600]),
+            Resources=Dictionary(Font=font_dict),
+        )
+        # Page 1: scanned page invoking shared_form under caller `3 Tr` (invisible) + also once under `0 Tr` (visible)
+        _make_pdf_page(doc, 400, 600)
+        p1 = doc.pages[-1]
+        p1.Resources = Dictionary(XObject=Dictionary(Fm=shared_form), Font=font_dict)
+        p1.Contents = doc.make_stream(b"q 3 Tr /Fm Do Q\n")
+
+        # Page 2: digital page invoking the EXACT SAME indirect Form XObject visibly (`0 Tr`)
+        _make_pdf_page(doc, 400, 600)
+        p2 = doc.pages[-1]
+        p2.Resources = Dictionary(XObject=Dictionary(Fm=shared_form), Font=font_dict)
+        p2.Contents = doc.make_stream(b"q 0 Tr /Fm Do Q\n")
+
+        # Page 3: single scanned page invoking the same Form once visibly and once invisibly
+        _make_pdf_page(doc, 400, 600)
+        p3 = doc.pages[-1]
+        p3.Resources = Dictionary(XObject=Dictionary(Fm=shared_form), Font=font_dict)
+        p3.Contents = doc.make_stream(b"q 0 Tr /Fm Do Q\nq 3 Tr 0 -100 cm /Fm Do Q\n")
+        doc.save(src_pdf)
+
+    out_pdf = tmp_path / "out.pdf"
+    pages = [
+        Page(
+            "p0001",
+            400,
+            600,
+            [Line((40, 260, 220, 290), "FRESH_P1", "FRESH_P1", Role.BODY)],
+            [0],
+            [],
+            [],
+            source=Source(str(src_pdf), 0, 1.0, has_text=False, scan=True),
+        ),
+        Page(
+            "p0002",
+            400,
+            600,
+            [],
+            [],
+            [],
+            [],
+            source=Source(str(src_pdf), 1, 1.0, has_text=True, scan=False),
+        ),
+        Page(
+            "p0003",
+            400,
+            600,
+            [Line((40, 260, 220, 290), "FRESH_P3", "FRESH_P3", Role.BODY)],
+            [0],
+            [],
+            [],
+            source=Source(str(src_pdf), 2, 1.0, has_text=False, scan=True),
+        ),
+    ]
+    assert write_searchable_pdf(pages, tmp_path, out_pdf) == 3
+
+    pdf = pdfium.PdfDocument(out_pdf)
+    try:
+        txt1 = pdf[0].get_textpage().get_text_bounded()
+        txt2 = pdf[1].get_textpage().get_text_bounded()
+        txt3 = pdf[2].get_textpage().get_text_bounded()
+        # Page 1: invisible Form XObject under `3 Tr` stripped; fresh OCR kept
+        assert "SHARED_FORM_TEXT" not in txt1, f"invisible form text leaked on p1: {txt1!r}"
+        assert "FRESH_P1" in txt1
+        # Page 2: digital page's shared Form XObject must remain completely untouched!
+        assert "SHARED_FORM_TEXT" in txt2, f"shared form on digital p2 was mutated: {txt2!r}"
+        # Page 3: visible invocation preserved once, invisible invocation stripped, fresh OCR kept
+        assert txt3.count("SHARED_FORM_TEXT") == 1, f"expected 1 visible form copy on p3: {txt3!r}"
+        assert "FRESH_P3" in txt3
+    finally:
+        pdf.close()

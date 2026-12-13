@@ -133,12 +133,30 @@ def _raster_page_image(page: Page, image_dir: str | Path, src: Source) -> Image.
     return img.convert("RGB") if img.mode == "RGBA" else img
 
 
+STREAM_PRIVATE_KEYS = {
+    Name.Length,
+    Name.Filter,
+    Name.DecodeParms,
+    Name.F,
+    Name.FFilter,
+    Name.FDecodeParms,
+    Name.DL,
+}
+
+
 def _copy_without_invisible_text(out: pikepdf.Pdf, page: pikepdf.Page) -> bool:
     out.pages.append(page)
     copy = out.pages[-1]
     try:
-        copy.obj.Contents = out.make_stream(_strip_invisible_text(copy))
-        _strip_forms(copy.obj.get(Name.Resources), set(), 0)
+        raw_res = copy.obj.get(Name.Resources)
+        if raw_res is None:
+            raw_res = _inherited(copy.obj, Name.Resources)
+        stripped, updated_res = _strip_stream_and_forms(
+            out, copy, raw_res, initial_tr=0, depth=0, ancestors=frozenset()
+        )
+        copy.obj.Contents = out.make_stream(stripped)
+        if updated_res is not None:
+            copy.obj[Name.Resources] = updated_res
     except (pikepdf.PdfError, ValueError, TypeError, _UnsafeMixedTextBlock):
         del out.pages[-1]
         return False
@@ -184,15 +202,16 @@ def _inherited(obj, key):
     return None
 
 
-def _strip_invisible_text(content) -> bytes:
-    """Remove only invisible OCR text (rendering mode ``3 Tr``), preserving visible text overlays."""
+def _strip_invisible_instructions(content, *, initial_tr: int = 0) -> tuple[list, list[tuple[int, str, int]]]:
+    """Strip invisible OCR text (``3 Tr``), returning ``(instructions, [(idx, xobj_name, caller_tr), ...])``."""
     kept: list = []
+    do_calls: list[tuple[int, str, int]] = []
     block: list = []
     inside = False
     has_visible = False
     has_invisible = False
-    tr_stack = [0]
-    bt_tr_stack = [0]
+    tr_stack = [initial_tr]
+    bt_tr_stack = [initial_tr]
 
     for instruction in pikepdf.parse_content_stream(content):
         op = str(instruction.operator)
@@ -233,10 +252,19 @@ def _strip_invisible_text(content) -> bytes:
                     has_visible = True
             block.append(instruction)
         else:
+            if op == "Do" and instruction.operands:
+                name = str(instruction.operands[0]).lstrip("/")
+                do_calls.append((len(kept), name, tr_stack[-1]))
             kept.append(instruction)
 
     if block:
         kept.extend(block)
+    return kept, do_calls
+
+
+def _strip_invisible_text(content, *, initial_tr: int = 0) -> bytes:
+    """Remove only invisible OCR text (rendering mode ``3 Tr``), preserving visible text overlays."""
+    kept, _ = _strip_invisible_instructions(content, initial_tr=initial_tr)
     return pikepdf.unparse_content_stream(kept)
 
 
@@ -316,15 +344,86 @@ def _filter_mixed_bt_block(block: list, initial_tr_stack: list[int]) -> list:
     return out
 
 
-def _strip_forms(resources, seen: set, depth: int) -> None:
-    if resources is None or depth > 3 or Name.XObject not in resources:
-        return
-    for _, xobject in resources.XObject.items():
-        if xobject.get(Name.Subtype) != Name.Form or xobject.objgen in seen:
+def _clone_form_xobject(out: pikepdf.Pdf, xobject, stripped_bytes: bytes, updated_res) -> Stream:
+    cloned = out.make_stream(stripped_bytes)
+    for key, value in xobject.stream_dict.items():
+        if key in STREAM_PRIVATE_KEYS:
             continue
-        seen.add(xobject.objgen)
-        xobject.write(_strip_invisible_text(xobject))
-        _strip_forms(xobject.get(Name.Resources), seen, depth + 1)
+        cloned[key] = value
+    if updated_res is not None:
+        cloned[Name.Resources] = updated_res
+    return cloned
+
+
+def _strip_stream_and_forms(
+    out: pikepdf.Pdf,
+    content,
+    resources,
+    *,
+    initial_tr: int,
+    depth: int,
+    ancestors: frozenset,
+) -> tuple[bytes, Dictionary | None]:
+    """Strip invisible OCR text from ``content`` and clone any invoked Form XObjects per caller ``Tr``."""
+    kept, do_calls = _strip_invisible_instructions(content, initial_tr=initial_tr)
+    if not do_calls or resources is None or Name.XObject not in resources:
+        return pikepdf.unparse_content_stream(kept), None
+
+    raw_xobjs = resources.XObject
+    form_calls: list[tuple[int, str, int, object]] = []
+    for instr_idx, name, caller_tr in do_calls:
+        xobj = raw_xobjs.get(Name("/" + name))
+        if xobj is not None and xobj.get(Name.Subtype) == Name.Form:
+            form_calls.append((instr_idx, name, caller_tr, xobj))
+
+    if not form_calls:
+        return pikepdf.unparse_content_stream(kept), None
+    if depth >= 8:
+        raise _UnsafeMixedTextBlock("form XObject nesting exceeds maximum depth")
+
+    new_res = Dictionary(resources)
+    new_xobjs = Dictionary(raw_xobjs)
+    used_keys = {str(k).lstrip("/") for k in new_xobjs}
+
+    tr_modes_per_name: dict[str, set[int]] = {}
+    for _, name, caller_tr, _ in form_calls:
+        tr_modes_per_name.setdefault(name, set()).add(caller_tr)
+
+    cloned_cache: dict[tuple[str, int], tuple[str, Stream]] = {}
+    for instr_idx, name, caller_tr, xobj in form_calls:
+        cache_key = (name, caller_tr)
+        if cache_key not in cloned_cache:
+            objgen = xobj.objgen
+            if objgen != (0, 0) and objgen in ancestors:
+                raise _UnsafeMixedTextBlock("cyclic form XObject reference")
+            next_ancestors = ancestors | ({objgen} if objgen != (0, 0) else set())
+            form_bytes, form_res = _strip_stream_and_forms(
+                out,
+                xobj,
+                xobj.get(Name.Resources),
+                initial_tr=caller_tr,
+                depth=depth + 1,
+                ancestors=next_ancestors,
+            )
+            cloned_stream = _clone_form_xobject(out, xobj, form_bytes, form_res)
+            if len(tr_modes_per_name[name]) == 1:
+                target_key = name
+            else:
+                target_key = f"{name}_tr{caller_tr}"
+                suffix = 1
+                while target_key in used_keys:
+                    target_key = f"{name}_tr{caller_tr}_{suffix}"
+                    suffix += 1
+                used_keys.add(target_key)
+            new_xobjs[Name("/" + target_key)] = cloned_stream
+            cloned_cache[cache_key] = (target_key, cloned_stream)
+
+        target_key, _ = cloned_cache[cache_key]
+        if target_key != name:
+            kept[instr_idx] = ContentStreamInstruction([Name("/" + target_key)], Operator("Do"))
+
+    new_res[Name.XObject] = new_xobjs
+    return pikepdf.unparse_content_stream(kept), new_res
 
 
 def _runs(page: Page, scale: float) -> list[tuple[list[float], str]]:
