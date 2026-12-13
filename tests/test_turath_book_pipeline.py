@@ -9783,3 +9783,70 @@ def test_unequal_columns_merge_nonconcurrent_prose_fragments_and_respect_table_r
 
     # Even when no left-column prose or heading spans the full column, the enclosing table region matches its column.
     _run_case(850, 250, full_l770=False, headings_span=False)
+
+
+def test_wider_antialiased_straight_and_slanted_dividers_do_not_duplicate_native_heading(tmp_path: Path):
+    from contextlib import closing
+
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    font_path = Path("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
+    scan_font = ImageFont.truetype(str(font_path), 72) if font_path.is_file() else ImageFont.load_default(size=72)
+
+    for hidden in (False, True):
+        for offset in (0, 2):
+            for width in (3.0, 3.25, 3.5, 4.0):
+                for pad in (5, 12):
+                    pdf_path = tmp_path / f"wide_div_{int(hidden)}_{offset}_{width}_{pad}.pdf"
+                    im = Image.new("L", (1200, 1800), 255)
+                    ImageDraw.Draw(im).text((80 * 3, 210 * 3), "REAL SCAN", 0, anchor="ls", font=scan_font)
+                    y0, y1 = 545 - pad, 580 + pad
+                    ops = (
+                        "q 400 0 0 600 0 0 cm /Im Do Q "
+                        f"q 0.5 G {width} w 154 {y0} m {154 + offset} {y1} l S Q "
+                        "q 0 g BT /F1 48 Tf 20 545 Td (PART TWO) Tj ET Q "
+                    )
+                    if hidden:
+                        ops += "q 1 g BT /F1 12 Tf 25 300 Td (HIDDEN OCR) Tj ET Q"
+                    with pikepdf.Pdf.new() as pdf:
+                        pg = pdf.add_blank_page(page_size=(400, 600))
+                        img = pdf.make_stream(
+                            im.tobytes(),
+                            Type=Name.XObject,
+                            Subtype=Name.Image,
+                            ColorSpace=Name.DeviceGray,
+                            BitsPerComponent=8,
+                            Width=1200,
+                            Height=1800,
+                        )
+                        pg.Resources = Dictionary(
+                            XObject=Dictionary(Im=img),
+                            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                        )
+                        pg.Contents = pdf.make_stream(ops.encode())
+                        pdf.save(pdf_path)
+
+                    it = next(iter_pages(pdf_path))
+                    assert it.source is not None and it.source.scan
+                    lines = [
+                        Line((50, 35, 760, 175), "PART TWO", "PART TWO"),
+                        Line((220, 520, 720, 620), "REAL SCAN", "REAL SCAN"),
+                    ]
+                    page = Page("p0001", *it.image.size, lines, [0, 1], [], [], source=it.source)
+                    out_pdf = tmp_path / f"out_{pdf_path.name}"
+                    assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+                    with closing(pdfium.PdfDocument(pdf_path)) as doc:
+                        before = np.array(doc[0].render(scale=it.source.scale).to_pil().convert("RGB"))
+                    with closing(pdfium.PdfDocument(out_pdf)) as doc:
+                        extracted = doc[0].get_textpage().get_text_bounded()
+                        after = np.array(doc[0].render(scale=it.source.scale).to_pil().convert("RGB"))
+                    assert int(np.any(before != after, axis=-1).sum()) == 0
+                    assert extracted.count("PART TWO") == 1, (hidden, offset, width, pad, extracted)
+                    assert "REAL SCAN" in extracted, (hidden, offset, width, pad, extracted)

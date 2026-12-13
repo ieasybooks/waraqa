@@ -1176,7 +1176,7 @@ def _make_gap_ink_checker(
                 core_lo=core_cross_lo,
                 core_hi=core_cross_hi,
                 min_ext_px=rule_min_ext,
-                max_rule_width_px=max(6, int(round(3.5 * render_scale))),
+                max_rule_width_px=max(8, int(round(4.5 * render_scale)) + 2),
             )
             rule_ink = ink_w if axis_cross == 0 else ink_w.T
         ink = rule_ink[core_y0:core_y1, core_x0:core_x1]
