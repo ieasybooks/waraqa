@@ -942,12 +942,18 @@ def _make_gap_ink_checker(
             return False
         cross_pad = max(2, int(round(3.0 * render_scale)))
         along_pad = max(2, int(round(3.0 * render_scale)))
+        cross_span = (vy1 - vy0) if view_horiz else (vx1 - vx0)
+        light_pad = max(cross_pad, int(round(max(12.0, 0.35 * cross_span) * render_scale)))
         if view_horiz:
             ey0 = max(0, py0 - cross_pad)
             ey1 = min(h_img, py1 + cross_pad)
+            ly0 = max(0, py0 - light_pad)
+            ly1 = min(h_img, py1 + light_pad)
             ex0 = max(0, px0 - along_pad)
             ex1 = min(w_img, px1 + along_pad)
             ext = gray[ey0:ey1, ex0:ex1].astype(np.int16)
+            light_ext = gray[ly0:ly1, ex0:ex1].astype(np.int16)
+            light_off = ey0 - ly0
             core_y0, core_y1 = py0 - ey0, py1 - ey0
             core_x0, core_x1 = px0 - ex0, px1 - ex0
             axis_along, axis_cross = 1, 0
@@ -956,7 +962,11 @@ def _make_gap_ink_checker(
             ey1 = min(h_img, py1 + along_pad)
             ex0 = max(0, px0 - cross_pad)
             ex1 = min(w_img, px1 + cross_pad)
+            lx0 = max(0, px0 - light_pad)
+            lx1 = min(w_img, px1 + light_pad)
             ext = gray[ey0:ey1, ex0:ex1].astype(np.int16)
+            light_ext = gray[ey0:ey1, lx0:lx1].astype(np.int16)
+            light_off = ex0 - lx0
             core_y0, core_y1 = py0 - ey0, py1 - ey0
             core_x0, core_x1 = px0 - ex0, px1 - ex0
             axis_along, axis_cross = 0, 1
@@ -966,27 +976,36 @@ def _make_gap_ink_checker(
         left_max = np.maximum.accumulate(ext, axis=axis_along)
         right_max = np.flip(np.maximum.accumulate(np.flip(ext, axis=axis_along), axis=axis_along), axis=axis_along)
         dark_valley = (np.minimum(left_max, right_max) - ext) >= 40
-        left_min = np.minimum.accumulate(ext, axis=axis_along)
-        right_min = np.flip(np.minimum.accumulate(np.flip(ext, axis=axis_along), axis=axis_along), axis=axis_along)
-        along_bg = np.maximum(left_min, right_min)
-        along_light = (ext - along_bg) >= 40
-        hi = int(ext.max())
-        in_band = (along_bg <= hi - 40) | (ext <= hi - 40)
-        work = ext if axis_cross == 0 else ext.T
+        left_min = np.minimum.accumulate(light_ext, axis=axis_along)
+        right_min = np.flip(
+            np.minimum.accumulate(np.flip(light_ext, axis=axis_along), axis=axis_along),
+            axis=axis_along,
+        )
+        light_along_bg = np.maximum(left_min, right_min)
+        hi = int(light_ext.max())
+        in_band = (light_along_bg <= hi - 40) | (light_ext <= hi - 40)
+        work = light_ext if axis_cross == 0 else light_ext.T
         band = in_band if axis_cross == 0 else in_band.T
-        top_min = np.full_like(work, hi)
+        top_min_full = np.full_like(work, hi)
         cur = np.full(work.shape[1], hi, dtype=work.dtype)
         for i in range(work.shape[0]):
             cur = np.where(band[i], np.minimum(cur, work[i]), hi)
-            top_min[i] = cur
-        bot_min = np.full_like(work, hi)
+            top_min_full[i] = cur
+        bot_min_full = np.full_like(work, hi)
         cur = np.full(work.shape[1], hi, dtype=work.dtype)
         for i in range(work.shape[0] - 1, -1, -1):
             cur = np.where(band[i], np.minimum(cur, work[i]), hi)
-            bot_min[i] = cur
+            bot_min_full[i] = cur
+        ext_cross_len = ext.shape[axis_cross]
+        top_min = top_min_full[light_off : light_off + ext_cross_len]
+        bot_min = bot_min_full[light_off : light_off + ext_cross_len]
         if axis_cross != 0:
             top_min = top_min.T
             bot_min = bot_min.T
+            along_bg = light_along_bg[:, light_off : light_off + ext_cross_len]
+        else:
+            along_bg = light_along_bg[light_off : light_off + ext_cross_len, :]
+        along_light = (ext - along_bg) >= 40
         light_ridge = along_light & ((ext - np.maximum(top_min, bot_min)) >= 40)
         ext_ink = dark_valley | light_ridge
         # Ignore full-height ruling lines that continue unbroken beyond both cross-axis edges of the gap.

@@ -8471,3 +8471,75 @@ def test_trailing_full_width_line_splits_from_column_after_leading_intro_separat
         html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([page])[0]).split())
         assert plain == expected, (right_anchor, plain)
         assert html == expected, (right_anchor, html)
+
+
+def test_light_stroke_gap_check_preserves_shifted_white_digits_on_gray_backgrounds(tmp_path: Path):
+    from contextlib import closing
+
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    font_path = Path("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
+    font = ImageFont.truetype(str(font_path), 38 * 3) if font_path.is_file() else ImageFont.load_default(size=38 * 3)
+    digits = "7316851290"
+    ys = list(range(744, 43, -76))
+
+    for level in (60, 128):
+        for hidden in (False, True):
+            image = Image.new("L", (900, 2400), 255)
+            draw = ImageDraw.Draw(image)
+            ops = "q 300 0 0 800 0 0 cm /Im Do Q "
+            a, b = 50, 78
+            mid = (a + b) / 2 + 6
+            for y, digit in zip(ys, digits):
+                draw.rectangle((30 * 3, (800 - y - 45) * 3, 130 * 3, (800 - y + 10) * 3), fill=level)
+                draw.text((mid * 3, (800 - y + 3) * 3), digit, 255, font=font, anchor="ms")
+                for pos in (a, b):
+                    ops += f"q 1 g BT /F1 48 Tf {pos} {y} Td (I) Tj ET Q "
+            if hidden:
+                ops += "q 1 g BT /F1 12 Tf 180 460 Td (HIDDEN OCR) Tj ET Q"
+
+            src_pdf = tmp_path / f"shifted-{level}-{hidden}.pdf"
+            with pikepdf.Pdf.new() as pdf:
+                pg = pdf.add_blank_page(page_size=(300, 800))
+                img = pdf.make_stream(
+                    image.tobytes(),
+                    Type=Name.XObject,
+                    Subtype=Name.Image,
+                    ColorSpace=Name.DeviceGray,
+                    BitsPerComponent=8,
+                    Width=900,
+                    Height=2400,
+                )
+                pg.Resources = Dictionary(
+                    XObject=Dictionary(Im=img),
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                )
+                pg.Contents = pdf.make_stream(ops.encode())
+                pdf.save(src_pdf)
+
+            it = next(iter_pages(src_pdf))
+            assert it.source is not None and it.source.scan and not it.source.has_text
+            s = it.source.scale
+            lines = [
+                Line(tuple(round(c * s) for c in (46, 800 - y - 44, b + 16, 800 - y + 8)), f"I{d}I", f"I{d}I")
+                for y, d in zip(ys, digits)
+            ]
+            page = Page("p0001", *it.image.size, lines, list(range(len(lines))), [], [], source=it.source)
+            out_pdf = tmp_path / f"out-shifted-{level}-{hidden}.pdf"
+            assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+            with closing(pdfium.PdfDocument(src_pdf)) as doc:
+                before = np.array(doc[0].render(scale=s).to_pil().convert("RGB"))
+            with closing(pdfium.PdfDocument(out_pdf)) as doc:
+                txt = doc[0].get_textpage().get_text_bounded()
+                after = np.array(doc[0].render(scale=s).to_pil().convert("RGB"))
+            assert int(np.any(before != after, axis=-1).sum()) == 0
+            for d in digits:
+                assert f"I{d}I" in txt, (level, hidden, d, txt)
+            assert txt.count("I1I") == 2, (level, hidden, txt)
