@@ -4466,3 +4466,66 @@ def test_single_tj_with_visible_and_black_on_black_spans_counts_and_reattaches_o
         assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0
         assert "VOL" in txt and "REAL SCAN" in txt
         assert "STALE" not in txt
+
+
+def test_raster_fallback_preserves_native_text_orientation_and_glyph_centers_across_rotations(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Array, Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import _page_rect_to_view_box, iter_pages, pdfium_c
+
+    def _glyph_centers(pdf_path: Path) -> tuple[str, dict[str, tuple[float, float]], np.ndarray]:
+        with closing(pdfium.PdfDocument(pdf_path)) as doc:
+            p = doc[0]
+            tp = p.get_textpage()
+            text = tp.get_text_bounded()
+            centers: dict[str, tuple[float, float]] = {}
+            for ci in range(tp.count_chars()):
+                ch = chr(pdfium_c.FPDFText_GetUnicode(tp, ci))
+                if ch in ("A", "Z") and ch not in centers:
+                    vb = _page_rect_to_view_box(p, tp.get_charbox(ci))
+                    centers[ch] = ((vb[0] + vb[2]) / 2.0, (vb[1] + vb[3]) / 2.0)
+            arr = np.asarray(p.render(scale=2).to_pil().convert("RGB"))
+            return text, centers, arr
+
+    for angle in (0, 90, 180, 270):
+        src_pdf = tmp_path / f"rot_{angle}.pdf"
+        with pikepdf.Pdf.new() as doc:
+            p = doc.add_blank_page(page_size=(400, 600))
+            p.Rotate = angle
+            p.CropBox = Array([10, 10, 380, 580])
+            p.Resources = Dictionary(
+                Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+            )
+            p.Contents = doc.make_stream(
+                b"q 0 g BT /F1 14 Tf 25 520 Td 0 Tr (ABCDEFGHIJKLMNOZ) Tj ET Q\n"
+                b"q 1 g BT /F1 14 Tf 25 350 Td 0 Tr (HIDDEN OCR) Tj ET Q\n"
+            )
+            doc.save(src_pdf)
+
+        _, src_centers, src_arr = _glyph_centers(src_pdf)
+        info = next(iter_pages(src_pdf))
+        assert info.source is not None and info.source.has_text is False
+        pg = Page(
+            "p0001",
+            src_arr.shape[1],
+            src_arr.shape[0],
+            [],
+            [],
+            [],
+            [],
+            source=Source(str(src_pdf), 0, 2.0, has_text=False, scan=False),
+        )
+        out_pdf = tmp_path / f"rot_{angle}_out.pdf"
+        assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+        out_text, out_centers, out_arr = _glyph_centers(out_pdf)
+        assert out_text.strip() == "ABCDEFGHIJKLMNOZ", (angle, out_text)
+        assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0, angle
+        for letter in ("A", "Z"):
+            sx, sy = src_centers[letter]
+            ox, oy = out_centers[letter]
+            assert abs(sx - ox) <= 5.0 and abs(sy - oy) <= 5.0, (angle, letter, src_centers, out_centers)

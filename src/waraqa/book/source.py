@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import math
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -169,14 +170,23 @@ def _form_has_zero_fill_alpha(obj) -> bool:
     return ok_f and fa.value == 0
 
 
-def _iter_page_objects_multi(
+def _iter_page_objects_entries(
     page: pdfium.PdfPage,
     obj_types: frozenset[int],
     *,
     max_depth: int = 8,
     include_clipped_out_types: frozenset[int] = frozenset(),
-) -> Iterator[tuple[int, object, tuple[float, float, float, float] | None, bool, bool]]:
-    """Yield ``(obj_type, raw_pageobj, clipped_rect, in_zero_alpha_form, has_clip)`` in paint order."""
+) -> Iterator[
+    tuple[
+        int,
+        object,
+        tuple[float, float, float, float] | None,
+        bool,
+        bool,
+        tuple[float, float, float, float, float, float],
+    ]
+]:
+    """Yield ``(obj_type, raw_pageobj, clipped_rect, in_zero_alpha_form, has_clip, parent_matrix)`` in paint order."""
     identity = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
     bx0, by0, bx1, by1 = page.get_bbox()
     page_clip: tuple[float, float, float, float] = (min(bx0, bx1), min(by0, by1), max(bx0, bx1), max(by0, by1))
@@ -237,7 +247,7 @@ def _iter_page_objects_multi(
             clipped = _intersect_rects(obj_rect, effective_clip)
             if clipped is None or _is_empty_rect(clipped):
                 if otype in include_clipped_out_types:
-                    yield otype, obj, None, in_zero_alpha_form, True
+                    yield otype, obj, None, in_zero_alpha_form, True, parent_m
                 return
             partially_cropped = (
                 clipped[0] > obj_rect[0] + 1e-3
@@ -246,13 +256,86 @@ def _iter_page_objects_multi(
                 or clipped[3] < obj_rect[3] - 1e-3
             )
             has_clip = parent_has_clip or _has_clip_path(obj) or partially_cropped
-            yield otype, obj, clipped, in_zero_alpha_form, has_clip
+            yield otype, obj, clipped, in_zero_alpha_form, has_clip, parent_m
 
     n_objs = int(pdfium_c.FPDFPage_CountObjects(page))
     for i in range(n_objs):
         obj = pdfium_c.FPDFPage_GetObject(page, i)
         if obj:
             yield from _walk(obj, identity, page_clip, False, False, 0)
+
+
+def _iter_page_objects_multi(
+    page: pdfium.PdfPage,
+    obj_types: frozenset[int],
+    *,
+    max_depth: int = 8,
+    include_clipped_out_types: frozenset[int] = frozenset(),
+) -> Iterator[tuple[int, object, tuple[float, float, float, float] | None, bool, bool]]:
+    """Yield ``(obj_type, raw_pageobj, clipped_rect, in_zero_alpha_form, has_clip)`` in paint order."""
+    for otype, obj, rect, in_zero_alpha_form, has_clip, _ in _iter_page_objects_entries(
+        page, obj_types, max_depth=max_depth, include_clipped_out_types=include_clipped_out_types
+    ):
+        yield otype, obj, rect, in_zero_alpha_form, has_clip
+
+
+def _text_obj_user_basis(
+    obj,
+    parent_m: tuple[float, float, float, float, float, float],
+) -> tuple[float, float, float, float]:
+    """Return unit ``(bx, by, ux, uy)`` baseline and ascent vectors of ``obj`` in source page user space."""
+    m = pdfium_c.FS_MATRIX()
+    if pdfium_c.FPDFPageObj_GetMatrix(obj, ctypes.byref(m)):
+        pa, pb, pc, pd, _, _ = parent_m
+        bx = pa * m.a + pc * m.b
+        by = pb * m.a + pd * m.b
+        ux = pa * m.c + pc * m.d
+        uy = pb * m.c + pd * m.d
+    else:
+        bx, by, ux, uy = parent_m[0], parent_m[1], parent_m[2], parent_m[3]
+    bn = math.hypot(bx, by)
+    nbx, nby = (bx / bn, by / bn) if bn > 1e-9 else (1.0, 0.0)
+    un = math.hypot(ux, uy)
+    nux, nuy = (ux / un, uy / un) if un > 1e-9 else (-nby, nbx)
+    return nbx, nby, nux, nuy
+
+
+def _page_basis_to_dst(
+    page: pdfium.PdfPage,
+    user_rect: tuple[float, float, float, float],
+    user_basis: tuple[float, float, float, float],
+) -> tuple[float, float, float, float]:
+    """Map source user-space ``(bx, by, ux, uy)`` into destination raster user-space unit vectors."""
+    w, h = page.get_size()
+    scale = 1000.0
+    iw, ih = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+    ox = 0.5 * (user_rect[0] + user_rect[2])
+    oy = 0.5 * (user_rect[1] + user_rect[3])
+    step = 10.0
+    dx0, dy0 = ctypes.c_int(), ctypes.c_int()
+    pdfium_c.FPDF_PageToDevice(page, 0, 0, iw, ih, 0, ox, oy, ctypes.byref(dx0), ctypes.byref(dy0))
+
+    def _map_vec(vx: float, vy: float, fallback: tuple[float, float]) -> tuple[float, float]:
+        dx1, dy1 = ctypes.c_int(), ctypes.c_int()
+        pdfium_c.FPDF_PageToDevice(
+            page, 0, 0, iw, ih, 0, ox + vx * step, oy + vy * step, ctypes.byref(dx1), ctypes.byref(dy1)
+        )
+        rx = (dx1.value - dx0.value) / scale
+        ry = -(dy1.value - dy0.value) / scale
+        norm = math.hypot(rx, ry)
+        if norm < 1e-6:
+            return fallback
+        nx, ny = rx / norm, ry / norm
+        if abs(nx) < 1e-4:
+            return 0.0, (1.0 if ny >= 0.0 else -1.0)
+        if abs(ny) < 1e-4:
+            return (1.0 if nx >= 0.0 else -1.0), 0.0
+        return nx, ny
+
+    bx, by, ux, uy = user_basis
+    dbx, dby = _map_vec(bx, by, (1.0, 0.0))
+    dux, duy = _map_vec(ux, uy, (-dby, dbx))
+    return dbx, dby, dux, duy
 
 
 def _iter_page_objects_info(
@@ -819,7 +902,7 @@ def _analyze_visible_text_full(
     int,
     list[tuple[float, float, float, float]],
     bool,
-    list[tuple[tuple[float, float, float, float], str]],
+    list[tuple[tuple[float, float, float, float], str, tuple[float, float, float, float]]],
 ]:
     """Return ``(visible_nonws_chars, visible_text_boxes, has_unstripped_nonclip_invisible, visible_runs)``."""
     tp = page.get_textpage()
@@ -834,7 +917,7 @@ def _analyze_visible_text_full(
         }
     )
     entries = list(
-        _iter_page_objects_multi(
+        _iter_page_objects_entries(
             page,
             cover_types | {text_type},
             max_depth=8,
@@ -846,7 +929,7 @@ def _analyze_visible_text_full(
     page_bbox = page.get_bbox()
     backdrop_indices: set[int] = set()
     backdrop_index = _RectSpatialIndex(page_bbox)
-    for idx, (otype, _, rect, _, _) in enumerate(entries):
+    for idx, (otype, _, rect, _, _, _) in enumerate(entries):
         if rect is None or _is_empty_rect(rect):
             continue
         if otype in cover_types:
@@ -857,7 +940,7 @@ def _analyze_visible_text_full(
     covered_indices: set[int] = set()
     cover_index = _RectSpatialIndex(page_bbox)
     for idx in range(len(entries) - 1, -1, -1):
-        otype, _, rect, _, _ = entries[idx]
+        otype, _, rect, _, _, _ = entries[idx]
         if rect is None or _is_empty_rect(rect):
             continue
         if otype in cover_types:
@@ -867,11 +950,17 @@ def _analyze_visible_text_full(
 
     count = 0
     boxes: list[tuple[float, float, float, float]] = []
-    indexed_runs: list[tuple[int, int, tuple[float, float, float, float], str]] = []
+    indexed_runs: list[tuple[int, int, tuple[float, float, float, float], str, tuple[float, float, float, float]]] = []
     has_unstripped_nonclip = False
-    ambiguous: list[tuple[int, object, tuple[float, float, float, float], bool, bool]] = []
-    direct_objs: list[tuple[int, object, tuple[float, float, float, float], str, str]] = []
-    for idx, (otype, obj, rect, in_zero_alpha_form, has_clip) in enumerate(entries):
+    ambiguous: list[
+        tuple[
+            int, object, tuple[float, float, float, float], bool, bool, tuple[float, float, float, float, float, float]
+        ]
+    ] = []
+    direct_objs: list[
+        tuple[int, object, tuple[float, float, float, float], str, str, tuple[float, float, float, float, float, float]]
+    ] = []
+    for idx, (otype, obj, rect, in_zero_alpha_form, has_clip, parent_m) in enumerate(entries):
         if otype != text_type:
             continue
         tr = int(pdfium_c.FPDFTextObj_GetTextRenderMode(obj))
@@ -884,14 +973,14 @@ def _analyze_visible_text_full(
         occluded_or_clipped = in_zero_alpha_form or has_clip or idx in covered_indices
         if occluded_or_clipped or needs_color_check or idx in backdrop_indices:
             opaque_backdrop_only = (idx in backdrop_indices) and not (occluded_or_clipped or needs_color_check)
-            ambiguous.append((idx, obj, rect, is_nonclip, opaque_backdrop_only))
+            ambiguous.append((idx, obj, rect, is_nonclip, opaque_backdrop_only, parent_m))
             continue
         raw_text = _text_obj_raw_text(obj, tp)
         obj_text = "".join(ch for ch in raw_text if not ch.isspace())
         if obj_text:
             count += len(obj_text)
             if (need_boxes or need_runs) and rect[2] > rect[0] and rect[3] > rect[1]:
-                direct_objs.append((idx, obj, rect, obj_text, raw_text))
+                direct_objs.append((idx, obj, rect, obj_text, raw_text, parent_m))
 
     char_cache: (
         tuple[
@@ -923,7 +1012,7 @@ def _analyze_visible_text_full(
         return _fallback_own_char_boxes(obj_text, obj_rect, all_chars, page_text=page_text, char_index=char_index)
 
     if (need_boxes or need_runs) and direct_objs:
-        for entry_idx, obj, obj_rect, obj_text, raw_text in direct_objs:
+        for entry_idx, obj, obj_rect, obj_text, raw_text, parent_m in direct_objs:
             own_chars = _own_char_boxes(obj, obj_text, obj_rect)
             clipped_items: list[_GlyphItem] = [
                 (ch, hit, ci)
@@ -931,13 +1020,14 @@ def _analyze_visible_text_full(
                 if (hit := _intersect_rects(cr, obj_rect)) is not None and not _is_empty_rect(hit)
             ]
             if need_runs:
+                basis = _text_obj_user_basis(obj, parent_m)
                 if clipped_items:
                     span_runs = _split_glyph_spans_with_text(clipped_items, tp, full_raw_text=raw_text)
                 else:
                     norm = " ".join(raw_text.split())
                     span_runs = [(obj_rect, norm)] if norm else []
                 for sub_idx, (sr, st) in enumerate(span_runs):
-                    indexed_runs.append((entry_idx, sub_idx, sr, st))
+                    indexed_runs.append((entry_idx, sub_idx, sr, st, basis))
                 if need_boxes:
                     boxes.extend(r for r, _ in span_runs)
             else:
@@ -951,16 +1041,16 @@ def _analyze_visible_text_full(
         probe_scale = min(2.0, 1600.0 / max(1.0, max(w, h)))
         before = np.asarray(page.render(scale=probe_scale).to_pil().convert("RGB"))
         batch_mask = _rendered_text_diff_mask(
-            page, [obj for _, obj, _, _, _ in ambiguous], before=before, probe_scale=probe_scale
+            page, [obj for _, obj, _, _, _, _ in ambiguous], before=before, probe_scale=probe_scale
         )
         if not batch_mask.any():
-            for _, obj, _, is_nonclip, _ in ambiguous:
+            for _, obj, _, is_nonclip, _, _ in ambiguous:
                 if is_nonclip and _text_obj_nonws_count(obj, tp) > 0:
                     has_unstripped_nonclip = True
         else:
             ih, iw = batch_mask.shape
             pad = 0.5 / max(probe_scale, 1e-6)
-            padded_rects = [(r[0] - pad, r[1] - pad, r[2] + pad, r[3] + pad) for _, _, r, _, _ in ambiguous]
+            padded_rects = [(r[0] - pad, r[1] - pad, r[2] + pad, r[3] + pad) for _, _, r, _, _, _ in ambiguous]
             ambiguous_index = _RectSpatialIndex(page_bbox)
             for other_idx, padded in enumerate(padded_rects):
                 ambiguous_index.add(padded, other_idx)
@@ -984,7 +1074,7 @@ def _analyze_visible_text_full(
                 _rendered_text_diff_mask(page, [ambiguous[i][1] for i in batch], before=before, probe_scale=probe_scale)
                 for batch in color_batches
             ]
-            for amb_idx, (entry_idx, obj, obj_rect, is_nonclip, opaque_backdrop_only) in enumerate(ambiguous):
+            for amb_idx, (entry_idx, obj, obj_rect, is_nonclip, opaque_backdrop_only, parent_m) in enumerate(ambiguous):
                 raw_text = _text_obj_raw_text(obj, tp)
                 obj_text = "".join(ch for ch in raw_text if not ch.isspace())
                 raw_chars = len(obj_text)
@@ -1017,6 +1107,7 @@ def _analyze_visible_text_full(
                                 )
                                 count += obj_visible
                                 if need_runs:
+                                    basis = _text_obj_user_basis(obj, parent_m)
                                     sub_idx = 0
                                     for span_items in contributing_spans:
                                         full_text = (
@@ -1025,7 +1116,7 @@ def _analyze_visible_text_full(
                                         for sr, st in _split_glyph_spans_with_text(
                                             span_items, tp, full_raw_text=full_text
                                         ):
-                                            indexed_runs.append((entry_idx, sub_idx, sr, st))
+                                            indexed_runs.append((entry_idx, sub_idx, sr, st, basis))
                                             sub_idx += 1
                                             if need_boxes:
                                                 boxes.append(sr)
@@ -1051,12 +1142,13 @@ def _analyze_visible_text_full(
                             obj_visible = min(obj_visible, raw_chars)
                             count += obj_visible
                             if need_runs and intact_spans:
+                                basis = _text_obj_user_basis(obj, parent_m)
                                 all_intact = len(intact_spans) == len(all_spans) and obj_visible == raw_chars
                                 sub_idx = 0
                                 for span_items in intact_spans:
                                     full_text = raw_text if (all_intact and len(intact_spans) == 1) else None
                                     for sr, st in _split_glyph_spans_with_text(span_items, tp, full_raw_text=full_text):
-                                        indexed_runs.append((entry_idx, sub_idx, sr, st))
+                                        indexed_runs.append((entry_idx, sub_idx, sr, st, basis))
                                         sub_idx += 1
                                 if need_boxes and visible_items:
                                     boxes.extend(_split_glyph_spans([r for _, r, _ in visible_items]))
@@ -1065,7 +1157,7 @@ def _analyze_visible_text_full(
                 if is_nonclip and raw_chars > obj_visible:
                     has_unstripped_nonclip = True
     indexed_runs.sort(key=lambda item: (item[0], item[1]))
-    runs = [(sr, st) for _, _, sr, st in indexed_runs]
+    runs = [(sr, st, basis) for _, _, sr, st, basis in indexed_runs]
     return count, boxes, has_unstripped_nonclip, runs
 
 
@@ -1079,28 +1171,40 @@ def _analyze_visible_text(
     return count, boxes, has_unstripped
 
 
-def _visible_text_runs_view(
+def _visible_text_runs_oriented(
     page: pdfium.PdfPage,
-) -> tuple[list[tuple[list[float], str]], list[tuple[float, float, float, float]]]:
-    """Return ``(view_runs, dst_user_boxes)`` for verified visible native text mapped onto a rasterized view."""
+) -> tuple[
+    list[tuple[list[float], str, tuple[float, float, float, float]]],
+    list[tuple[float, float, float, float]],
+]:
+    """Return ``(oriented_view_runs, dst_user_boxes)`` carrying destination ``(dbx, dby, dux, duy)`` basis vectors."""
     from ..bidi import paragraph_base, visual_label
 
     _, _, _, raw_runs = _analyze_visible_text_full(page, need_boxes=False, need_runs=True)
     if not raw_runs:
         return [], []
     _, h = page.get_size()
-    view_runs: list[tuple[list[float], str]] = []
+    view_runs: list[tuple[list[float], str, tuple[float, float, float, float]]] = []
     dst_boxes: list[tuple[float, float, float, float]] = []
-    for user_rect, text in raw_runs:
+    for user_rect, text, user_basis in raw_runs:
         vb = _page_rect_to_view_box(page, user_rect)
         if vb[2] <= vb[0] or vb[3] <= vb[1]:
             continue
         stream_text = visual_label(text, paragraph_base(text))
         if not stream_text:
             continue
-        view_runs.append((vb, stream_text))
+        dst_basis = _page_basis_to_dst(page, user_rect, user_basis)
+        view_runs.append((vb, stream_text, dst_basis))
         dst_boxes.append((vb[0], h - vb[3], vb[2], h - vb[1]))
     return view_runs, dst_boxes
+
+
+def _visible_text_runs_view(
+    page: pdfium.PdfPage,
+) -> tuple[list[tuple[list[float], str]], list[tuple[float, float, float, float]]]:
+    """Return ``(view_runs, dst_user_boxes)`` for verified visible native text mapped onto a rasterized view."""
+    oriented, dst_boxes = _visible_text_runs_oriented(page)
+    return [(vb, text) for vb, text, _ in oriented], dst_boxes
 
 
 def _visible_text_stats(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, float, float, float]]]:

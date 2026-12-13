@@ -119,7 +119,7 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
             vb = _visible_box(pdf_page)
             pdf_rot = _page_rotation(pdf_page)
             runs = _runs(page, src.scale)
-            native_runs: list[tuple[list[float], str]] = []
+            native_runs: list[tuple[list[float], str, tuple[float, float, float, float]]] = []
             if rasterized:
                 native_runs, existing_visible = _visible_text_runs_for_raster(src.pdf, src.index)
             else:
@@ -659,16 +659,22 @@ def _add_text_layer(
     font=None,
     *,
     pdf_rotation: int = 0,
-    prefix_runs: list[tuple[list[float], str]] | tuple[tuple[list[float], str], ...] = (),
+    prefix_runs: Sequence[tuple[list[float], str] | tuple[list[float], str, tuple[float, float, float, float]]] = (),
 ):
     font = font or _glyphless_font(pdf)
     font_key = _allocate_font_key(page, font)
     prepend_q, append_Q = _q_stack_balance(page)
     page.contents_add(Stream(pdf, (b"q\n" * prepend_q)), prepend=True)
     header = ("Q\n" * append_Q) + "q\n0 Tc 0 Tw 0 Ts 100 Tz\n"
-    prefix_body = "".join(
-        _run(box, text, visible_box, 0, font_key=font_key, pdf_rotation=0) for box, text in prefix_runs
-    )
+    prefix_parts: list[str] = []
+    for item in prefix_runs:
+        if len(item) == 3:
+            box, text, basis = item
+            prefix_parts.append(_run_oriented(box, text, visible_box, basis, font_key=font_key))
+        else:
+            box, text = item
+            prefix_parts.append(_run(box, text, visible_box, 0, font_key=font_key, pdf_rotation=0))
+    prefix_body = "".join(prefix_parts)
     body = "".join(
         _run(box, text, visible_box, rotation, font_key=font_key, pdf_rotation=pdf_rotation) for box, text in runs
     )
@@ -715,15 +721,18 @@ def _visible_text_boxes(pdf_path: str, page_index: int) -> list[tuple[float, flo
 def _visible_text_runs_for_raster(
     pdf_path: str,
     page_index: int,
-) -> tuple[list[tuple[list[float], str]], list[tuple[float, float, float, float]]]:
-    """Return ``(view_runs, dst_user_boxes)`` for verified visible native text on ``pdf_path[page_index]``."""
+) -> tuple[
+    list[tuple[list[float], str, tuple[float, float, float, float]]],
+    list[tuple[float, float, float, float]],
+]:
+    """Return ``(oriented_view_runs, dst_user_boxes)`` for verified visible native text on ``pdf_path[page_index]``."""
     import pypdfium2 as pdfium
 
-    from .source import _visible_text_runs_view
+    from .source import _visible_text_runs_oriented
 
     doc = pdfium.PdfDocument(pdf_path)
     try:
-        return _visible_text_runs_view(doc[page_index])
+        return _visible_text_runs_oriented(doc[page_index])
     finally:
         doc.close()
 
@@ -778,6 +787,45 @@ def _overlaps_visible_text(
     if not clipped:
         return False
     return _rect_union_area(clipped) >= 0.4 * run_area
+
+
+def _run_oriented(
+    box: list[float],
+    text: str,
+    visible_box: list[float],
+    basis: tuple[float, float, float, float],
+    *,
+    font_key: str = FONT_KEY,
+) -> str:
+    """Emit an invisible native text run on an unrotated raster page using its destination ``(dbx, dby, dux, duy)``."""
+    x0, y0, x1, y1 = box
+    dbx, dby, dux, duy = basis
+    # Orthonormal perpendicular ascent vector matching the handedness of ``(dux, duy)``.
+    perp_sign = 1.0 if (-dby * dux + dbx * duy) >= 0.0 else -1.0
+    pux, puy = -dby * perp_sign, dbx * perp_sign
+    corners = (
+        _view_to_user_point(x0, y0, visible_box, 0),
+        _view_to_user_point(x1, y0, visible_box, 0),
+        _view_to_user_point(x1, y1, visible_box, 0),
+        _view_to_user_point(x0, y1, visible_box, 0),
+    )
+    t_vals = [px * dbx + py * dby for px, py in corners]
+    s_vals = [px * pux + py * puy for px, py in corners]
+    t_min, t_max = min(t_vals), max(t_vals)
+    s_min, s_max = min(s_vals), max(s_vals)
+    span_len = max(1.0, t_max - t_min)
+    span_ht = max(1.0, s_max - s_min)
+    size = max(1.0, span_ht * 0.85)
+    stretch = 100.0 * span_len / (len(text) * 0.5 * size)
+    s_base = s_min + 0.15 * span_ht
+    ox = t_min * dbx + s_base * pux
+    oy = t_min * dby + s_base * puy
+    a, b, c, d = dbx, dby, dux, duy
+    if a == 0.0 and d == 0.0:
+        a = d = 0.0001
+    hex_text = text.encode("utf-16-be").hex().upper()
+    tm = f"{a:g} {b:g} {c:g} {d:g} {ox:.2f} {oy:.2f}"
+    return f"BT 3 Tr /{font_key} {size:.2f} Tf {stretch:.2f} Tz {tm} Tm <{hex_text}> Tj ET\n"
 
 
 def _run(
