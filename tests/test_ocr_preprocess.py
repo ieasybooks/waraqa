@@ -77,3 +77,16 @@ def test_trim_margins_and_batches():
     inputs = [np.zeros((48, w), np.float32) for w in (100, 400, 120, 380, 1000)]
     groups = list(_batches(inputs))
     assert sorted(i for g in groups for i in g) == list(range(len(inputs)))
+
+
+def test_text_line_detector_small_image_scale_145_to_159():
+    from waraqa.book.text_lines import MARGIN, TextLineDetector
+
+    det = TextLineDetector.__new__(TextLineDetector)
+    # Stub _detect to return a known box in padded/resized coords (at x=50..250, y=40..90 in original image)
+    det._detect = lambda big: [(50.0 + MARGIN, 40.0 + MARGIN, 250.0 + MARGIN, 90.0 + MARGIN)]  # type: ignore[method-assign]
+
+    for h in (145, 150, 159):
+        gray = np.full((h, 400), 255, dtype=np.uint8)
+        boxes = det.detect(gray)
+        assert boxes == [(50.0, 40.0, 250.0, 90.0)], f"height={h} distorted box: {boxes}"

@@ -43,12 +43,14 @@ class TextLineDetector:
         if height >= SMALL:
             return self._detect(gray)
         padded = cv2.copyMakeBorder(gray, MARGIN, MARGIN, MARGIN, MARGIN, cv2.BORDER_REPLICATE)
-        scale = min(MAX_ZOOM, SMALL / padded.shape[0])
-        big = cv2.resize(padded, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC) if scale > 1 else padded
+        scale = max(1.0, min(MAX_ZOOM, SMALL / padded.shape[0]))
+        big = cv2.resize(padded, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC) if scale > 1.0 else padded
+        sx = big.shape[1] / padded.shape[1]
+        sy = big.shape[0] / padded.shape[0]
         boxes = []
         for b in self._detect(big):
-            x0, y0 = max(0.0, b[0] / scale - MARGIN), max(0.0, b[1] / scale - MARGIN)
-            x1, y1 = min(float(width), b[2] / scale - MARGIN), min(float(height), b[3] / scale - MARGIN)
+            x0, y0 = max(0.0, b[0] / sx - MARGIN), max(0.0, b[1] / sy - MARGIN)
+            x1, y1 = min(float(width), b[2] / sx - MARGIN), min(float(height), b[3] / sy - MARGIN)
             if x1 - x0 >= 2 and y1 - y0 >= 2:
                 boxes.append((x0, y0, x1, y1))
         return boxes
