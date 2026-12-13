@@ -5318,3 +5318,156 @@ def test_single_token_hidden_suffix_over_black_banner_is_trimmed_and_triggers_oc
                 assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0, (tag, scan_h, shift)
                 assert "VOL" in txt and "REAL SCAN" in txt, (tag, scan_h, shift, txt)
                 assert hidden_tail not in txt, (tag, scan_h, shift, txt)
+
+
+def test_raster_fallback_preserves_balanced_paired_brackets_and_ranges_in_rtl_labels(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Array, Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import _build_minimal_ttf, write_searchable_pdf
+
+    ttf = _build_minimal_ttf()
+    cmap_chars = "جدولالقسمص0123456789()[]–-"
+    bf_lines = "\n".join(f"<{i + 1:04X}> <{ord(ch):04X}>" for i, ch in enumerate(cmap_chars))
+    tounicode = (
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        "/CMapName /RtlBrk def /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        f"{len(cmap_chars)} beginbfchar\n{bf_lines}\nendbfchar\n"
+        "endcmap CMapName currentdict /CMap defineresource pop end end\n"
+    ).encode()
+    cid_of = {ch: i + 1 for i, ch in enumerate(cmap_chars)}
+
+    def _u(s: str) -> bytes:
+        return b"<" + "".join(f"{cid_of[ch]:04X}" for ch in s).encode() + b">"
+
+    # Mirror Cairo/Pango's exact 3-object emission for RTL paired brackets and ranges:
+    # visual-LTR '(12' in one TJ, RTL-stepped Arabic glyphs in a second TJ, and closing ')' in a third TJ.
+    def _rtl_word(word: str) -> bytes:
+        return b"[" + b" 1000 ".join(_u(ch) for ch in word) + b"] TJ"
+
+    cases: list[tuple[str, bytes, tuple[str, str] | None]] = [
+        (
+            "paren_12",
+            b"q 0 g BT /FAr 14 Tf 25 535 Td "
+            + _u("(12")
+            + b" Tj 57 0 Td "
+            + _rtl_word("جدول")
+            + b" -34 0 Td "
+            + _u(")")
+            + b" Tj ET Q\n",
+            ("(", ")"),
+        ),
+        (
+            "square_12",
+            b"q 0 g BT /FAr 14 Tf 25 535 Td "
+            + _u("[12")
+            + b" Tj 57 0 Td "
+            + _rtl_word("جدول")
+            + b" -34 0 Td "
+            + _u("]")
+            + b" Tj ET Q\n",
+            ("[", "]"),
+        ),
+        (
+            "paren_en_dash_range",
+            b"q 0 g BT /FAr 14 Tf 25 535 Td "
+            + _u("(34–12")
+            + b" Tj 88 0 Td "
+            + _rtl_word("القسم")
+            + b" -41 0 Td "
+            + _u(")")
+            + b" Tj ET Q\n",
+            ("(", ")"),
+        ),
+        (
+            "hyphen_range",
+            b"q 0 g BT /FAr 14 Tf 25 535 Td " + _u("34-12") + b" Tj 46 0 Td " + _u("ص") + b" Tj ET Q\n",
+            None,
+        ),
+        (
+            "en_dash_range",
+            b"q 0 g BT /FAr 14 Tf 25 535 Td " + _u("34–12") + b" Tj 46 0 Td " + _u("ص") + b" Tj ET Q\n",
+            None,
+        ),
+    ]
+
+    for name, body_ops, bracket_pair in cases:
+        src_pdf = tmp_path / f"{name}.pdf"
+        with pikepdf.Pdf.new() as doc:
+            p = doc.add_blank_page(page_size=(400, 600))
+            ff2 = doc.make_stream(ttf, Length1=len(ttf))
+            desc = doc.make_indirect(
+                Dictionary(
+                    Type=Name.FontDescriptor,
+                    FontName=Name("/RtlBrk"),
+                    Flags=4,
+                    FontBBox=Array([0, 0, 500, 800]),
+                    ItalicAngle=0,
+                    Ascent=800,
+                    Descent=0,
+                    CapHeight=800,
+                    StemV=80,
+                    FontFile2=ff2,
+                )
+            )
+            cid = doc.make_indirect(
+                Dictionary(
+                    Type=Name.Font,
+                    Subtype=Name.CIDFontType2,
+                    BaseFont=Name("/RtlBrk"),
+                    CIDSystemInfo=Dictionary(Registry="Adobe", Ordering="Identity", Supplement=0),
+                    FontDescriptor=desc,
+                    CIDToGIDMap=doc.make_stream(b"\x00\x00" + b"\x00\x01" * len(cmap_chars)),
+                    DW=500,
+                )
+            )
+            f_ar = doc.make_indirect(
+                Dictionary(
+                    Type=Name.Font,
+                    Subtype=Name.Type0,
+                    BaseFont=Name("/RtlBrk"),
+                    Encoding=Name("/Identity-H"),
+                    DescendantFonts=Array([cid]),
+                    ToUnicode=doc.make_stream(tounicode),
+                )
+            )
+            p.Resources = Dictionary(
+                Font=Dictionary(
+                    FAr=f_ar,
+                    FH=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica),
+                )
+            )
+            p.Contents = doc.make_stream(body_ops + b"q 1 g BT /FH 12 Tf 25 300 Td (HIDDEN OCR) Tj ET Q\n")
+            doc.save(src_pdf)
+
+        with closing(pdfium.PdfDocument(src_pdf)) as sdoc:
+            orig_line = sdoc[0].get_textpage().get_text_bounded().splitlines()[0]
+            src_arr = np.asarray(sdoc[0].render(scale=1.0).to_pil().convert("RGB"))
+        if bracket_pair is not None:
+            op, cl = bracket_pair
+            assert orig_line.count(op) == 1 and orig_line.count(cl) == 1, (name, orig_line)
+
+        pg = Page(
+            "p0001",
+            400,
+            600,
+            [Line((40, 380, 240, 410), "REAL SCAN", "REAL SCAN")],
+            [0],
+            [],
+            [],
+            source=Source(str(src_pdf), 0, 1.0, has_text=False, scan=False),
+        )
+        out_pdf = tmp_path / f"{name}_out.pdf"
+        assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+        with closing(pdfium.PdfDocument(out_pdf)) as odoc:
+            out_line = odoc[0].get_textpage().get_text_bounded().splitlines()[0]
+            out_arr = np.asarray(odoc[0].render(scale=1.0).to_pil().convert("RGB"))
+        assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0, name
+        if bracket_pair is not None:
+            op, cl = bracket_pair
+            assert out_line.count(op) == 1 and out_line.count(cl) == 1, (name, orig_line, out_line)
+        assert out_line == orig_line, (name, orig_line, out_line)

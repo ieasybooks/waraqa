@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import math
+import re
 import unicodedata
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -846,17 +847,18 @@ def _filter_opaque_backdrop_span(
     return subspans, False
 
 
-def _split_glyph_spans_with_ranges(
+def _split_glyph_spans_with_glyphs(
     glyphs: Sequence[_GlyphItem],
     tp,
     *,
     full_raw_text: str | None = None,
     gap_factor: float = 1.5,
-) -> list[tuple[tuple[float, float, float, float], str, int, int]]:
-    """Group ``(char, rect, char_index)`` glyphs into tight ``(rect, logical_text, ci_min, ci_max)`` spans."""
-    spans: list[tuple[tuple[float, float, float, float], list[str], int, int]] = []
+) -> list[tuple[tuple[float, float, float, float], str, int, int, tuple[_GlyphItem, ...]]]:
+    """Group ``(char, rect, char_index)`` glyphs into ``(rect, logical_text, ci_min, ci_max, items)`` spans."""
+    spans: list[tuple[tuple[float, float, float, float], list[str], int, int, list[_GlyphItem]]] = []
     cur_rect: tuple[float, float, float, float] | None = None
     cur_chars: list[str] = []
+    cur_items: list[_GlyphItem] = []
     cur_ci_min = -1
     cur_ci_max = -1
     prev_rect: tuple[float, float, float, float] | None = None
@@ -864,9 +866,11 @@ def _split_glyph_spans_with_ranges(
     for ch, rect, ci in glyphs:
         if rect[2] <= rect[0] or rect[3] <= rect[1]:
             continue
+        item: _GlyphItem = (ch, rect, ci)
         if cur_rect is None or prev_rect is None:
             cur_rect = rect
             cur_chars = [ch]
+            cur_items = [item]
             cur_ci_min = ci
             cur_ci_max = ci
             prev_rect = rect
@@ -876,9 +880,10 @@ def _split_glyph_spans_with_ranges(
         dy = max(0.0, max(prev_rect[1], rect[1]) - min(prev_rect[3], rect[3]))
         unit = max(prev_rect[3] - prev_rect[1], rect[3] - rect[1], prev_rect[2] - prev_rect[0], rect[2] - rect[0], 1.0)
         if dx > gap_factor * unit or dy > gap_factor * unit:
-            spans.append((cur_rect, cur_chars, cur_ci_min, cur_ci_max))
+            spans.append((cur_rect, cur_chars, cur_ci_min, cur_ci_max, cur_items))
             cur_rect = rect
             cur_chars = [ch]
+            cur_items = [item]
             cur_ci_min = ci
             cur_ci_max = ci
         else:
@@ -893,6 +898,7 @@ def _split_glyph_spans_with_ranges(
             if has_ws or (not consecutive and dx > 0.25 * unit):
                 cur_chars.append(" ")
             cur_chars.append(ch)
+            cur_items.append(item)
             cur_ci_min = min(cur_ci_min, ci)
             cur_ci_max = max(cur_ci_max, ci)
             cur_rect = (
@@ -904,12 +910,32 @@ def _split_glyph_spans_with_ranges(
         prev_rect = rect
         prev_ci = ci
     if cur_rect is not None and cur_chars:
-        spans.append((cur_rect, cur_chars, cur_ci_min, cur_ci_max))
+        spans.append((cur_rect, cur_chars, cur_ci_min, cur_ci_max, cur_items))
     if len(spans) == 1 and full_raw_text is not None:
         normalized = " ".join(full_raw_text.split())
         if normalized:
-            return [(spans[0][0], normalized, spans[0][2], spans[0][3])]
-    return [(rect, text, ci_min, ci_max) for rect, chars, ci_min, ci_max in spans if (text := "".join(chars).strip())]
+            return [(spans[0][0], normalized, spans[0][2], spans[0][3], tuple(spans[0][4]))]
+    return [
+        (rect, text, ci_min, ci_max, tuple(items))
+        for rect, chars, ci_min, ci_max, items in spans
+        if (text := "".join(chars).strip())
+    ]
+
+
+def _split_glyph_spans_with_ranges(
+    glyphs: Sequence[_GlyphItem],
+    tp,
+    *,
+    full_raw_text: str | None = None,
+    gap_factor: float = 1.5,
+) -> list[tuple[tuple[float, float, float, float], str, int, int]]:
+    """Group ``(char, rect, char_index)`` glyphs into tight ``(rect, logical_text, ci_min, ci_max)`` spans."""
+    return [
+        (rect, text, ci_min, ci_max)
+        for rect, text, ci_min, ci_max, _ in _split_glyph_spans_with_glyphs(
+            glyphs, tp, full_raw_text=full_raw_text, gap_factor=gap_factor
+        )
+    ]
 
 
 def _split_glyph_spans_with_text(
@@ -1066,7 +1092,17 @@ def _analyze_visible_text_full(
     int,
     list[tuple[float, float, float, float]],
     bool,
-    list[tuple[tuple[float, float, float, float], str, tuple[float, float, float, float], int, int, float]],
+    list[
+        tuple[
+            tuple[float, float, float, float],
+            str,
+            tuple[float, float, float, float],
+            int,
+            int,
+            float,
+            tuple[_GlyphItem, ...],
+        ]
+    ],
 ]:
     """Return ``(visible_nonws_chars, visible_text_boxes, has_unstripped_nonclip_invisible, visible_runs)``."""
     tp = page.get_textpage()
@@ -1115,7 +1151,17 @@ def _analyze_visible_text_full(
     count = 0
     boxes: list[tuple[float, float, float, float]] = []
     indexed_runs: list[
-        tuple[int, int, tuple[float, float, float, float], str, tuple[float, float, float, float], int, int, float]
+        tuple[
+            int,
+            int,
+            tuple[float, float, float, float],
+            str,
+            tuple[float, float, float, float],
+            int,
+            int,
+            float,
+            tuple[_GlyphItem, ...],
+        ]
     ] = []
     has_unstripped_nonclip = False
     ambiguous: list[
@@ -1189,12 +1235,12 @@ def _analyze_visible_text_full(
                 basis = _text_obj_user_basis(obj, parent_m)
                 font_size = _text_obj_effective_font_size(obj, parent_m)
                 if clipped_items:
-                    span_runs = _split_glyph_spans_with_ranges(clipped_items, tp, full_raw_text=raw_text)
+                    span_runs = _split_glyph_spans_with_glyphs(clipped_items, tp, full_raw_text=raw_text)
                 else:
                     norm = " ".join(raw_text.split())
-                    span_runs = [(obj_rect, norm, -1, -1)] if norm else []
-                for sub_idx, (sr, st, ci_min, ci_max) in enumerate(span_runs):
-                    indexed_runs.append((entry_idx, sub_idx, sr, st, basis, ci_min, ci_max, font_size))
+                    span_runs = [(obj_rect, norm, -1, -1, ())] if norm else []
+                for sub_idx, (sr, st, ci_min, ci_max, s_glyphs) in enumerate(span_runs):
+                    indexed_runs.append((entry_idx, sub_idx, sr, st, basis, ci_min, ci_max, font_size, s_glyphs))
                 if need_boxes:
                     boxes.extend(
                         _suppression_glyph_boxes([r for _, r, _ in clipped_items]) if clipped_items else [obj_rect]
@@ -1257,6 +1303,7 @@ def _analyze_visible_text_full(
                             int,
                             int,
                             float,
+                            tuple[_GlyphItem, ...],
                         ]
                     ],
                 ]
@@ -1281,6 +1328,7 @@ def _analyze_visible_text_full(
                         int,
                         int,
                         float,
+                        tuple[_GlyphItem, ...],
                     ]
                 ] = []
                 if own_chars and obj_mask.any():
@@ -1315,10 +1363,12 @@ def _analyze_visible_text_full(
                                 sub_idx = 0
                                 for span_items in contributing_spans:
                                     full_text = raw_text if (all_contributed and len(contributing_spans) == 1) else None
-                                    for sr, st, ci_min, ci_max in _split_glyph_spans_with_ranges(
+                                    for sr, st, ci_min, ci_max, s_glyphs in _split_glyph_spans_with_glyphs(
                                         span_items, tp, full_raw_text=full_text
                                     ):
-                                        obj_runs.append((entry_idx, sub_idx, sr, st, basis, ci_min, ci_max, font_size))
+                                        obj_runs.append(
+                                            (entry_idx, sub_idx, sr, st, basis, ci_min, ci_max, font_size, s_glyphs)
+                                        )
                                         sub_idx += 1
                                     if need_boxes:
                                         obj_boxes.extend(_suppression_glyph_boxes([r for _, r, _ in span_items]))
@@ -1349,10 +1399,12 @@ def _analyze_visible_text_full(
                             sub_idx = 0
                             for span_items in intact_spans:
                                 full_text = raw_text if (all_intact and len(intact_spans) == 1) else None
-                                for sr, st, ci_min, ci_max in _split_glyph_spans_with_ranges(
+                                for sr, st, ci_min, ci_max, s_glyphs in _split_glyph_spans_with_glyphs(
                                     span_items, tp, full_raw_text=full_text
                                 ):
-                                    obj_runs.append((entry_idx, sub_idx, sr, st, basis, ci_min, ci_max, font_size))
+                                    obj_runs.append(
+                                        (entry_idx, sub_idx, sr, st, basis, ci_min, ci_max, font_size, s_glyphs)
+                                    )
                                     sub_idx += 1
                                 if need_boxes:
                                     obj_boxes.extend(_suppression_glyph_boxes([r for _, r, _ in span_items]))
@@ -1384,7 +1436,8 @@ def _analyze_visible_text_full(
                     indexed_runs.extend(obj_runs)
     indexed_runs.sort(key=lambda item: (item[0], item[1]))
     runs = [
-        (sr, st, basis, ci_min, ci_max, font_size) for _, _, sr, st, basis, ci_min, ci_max, font_size in indexed_runs
+        (sr, st, basis, ci_min, ci_max, font_size, s_glyphs)
+        for _, _, sr, st, basis, ci_min, ci_max, font_size, s_glyphs in indexed_runs
     ]
     return count, boxes, has_unstripped_nonclip, runs
 
@@ -1447,24 +1500,136 @@ def _span_separator(prev, cur, tp, unit: float) -> str:
     return " " if gap_t > 0.35 * unit else ""
 
 
+_ASCII_HYPHEN_NUM_RE = re.compile(r"[0-9\u0660-\u0669]+-[0-9\u0660-\u0669]+")
+
+
+def _encode_rtl_for_pdfium(logical: str) -> str:
+    """Encode logical text into the Tj stream string that PDFium re-extracts identically."""
+    from ..bidi import paragraph_base, visual_label
+
+    if not any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in logical):
+        return logical
+    if paragraph_base(logical) == 0:
+        out: list[str] = []
+        i = 0
+        n = len(logical)
+        while i < n:
+            if unicodedata.bidirectional(logical[i]) in ("R", "AL"):
+                j = i + 1
+                while j < n and unicodedata.bidirectional(logical[j]) in ("R", "AL", "NSM"):
+                    j += 1
+                out.append(visual_label(logical[i:j], 1))
+                i = j
+            else:
+                out.append(logical[i])
+                i += 1
+        return "".join(out)
+    saved: list[tuple[str, str]] = []
+    pua = 0xE000
+
+    def _mask(mo: re.Match[str]) -> str:
+        nonlocal pua
+        while chr(pua) in logical:
+            pua += 1
+        placeholder = chr(pua)
+        pua += 1
+        saved.append((placeholder, mo.group(0)))
+        return placeholder
+
+    masked = _ASCII_HYPHEN_NUM_RE.sub(_mask, logical)
+    vis = visual_label(masked, 1)
+    for placeholder, token in saved:
+        vis = vis.replace(placeholder, token)
+    return vis
+
+
+def _reconstruct_segment_logical(
+    seg_entries: Sequence[tuple],
+    tp,
+    unit: float,
+) -> str | None:
+    """Reconstruct a merged segment's logical text strictly from its own visible ``(ch, rect, ci)`` glyphs."""
+    glyph_by_ci: dict[int, tuple[str, tuple[float, float, float, float]]] = {}
+    for entry in seg_entries:
+        glyphs: tuple[_GlyphItem, ...] = entry[12]
+        if not glyphs:
+            return None
+        for ch, rect, ci in glyphs:
+            if ci < 0:
+                return None
+            glyph_by_ci[ci] = (ch, rect)
+    if not glyph_by_ci:
+        return None
+    ordered_cis = sorted(glyph_by_ci)
+    chars: list[str] = []
+    prev_ci = -1
+    prev_rect: tuple[float, float, float, float] | None = None
+    for ci in ordered_cis:
+        ch, rect = glyph_by_ci[ci]
+        if prev_ci >= 0 and prev_rect is not None:
+            gap_ci = ci - prev_ci
+            if gap_ci > 1:
+                need_space = False
+                if gap_ci <= 8:
+                    all_ws = True
+                    any_ws = False
+                    for k in range(prev_ci + 1, ci):
+                        uc = int(pdfium_c.FPDFText_GetUnicode(tp, k))
+                        if uc != 0 and chr(uc).isspace():
+                            any_ws = True
+                        elif uc != 0:
+                            all_ws = False
+                            break
+                    if all_ws and any_ws:
+                        need_space = True
+                    elif not all_ws:
+                        dx = max(0.0, max(prev_rect[0], rect[0]) - min(prev_rect[2], rect[2]))
+                        dy = max(0.0, max(prev_rect[1], rect[1]) - min(prev_rect[3], rect[3]))
+                        need_space = max(dx, dy) > 0.35 * unit
+                else:
+                    dx = max(0.0, max(prev_rect[0], rect[0]) - min(prev_rect[2], rect[2]))
+                    dy = max(0.0, max(prev_rect[1], rect[1]) - min(prev_rect[3], rect[3]))
+                    need_space = max(dx, dy) > 0.35 * unit
+                if need_space:
+                    chars.append(" ")
+        chars.append(ch)
+        prev_ci = ci
+        prev_rect = rect
+    return "".join(chars)
+
+
 def _merge_oriented_line_runs(
-    items: Sequence[tuple[int, list[float], str, tuple[float, float, float, float], int, int, bool, float]],
+    items: Sequence[
+        tuple[int, list[float], str, tuple[float, float, float, float], int, int, bool, float, tuple[_GlyphItem, ...]]
+    ],
     tp,
     page_height: float,
 ) -> list[tuple[list[float], str, tuple[float, float, float, float]]]:
     """Merge adjacent same-baseline native spans along their visual advance direction while preserving line order."""
     if len(items) <= 1:
-        return [(vb, text, basis) for _, vb, text, basis, _, _, _, _ in items]
+        return [(vb, text, basis) for _, vb, text, basis, _, _, _, _, _ in items]
 
     from ..bidi import visual_label
 
     projected: list[
         tuple[
-            int, list[float], str, tuple[float, float, float, float], int, int, float, float, float, float, bool, float
+            int,
+            list[float],
+            str,
+            tuple[float, float, float, float],
+            int,
+            int,
+            float,
+            float,
+            float,
+            float,
+            bool,
+            float,
+            tuple[_GlyphItem, ...],
         ]
     ] = []
     by_basis: dict[tuple[float, float, float, float], list[int]] = {}
-    for idx, (order_idx, vb, text, basis, ci_min, ci_max, rtl_visual, font_size) in enumerate(items):
+    for idx, (order_idx, vb, text, basis, ci_min, ci_max, rtl_visual, font_size, glyphs) in enumerate(items):
         dbx, dby, dux, duy = basis
         perp_sign = 1.0 if (-dby * dux + dbx * duy) >= 0.0 else -1.0
         pux, puy = -dby * perp_sign, dbx * perp_sign
@@ -1490,6 +1655,7 @@ def _merge_oriented_line_runs(
                 max(s_vals),
                 rtl_visual,
                 font_size,
+                glyphs,
             )
         )
         key = (round(dbx, 3), round(dby, 3), round(dux, 3), round(duy, 3))
@@ -1597,35 +1763,46 @@ def _merge_oriented_line_runs(
                     seg_has_rtl_or_an = cur_rtl_or_an
 
             for seg in segments:
+                seg_entries = [projected[pi] for pi in seg]
                 seg_has_rtl = any(
-                    any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in projected[pi][2]) for pi in seg
+                    any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in entry[2]) for entry in seg_entries
                 )
-
-                def _seg_text(entry, use_rtl: bool) -> str:
-                    txt = entry[2]
-                    if use_rtl and entry[10] and not any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in txt):
-                        return visual_label(txt, 1)
-                    return txt
-
-                first = projected[seg[0]]
-                parts = [_seg_text(first, seg_has_rtl)]
+                first = seg_entries[0]
                 vb = list(first[1])
                 min_order = first[0]
                 basis = first[3]
-                prev = first
-                for pi in seg[1:]:
-                    cur = projected[pi]
-                    sep = _span_separator(prev, cur, tp, unit)
-                    if sep:
-                        parts.append(sep)
-                    parts.append(_seg_text(cur, seg_has_rtl))
+                for cur in seg_entries[1:]:
                     vb[0] = min(vb[0], cur[1][0])
                     vb[1] = min(vb[1], cur[1][1])
                     vb[2] = max(vb[2], cur[1][2])
                     vb[3] = max(vb[3], cur[1][3])
                     min_order = min(min_order, cur[0])
-                    prev = cur
-                merged_ordered.append((min_order, vb, "".join(parts), basis))
+
+                logical_seg = _reconstruct_segment_logical(seg_entries, tp, unit) if seg_has_rtl else None
+                if logical_seg:
+                    merged_text = _encode_rtl_for_pdfium(logical_seg)
+                else:
+
+                    def _seg_text(entry, use_rtl: bool) -> str:
+                        txt = entry[2]
+                        if (
+                            use_rtl
+                            and entry[10]
+                            and not any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in txt)
+                        ):
+                            return visual_label(txt, 1)
+                        return txt
+
+                    parts = [_seg_text(first, seg_has_rtl)]
+                    prev = first
+                    for cur in seg_entries[1:]:
+                        sep = _span_separator(prev, cur, tp, unit)
+                        if sep:
+                            parts.append(sep)
+                        parts.append(_seg_text(cur, seg_has_rtl))
+                        prev = cur
+                    merged_text = "".join(parts)
+                merged_ordered.append((min_order, vb, merged_text, basis))
 
     merged_ordered.sort(key=lambda item: item[0])
     return [(vb, text, basis) for _, vb, text, basis in merged_ordered]
@@ -1638,25 +1815,25 @@ def _visible_text_runs_oriented(
     list[tuple[float, float, float, float]],
 ]:
     """Return ``(oriented_view_runs, dst_user_boxes)`` carrying destination ``(dbx, dby, dux, duy)`` basis vectors."""
-    from ..bidi import paragraph_base, visual_label
-
     _, raw_boxes, _, raw_runs = _analyze_visible_text_full(page, need_boxes=True, need_runs=True)
     if not raw_runs:
         return [], []
     _, h = page.get_size()
     tp = page.get_textpage()
-    span_items: list[tuple[int, list[float], str, tuple[float, float, float, float], int, int, bool, float]] = []
-    for order_idx, (user_rect, text, user_basis, ci_min, ci_max, font_size) in enumerate(raw_runs):
+    span_items: list[
+        tuple[int, list[float], str, tuple[float, float, float, float], int, int, bool, float, tuple[_GlyphItem, ...]]
+    ] = []
+    for order_idx, (user_rect, text, user_basis, ci_min, ci_max, font_size, glyphs) in enumerate(raw_runs):
         vb = _page_rect_to_view_box(page, user_rect)
         if vb[2] <= vb[0] or vb[3] <= vb[1]:
             continue
         has_strong_rtl = any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in text)
-        stream_text = visual_label(text, paragraph_base(text)) if has_strong_rtl else text
+        stream_text = _encode_rtl_for_pdfium(text) if has_strong_rtl else text
         if not stream_text:
             continue
         dst_basis = _page_basis_to_dst(page, user_rect, user_basis)
         rtl_visual = not has_strong_rtl and _span_is_rtl_visual(page, tp, ci_min, ci_max, dst_basis, h)
-        span_items.append((order_idx, vb, stream_text, dst_basis, ci_min, ci_max, rtl_visual, font_size))
+        span_items.append((order_idx, vb, stream_text, dst_basis, ci_min, ci_max, rtl_visual, font_size, glyphs))
     dst_boxes: list[tuple[float, float, float, float]] = []
     for rect in raw_boxes:
         vb = _page_rect_to_view_box(page, rect)
