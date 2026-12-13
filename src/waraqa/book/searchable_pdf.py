@@ -83,7 +83,8 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
                 written += 1
                 continue
 
-            if not _copy_without_invisible_text(out, originals[src.pdf].pages[src.index]):
+            rasterized = not _copy_without_invisible_text(out, originals[src.pdf].pages[src.index])
+            if rasterized:
                 buffer = io.BytesIO()
                 _raster_page_image(page, image_dir, src).save(buffer, "PDF", resolution=72 * src.scale)
                 one = pikepdf.Pdf.open(io.BytesIO(buffer.getvalue()))
@@ -94,7 +95,16 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
             vb = _visible_box(pdf_page)
             pdf_rot = _page_rotation(pdf_page)
             runs = _runs(page, src.scale)
-            font = _add_text_layer(out, pdf_page, runs, vb, page.rotation, font, pdf_rotation=pdf_rot)
+            if not rasterized:
+                existing_visible = _visible_text_boxes(src.pdf, src.index)
+                if existing_visible:
+                    runs = [
+                        (box, text)
+                        for box, text in runs
+                        if not _overlaps_visible_text(box, vb, page.rotation, pdf_rot, existing_visible)
+                    ]
+            if runs:
+                font = _add_text_layer(out, pdf_page, runs, vb, page.rotation, font, pdf_rotation=pdf_rot)
             written += 1
 
         if written:
@@ -423,6 +433,99 @@ def _view_to_user_vec(dx: float, dy: float, pdf_rotation: int) -> tuple[float, f
     if pdf_rotation == 270:
         return -dy, -dx
     return dx, -dy
+
+
+def _visible_text_boxes(pdf_path: str, page_index: int) -> list[tuple[float, float, float, float]]:
+    """Return user-space bounding boxes of existing visible text objects on ``pdf_path[page_index]``."""
+    import ctypes
+
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as pdfium_c
+
+    doc = pdfium.PdfDocument(pdf_path)
+    try:
+        page = doc[page_index]
+        tp = page.get_textpage()
+        if tp.count_chars() == 0:
+            return []
+        invisible_modes = {
+            int(pdfium_c.FPDF_TEXTRENDERMODE_INVISIBLE),
+            int(pdfium_c.FPDF_TEXTRENDERMODE_CLIP),
+        }
+        boxes: list[tuple[float, float, float, float]] = []
+        for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_TEXT], max_depth=8):
+            if int(pdfium_c.FPDFTextObj_GetTextRenderMode(obj)) in invisible_modes:
+                continue
+            n_bytes = int(pdfium_c.FPDFTextObj_GetText(obj, tp, None, 0))
+            if n_bytes <= 2:
+                continue
+            buf = (ctypes.c_ushort * (n_bytes // 2))()
+            written = int(pdfium_c.FPDFTextObj_GetText(obj, tp, buf, n_bytes))
+            if written <= 2:
+                continue
+            txt = ctypes.string_at(buf, written - 2).decode("utf-16-le", errors="ignore")
+            if not txt.strip():
+                continue
+            x0, y0, x1, y1 = obj.get_bounds()
+            x0, x1 = min(x0, x1), max(x0, x1)
+            y0, y1 = min(y0, y1), max(y0, y1)
+            if x1 > x0 and y1 > y0:
+                boxes.append((x0, y0, x1, y1))
+        return boxes
+    finally:
+        doc.close()
+
+
+def _run_user_box(
+    box: list[float],
+    visible_box: list[float],
+    rotation: int,
+    pdf_rotation: int,
+) -> tuple[float, float, float, float]:
+    """Map an OCR run box (in rotated-image PDF points) to its user-space bounding box."""
+    x0, y0, x1, y1 = box
+    vx0, vy0, vx1, vy1 = visible_box
+    vw, vh = vx1 - vx0, vy1 - vy0
+    view_w, view_h = (vh, vw) if pdf_rotation in (90, 270) else (vw, vh)
+    corners_ocr = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    user_pts: list[tuple[float, float]] = []
+    for cx, cy in corners_ocr:
+        if rotation == 90:
+            ix, iy = view_w - cy, cx
+        elif rotation == 270:
+            ix, iy = cy, view_h - cx
+        else:
+            ix, iy = cx, cy
+        user_pts.append(_view_to_user_point(ix, iy, visible_box, pdf_rotation))
+    xs = [p[0] for p in user_pts]
+    ys = [p[1] for p in user_pts]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _overlaps_visible_text(
+    box: list[float],
+    visible_box: list[float],
+    rotation: int,
+    pdf_rotation: int,
+    existing_boxes: list[tuple[float, float, float, float]],
+) -> bool:
+    """Return True when ``box`` overlaps existing visible PDF text strongly enough to avoid duplication."""
+    from .source import _rect_union_area
+
+    rx0, ry0, rx1, ry1 = _run_user_box(box, visible_box, rotation, pdf_rotation)
+    run_area = (rx1 - rx0) * (ry1 - ry0)
+    if run_area <= 0:
+        return False
+    pad = 2.0
+    clipped: list[tuple[float, float, float, float]] = []
+    for tx0, ty0, tx1, ty1 in existing_boxes:
+        ix0, iy0 = max(rx0, tx0 - pad), max(ry0, ty0 - pad)
+        ix1, iy1 = min(rx1, tx1 + pad), min(ry1, ty1 + pad)
+        if ix1 > ix0 and iy1 > iy0:
+            clipped.append((ix0, iy0, ix1, iy1))
+    if not clipped:
+        return False
+    return _rect_union_area(clipped) >= 0.4 * run_area
 
 
 def _run(

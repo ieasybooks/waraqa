@@ -1423,3 +1423,47 @@ def test_source_detects_tiled_scans_and_ignores_invisible_ocr_text(tmp_path: Pat
         assert "STALE INVISIBLE" not in txt
     finally:
         pdf.close()
+
+
+def test_searchable_pdf_does_not_duplicate_short_visible_digital_text(tmp_path: Path):
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+
+    src_pdf = tmp_path / "short_digital.pdf"
+    with pikepdf.Pdf.new() as doc:
+        _make_pdf_page(doc, 400, 600)
+        p = doc.pages[-1]
+        p.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        # Short visible digital text (<= 20 chars) at y_pdf=500 (image y ≈ 85..105)
+        p.Contents = doc.make_stream(b"BT /F1 20 Tf 0 Tr 50 500 Td (VISIBLE) Tj ET\n")
+        doc.save(src_pdf)
+
+    out_pdf = tmp_path / "out.pdf"
+    page_obj = Page(
+        "p0001",
+        400,
+        600,
+        [
+            Line((48, 82, 130, 106), "VISIBLE", "VISIBLE", Role.BODY),
+            Line((48, 280, 220, 306), "SCANNED_BODY", "SCANNED_BODY", Role.BODY),
+        ],
+        [0, 1],
+        [],
+        [],
+        source=Source(str(src_pdf), 0, 1.0, has_text=False, scan=False),
+    )
+    assert write_searchable_pdf([page_obj], tmp_path, out_pdf) == 1
+
+    pdf = pdfium.PdfDocument(out_pdf)
+    try:
+        txt = pdf[0].get_textpage().get_text_bounded()
+        assert txt.count("VISIBLE") == 1, f"expected VISIBLE once, got: {txt!r}"
+        assert txt.count("SCANNED_BODY") == 1, f"expected SCANNED_BODY once, got: {txt!r}"
+    finally:
+        pdf.close()
