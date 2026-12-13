@@ -3227,3 +3227,18 @@ def test_inline_tables_and_figures_stay_in_their_owning_vertical_section():
             else:
                 assert ordered.index("L0-380") < ordered.index("CELL") < ordered.index("HEAD1"), (label, ordered)
                 assert html.index("L0-380") < html.index(tag) < html.index("HEAD1"), (label, html)
+
+
+def test_staggered_middle_column_retained_when_outer_columns_align():
+    from waraqa.book.page import Role
+    from waraqa.book.rules import order_page
+
+    texts = [f"{col}{i}" for col in ("R", "M", "L") for i in range(1, 6)]
+    for delta in (0, 1, 5, 10, 11, 15, 30, 40, 80):
+        boxes = [
+            (x, y + offset, x + 250, y + offset + 30)
+            for x, offset in ((700, 0), (380, 40), (60, delta))
+            for y in (40, 160, 280, 400, 520)
+        ]
+        order = order_page(boxes, texts, 1000, 1400, [Role.BODY] * 15)
+        assert [texts[i] for i in order] == texts, (delta, [texts[i] for i in order])

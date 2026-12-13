@@ -428,43 +428,42 @@ def _order_flow(
     def _detect_columns(candidates: list[int]) -> list[tuple[float, float, float, float]]:
         cols = [c for c in columns(candidates, boxes, hm) if len(c) >= 2]
         if len(cols) >= 3:
-            # Drop stacks of vertically isolated gutter headings that never share a y-band with another column.
-            filtered = [
-                c
-                for c in cols
-                if any(
+            # Drop stacks of vertically isolated gutter headings that neither share a y-band
+            # with another column nor mutually interleave 1-to-1 with a staggered neighbor column.
+            sorted_cols = [sorted(c, key=lambda idx: eff[idx][1]) for c in cols]
+
+            def _has_y_overlap(col_idx: int) -> bool:
+                c = cols[col_idx]
+                return any(
                     eff[i][1] < eff[j][3] and eff[i][3] > eff[j][1]
                     for i in c
-                    for other in cols
-                    if other is not c
+                    for other_idx, other in enumerate(cols)
+                    if other_idx != col_idx
                     for j in other
                 )
-            ]
-            if len(filtered) < 2:
-                # Staggered multi-column pages may have no strict line-to-line y overlap; accept
-                # columns that mutually interleave 1-to-1 with another column (unlike isolated
-                # section-heading stacks whose gaps span multi-line sections).
-                sorted_cols = [sorted(c, key=lambda idx: eff[idx][1]) for c in cols]
 
-                def _one_to_one_interleave(sc_a: list[int], sc_b: list[int]) -> bool:
-                    for a1, a2 in zip(sc_a, sc_a[1:]):
-                        y_lo, y_hi = eff[a1][3], eff[a2][1]
-                        if y_hi <= y_lo:
-                            continue
-                        inside = [b for b in sc_b if y_lo <= eff[b][1] and eff[b][3] <= y_hi]
-                        if len(inside) == 1:
-                            return True
-                    return False
+            def _one_to_one_interleave(sc_a: list[int], sc_b: list[int]) -> bool:
+                matched = False
+                for a1, a2 in zip(sc_a, sc_a[1:]):
+                    y_lo, y_hi = eff[a1][3], eff[a2][1]
+                    if y_hi <= y_lo:
+                        continue
+                    inside = sum(1 for b in sc_b if y_lo <= eff[b][1] and eff[b][3] <= y_hi)
+                    if inside > 1:
+                        return False
+                    if inside == 1:
+                        matched = True
+                return matched
 
-                def _mutually_staggered(col_idx: int) -> bool:
-                    sc = sorted_cols[col_idx]
-                    return any(
-                        _one_to_one_interleave(sc, other) and _one_to_one_interleave(other, sc)
-                        for other_idx, other in enumerate(sorted_cols)
-                        if other_idx != col_idx
-                    )
+            def _mutually_staggered(col_idx: int) -> bool:
+                sc = sorted_cols[col_idx]
+                return any(
+                    _one_to_one_interleave(sc, other) and _one_to_one_interleave(other, sc)
+                    for other_idx, other in enumerate(sorted_cols)
+                    if other_idx != col_idx
+                )
 
-                filtered = [cols[idx] for idx in range(len(cols)) if _mutually_staggered(idx)]
+            filtered = [cols[idx] for idx in range(len(cols)) if _has_y_overlap(idx) or _mutually_staggered(idx)]
             if len(filtered) >= 2:
                 cols = filtered
         if len(cols) < 2:
