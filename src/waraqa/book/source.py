@@ -1604,6 +1604,21 @@ def _bidi_tokens(text: str) -> list[tuple[str, str]]:
     return tokens
 
 
+def _unmirror_visual_rtl_chars(text: str, *, next_kind: str | None = None) -> str:
+    """Undo PDFium's RTL-line neutral mirroring for visual left-to-right text."""
+    tokens = _bidi_tokens(text)
+    out: list[str] = [""] * len(tokens)
+    following = next_kind
+    for idx in range(len(tokens) - 1, -1, -1):
+        kind, tok = tokens[idx]
+        if kind == "O":
+            out[idx] = tok if following == "L" else tok.translate(_PDFIUM_MIRROR_TABLE)
+        else:
+            out[idx] = tok
+            following = kind
+    return "".join(out)
+
+
 def _encode_rtl_for_pdfium(logical: str, *, overall_rtl: bool | None = None) -> str:
     """Invert PDFium's ``CFX_BidiString`` segment reversal so a single ``Tj`` re-extracts ``logical`` identically."""
     if not any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in logical):
@@ -1617,14 +1632,19 @@ def _encode_rtl_for_pdfium(logical: str, *, overall_rtl: bool | None = None) -> 
     else:
         is_rtl = overall_rtl
     if is_rtl:
-        out: list[str] = []
-        for kind, tok in reversed(tokens):
+        vis_tokens = list(reversed(tokens))
+        out: list[str] = [""] * len(vis_tokens)
+        following: str | None = None
+        for idx in range(len(vis_tokens) - 1, -1, -1):
+            kind, tok = vis_tokens[idx]
             if kind == "R":
-                out.append(tok[::-1])
+                out[idx] = tok[::-1]
+                following = "R"
             elif kind == "O":
-                out.append(tok.translate(_PDFIUM_MIRROR_TABLE))
+                out[idx] = tok if following == "L" else tok.translate(_PDFIUM_MIRROR_TABLE)
             else:
-                out.append(tok)
+                out[idx] = tok
+                following = kind
         return "".join(out)
     return "".join(tok[::-1] if kind == "R" else tok for kind, tok in tokens)
 
@@ -2023,6 +2043,7 @@ def _merge_oriented_line_runs_positioned(
                     str | None,
                     str,
                     tuple[_GlyphSlot, ...] | None,
+                    bool,
                 ]
             ] = []
             for seg in segments:
@@ -2089,25 +2110,48 @@ def _merge_oriented_line_runs_positioned(
                         else _build_non_rtl_glyph_slots(page, seg_entries, plain_text, basis, page_height)
                     )
                 )
-                line_prepared.append((min_order, vb, basis, logical_seg, plain_text, glyph_slots))
+                is_rtl_visual_non_rtl = not seg_has_rtl and any(entry[10] for entry in seg_entries)
+                line_prepared.append(
+                    (min_order, vb, basis, logical_seg, plain_text, glyph_slots, is_rtl_visual_non_rtl)
+                )
 
             line_r_count = 0
             line_l_count = 0
-            for _, _, _, logical_seg, plain_text, _ in line_prepared:
-                for kind, _ in _bidi_tokens(logical_seg or plain_text):
+            seg_first_non_o: list[str | None] = []
+            for _, _, _, logical_seg, plain_text, _, _ in line_prepared:
+                toks = _bidi_tokens(logical_seg or plain_text)
+                first_kind: str | None = None
+                for kind, _ in toks:
                     if kind == "R":
                         line_r_count += 1
                     elif kind == "L":
                         line_l_count += 1
+                    if first_kind is None and kind != "O":
+                        first_kind = kind
+                seg_first_non_o.append(first_kind)
             line_is_rtl = (
                 (line_r_count > line_l_count)
                 if hasattr(pdfium_c, "FPDFText_GetTextObject")
                 else (line_r_count >= line_l_count)
             )
-            for min_order, vb, basis, logical_seg, plain_text, glyph_slots in line_prepared:
-                merged_text = (
-                    _encode_rtl_for_pdfium(logical_seg, overall_rtl=line_is_rtl) if logical_seg else plain_text
-                )
+            for seg_idx, (
+                min_order,
+                vb,
+                basis,
+                logical_seg,
+                plain_text,
+                glyph_slots,
+                is_rtl_visual_non_rtl,
+            ) in enumerate(line_prepared):
+                if logical_seg:
+                    merged_text = _encode_rtl_for_pdfium(logical_seg, overall_rtl=line_is_rtl)
+                elif is_rtl_visual_non_rtl and line_is_rtl:
+                    next_kind = next((k for k in seg_first_non_o[seg_idx + 1 :] if k is not None), None)
+                    merged_text = _unmirror_visual_rtl_chars(plain_text, next_kind=next_kind)
+                    if glyph_slots is not None and len(glyph_slots) == len(merged_text):
+                        glyph_slots = tuple((ch, gt0, gt1) for ch, (_, gt0, gt1) in zip(merged_text, glyph_slots))
+                else:
+                    merged_text = plain_text
                 merged_ordered.append((min_order, vb, merged_text, basis, glyph_slots))
 
     merged_ordered.sort(key=lambda item: item[0])
