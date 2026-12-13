@@ -325,11 +325,50 @@ def _page_rect_to_device_box(
     )
 
 
-def _rendered_text_diff_mask(page: pdfium.PdfPage, candidate_objs: Sequence[object]) -> np.ndarray:
+def _obj_ptr(obj) -> int | None:
+    return ctypes.cast(obj, ctypes.c_void_p).value if obj else None
+
+
+def _nonws_char_boxes_by_obj(tp) -> dict[int, list[tuple[float, float, float, float]]]:
+    """Group non-whitespace character bounding boxes by their owning PDFium ``FPDF_PAGEOBJECT`` pointer."""
+    by_obj: dict[int, list[tuple[float, float, float, float]]] = {}
+    left, right, bottom, top = ctypes.c_double(), ctypes.c_double(), ctypes.c_double(), ctypes.c_double()
+    for ci in range(tp.count_chars()):
+        ucode = int(pdfium_c.FPDFText_GetUnicode(tp, ci))
+        if ucode == 0 or chr(ucode).isspace():
+            continue
+        owner = pdfium_c.FPDFText_GetTextObject(tp, ci)
+        ptr = _obj_ptr(owner)
+        if ptr is None:
+            continue
+        if not pdfium_c.FPDFText_GetCharBox(
+            tp, ci, ctypes.byref(left), ctypes.byref(right), ctypes.byref(bottom), ctypes.byref(top)
+        ):
+            continue
+        by_obj.setdefault(ptr, []).append(
+            (
+                min(left.value, right.value),
+                min(bottom.value, top.value),
+                max(left.value, right.value),
+                max(bottom.value, top.value),
+            )
+        )
+    return by_obj
+
+
+def _rendered_text_diff_mask(
+    page: pdfium.PdfPage,
+    candidate_objs: Sequence[object],
+    *,
+    before: np.ndarray | None = None,
+    probe_scale: float | None = None,
+) -> np.ndarray:
     """Render ``page`` with and without ``candidate_objs`` painted, returning a boolean mask of changed pixels."""
-    w, h = page.get_size()
-    probe_scale = min(2.0, 1600.0 / max(1.0, max(w, h)))
-    before = np.asarray(page.render(scale=probe_scale).to_pil().convert("RGB"))
+    if probe_scale is None:
+        w, h = page.get_size()
+        probe_scale = min(2.0, 1600.0 / max(1.0, max(w, h)))
+    if before is None:
+        before = np.asarray(page.render(scale=probe_scale).to_pil().convert("RGB"))
     saved: list[tuple[object, int]] = []
     try:
         for obj in candidate_objs:
@@ -347,10 +386,9 @@ def _rendered_text_diff_mask(page: pdfium.PdfPage, candidate_objs: Sequence[obje
 
 
 def _visible_text_stats(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, float, float, float]]]:
-    """Return ``(visible_nonws_chars, visible_text_boxes)`` with glyph-level verification for clipped/grouped text."""
+    """Return ``(visible_nonws_chars, visible_text_boxes)`` with per-object glyph verification."""
     tp = page.get_textpage()
-    n_total_chars = tp.count_chars()
-    if n_total_chars == 0:
+    if tp.count_chars() == 0:
         return 0, []
     count = 0
     boxes: list[tuple[float, float, float, float]] = []
@@ -371,42 +409,51 @@ def _visible_text_stats(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, fl
 
     if ambiguous:
         # Clipped paths (triangles, holes, disjoint rects, text clips, leading whitespace) and zero-alpha
-        # forms (plain vs transparency groups) require glyph-level verification against PDFium's renderer.
-        diff_mask = _rendered_text_diff_mask(page, [obj for obj, _ in ambiguous])
-        if diff_mask.any():
-            ih, iw = diff_mask.shape
-            per_obj_box: list[tuple[float, float, float, float] | None] = [None] * len(ambiguous)
-            left, right, bottom, top = ctypes.c_double(), ctypes.c_double(), ctypes.c_double(), ctypes.c_double()
-            for ci in range(n_total_chars):
-                ucode = int(pdfium_c.FPDFText_GetUnicode(tp, ci))
-                if ucode == 0 or chr(ucode).isspace():
+        # forms (plain vs transparency groups) require per-object glyph verification against PDFium's renderer.
+        w, h = page.get_size()
+        probe_scale = min(2.0, 1600.0 / max(1.0, max(w, h)))
+        before = np.asarray(page.render(scale=probe_scale).to_pil().convert("RGB"))
+        batch_mask = _rendered_text_diff_mask(
+            page, [obj for obj, _ in ambiguous], before=before, probe_scale=probe_scale
+        )
+        if batch_mask.any():
+            ih, iw = batch_mask.shape
+            chars_by_obj = _nonws_char_boxes_by_obj(tp)
+            for idx, (obj, obj_rect) in enumerate(ambiguous):
+                ptr = _obj_ptr(obj)
+                own_chars = chars_by_obj.get(ptr, ()) if ptr is not None else ()
+                if not own_chars:
                     continue
-                if not pdfium_c.FPDFText_GetCharBox(
-                    tp, ci, ctypes.byref(left), ctypes.byref(right), ctypes.byref(bottom), ctypes.byref(top)
-                ):
-                    continue
-                char_rect = (
-                    min(left.value, right.value),
-                    min(bottom.value, top.value),
-                    max(left.value, right.value),
-                    max(bottom.value, top.value),
+                overlaps_other = any(
+                    other_idx != idx and not _is_empty_rect(_intersect_rects(obj_rect, other_rect))
+                    for other_idx, (_, other_rect) in enumerate(ambiguous)
                 )
-                for idx, (_obj, obj_rect) in enumerate(ambiguous):
+                obj_mask = (
+                    _rendered_text_diff_mask(page, [obj], before=before, probe_scale=probe_scale)
+                    if overlaps_other
+                    else batch_mask
+                )
+                if not obj_mask.any():
+                    continue
+                merged: tuple[float, float, float, float] | None = None
+                for char_rect in own_chars:
                     hit = _intersect_rects(char_rect, obj_rect)
                     if hit is None or _is_empty_rect(hit):
                         continue
                     dx0, dy0, dx1, dy1 = _page_rect_to_device_box(page, iw, ih, hit)
-                    if dx1 <= dx0 or dy1 <= dy0 or not diff_mask[dy0:dy1, dx0:dx1].any():
+                    if dx1 <= dx0 or dy1 <= dy0 or not obj_mask[dy0:dy1, dx0:dx1].any():
                         continue
                     count += 1
-                    cur = per_obj_box[idx]
-                    per_obj_box[idx] = (
+                    merged = (
                         hit
-                        if cur is None
-                        else (min(cur[0], hit[0]), min(cur[1], hit[1]), max(cur[2], hit[2]), max(cur[3], hit[3]))
+                        if merged is None
+                        else (
+                            min(merged[0], hit[0]),
+                            min(merged[1], hit[1]),
+                            max(merged[2], hit[2]),
+                            max(merged[3], hit[3]),
+                        )
                     )
-                    break
-            for merged in per_obj_box:
                 if merged is not None and merged[2] > merged[0] and merged[3] > merged[1]:
                     boxes.append(merged)
     return count, boxes

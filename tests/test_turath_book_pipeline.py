@@ -3003,3 +3003,46 @@ def test_complex_clip_paths_and_text_clips_do_not_suppress_ocr_or_leak_stale_tex
             assert d_out[0].get_size() == (400.0, 600.0), name
             extracted = d_out[0].get_textpage().get_text_bounded().strip()
         assert extracted == "REAL SCAN", f"{name}: unexpected extracted text {extracted!r}"
+
+    # Invisible (3 Tr) or fully clipped (0 Tr) OCR overlapping a clipped visible heading must not inflate count.
+    for mode in (0, 3):
+        ov_pdf = tmp_path / f"overlap_{mode}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            p = pdf.add_blank_page(page_size=(400, 600))
+            im_obj = pdf.make_stream(
+                scan_img.tobytes(),
+                Type=Name.XObject,
+                Subtype=Name.Image,
+                ColorSpace=Name.DeviceGray,
+                BitsPerComponent=8,
+                Width=360,
+                Height=300,
+            )
+            p.Resources = Dictionary(
+                Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                XObject=Dictionary(Im=im_obj),
+            )
+            visible = b"q 10 370 171 43 re W n BT /F1 22 Tf 26 375 Td (WIDE HEADING) Tj ET Q "
+            ghost = f"q BT /F1 12 Tf 26 375 Td {mode} Tr (STALE OLD OCR OF EARLIER EDITION) Tj ET Q".encode()
+            if mode == 0:
+                ghost = b"q 0 0 20 20 re W n " + ghost + b" Q"
+            p.Contents = pdf.make_stream(b"q 360 0 0 300 20 150 cm /Im Do Q " + visible + ghost)
+            pdf.save(ov_pdf)
+        item = next(iter_pages(ov_pdf))
+        assert item.source is not None and item.source.has_text is False
+        with pdfium.PdfDocument(ov_pdf) as doc:
+            assert _visible_text_char_count(doc[0]) == 11
+        out_ov = tmp_path / f"overlap_{mode}_out.pdf"
+        pg_ov = Page(
+            "p0001",
+            *item.image.size,
+            [Line((30, 500, 360, 565), "REAL SCAN", "REAL SCAN")],
+            [0],
+            [],
+            [],
+            source=item.source,
+        )
+        assert write_searchable_pdf([pg_ov], tmp_path, out_ov) == 1
+        with pdfium.PdfDocument(out_ov) as d_out:
+            txt = d_out[0].get_textpage().get_text_bounded()
+        assert "STALE" not in txt and "REAL SCAN" in txt
