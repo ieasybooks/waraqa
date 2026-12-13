@@ -30,19 +30,15 @@ from PIL import Image
 if str(Path(__file__).resolve().parents[1]) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from waraqa.alphabet import DEFAULT_ALPHABET, normalize_label, strip_diacritics  # noqa: E402
+from waraqa.alphabet import DEFAULT_ALPHABET, base_text, normalize_label, strip_diacritics  # noqa: E402
 
 ALLOWED = set(DEFAULT_ALPHABET)
 ARABIC_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
 MULTI_SPACE = re.compile(r"\s+")
-NON_WORD_RE = re.compile(r"[^\w\u0600-\u06FF]+")
-ARABIC_FOLD = str.maketrans("أإآٱىة٠١٢٣٤٥٦٧٨٩", "اااويه0123456789")
 
 
 def _norm_eval_words(text: str) -> list[str]:
-    cleaned = strip_diacritics(normalize_label(text)).replace("ـ", "").translate(ARABIC_FOLD).lower()
-    cleaned = NON_WORD_RE.sub(" ", cleaned).strip()
-    return [w for w in cleaned.split() if w]
+    return [w for w in base_text(text).lower().split() if w]
 
 
 def _word_ngrams(words: list[str], n: int = 5) -> set[tuple[str, ...]]:

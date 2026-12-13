@@ -421,3 +421,12 @@ def test_synth_batch_stream_is_deterministic_for_fixed_seed():
     assert torch.equal(t1, t2)
     assert torch.equal(tl1, tl2)
     assert torch.equal(x1, x2)
+
+
+def test_corpus_exclusion_normalization_strips_arabic_punctuation():
+    import data.build_corpus as bc
+
+    idx = bc.BenchmarkExclusionIndex()
+    idx._add_text("قَالَ: «حَدَّثَنَا عَبْدُ اللَّهِ بْنُ يُوسُفَ»، وَقَالَ؛ كَيْفَ؟")
+    assert idx.matches_line("قال حدثنا عبد الله بن يوسف وقال كيف")
+    assert bc._norm_eval_words("قال، «السلام»؛ كيف؟") == ["قال", "السلام", "كىف"]
