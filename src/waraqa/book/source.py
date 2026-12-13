@@ -837,10 +837,10 @@ def _analyze_visible_text_full(
 
     count = 0
     boxes: list[tuple[float, float, float, float]] = []
-    runs: list[tuple[tuple[float, float, float, float], str]] = []
+    indexed_runs: list[tuple[int, int, tuple[float, float, float, float], str]] = []
     has_unstripped_nonclip = False
-    ambiguous: list[tuple[object, tuple[float, float, float, float], bool, bool]] = []
-    direct_objs: list[tuple[object, tuple[float, float, float, float], str, str]] = []
+    ambiguous: list[tuple[int, object, tuple[float, float, float, float], bool, bool]] = []
+    direct_objs: list[tuple[int, object, tuple[float, float, float, float], str, str]] = []
     for idx, (otype, obj, rect, in_zero_alpha_form, has_clip) in enumerate(entries):
         if otype != text_type:
             continue
@@ -854,14 +854,14 @@ def _analyze_visible_text_full(
         occluded_or_clipped = in_zero_alpha_form or has_clip or idx in covered_indices
         if occluded_or_clipped or needs_color_check or idx in backdrop_indices:
             opaque_backdrop_only = (idx in backdrop_indices) and not (occluded_or_clipped or needs_color_check)
-            ambiguous.append((obj, rect, is_nonclip, opaque_backdrop_only))
+            ambiguous.append((idx, obj, rect, is_nonclip, opaque_backdrop_only))
             continue
         raw_text = _text_obj_raw_text(obj, tp)
         obj_text = "".join(ch for ch in raw_text if not ch.isspace())
         if obj_text:
             count += len(obj_text)
             if (need_boxes or need_runs) and rect[2] > rect[0] and rect[3] > rect[1]:
-                direct_objs.append((obj, rect, obj_text, raw_text))
+                direct_objs.append((idx, obj, rect, obj_text, raw_text))
 
     char_cache: (
         tuple[
@@ -893,7 +893,7 @@ def _analyze_visible_text_full(
         return _fallback_own_char_boxes(obj_text, obj_rect, all_chars, page_text=page_text, char_index=char_index)
 
     if (need_boxes or need_runs) and direct_objs:
-        for obj, obj_rect, obj_text, raw_text in direct_objs:
+        for entry_idx, obj, obj_rect, obj_text, raw_text in direct_objs:
             own_chars = _own_char_boxes(obj, obj_text, obj_rect)
             clipped_items: list[_GlyphItem] = [
                 (ch, hit, ci)
@@ -906,7 +906,8 @@ def _analyze_visible_text_full(
                 else:
                     norm = " ".join(raw_text.split())
                     span_runs = [(obj_rect, norm)] if norm else []
-                runs.extend(span_runs)
+                for sub_idx, (sr, st) in enumerate(span_runs):
+                    indexed_runs.append((entry_idx, sub_idx, sr, st))
                 if need_boxes:
                     boxes.extend(r for r, _ in span_runs)
             else:
@@ -920,25 +921,25 @@ def _analyze_visible_text_full(
         probe_scale = min(2.0, 1600.0 / max(1.0, max(w, h)))
         before = np.asarray(page.render(scale=probe_scale).to_pil().convert("RGB"))
         batch_mask = _rendered_text_diff_mask(
-            page, [obj for obj, _, _, _ in ambiguous], before=before, probe_scale=probe_scale
+            page, [obj for _, obj, _, _, _ in ambiguous], before=before, probe_scale=probe_scale
         )
         if not batch_mask.any():
-            for obj, _, is_nonclip, _ in ambiguous:
+            for _, obj, _, is_nonclip, _ in ambiguous:
                 if is_nonclip and _text_obj_nonws_count(obj, tp) > 0:
                     has_unstripped_nonclip = True
         else:
             ih, iw = batch_mask.shape
             ambiguous_index = _RectSpatialIndex(page_bbox)
-            for other_idx, (_, other_rect, _, _) in enumerate(ambiguous):
+            for other_idx, (_, _, other_rect, _, _) in enumerate(ambiguous):
                 ambiguous_index.add(other_rect, other_idx)
-            for idx, (obj, obj_rect, is_nonclip, opaque_backdrop_only) in enumerate(ambiguous):
+            for amb_idx, (entry_idx, obj, obj_rect, is_nonclip, opaque_backdrop_only) in enumerate(ambiguous):
                 raw_text = _text_obj_raw_text(obj, tp)
                 obj_text = "".join(ch for ch in raw_text if not ch.isspace())
                 raw_chars = len(obj_text)
                 own_chars = _own_char_boxes(obj, obj_text, obj_rect)
                 obj_visible = 0
                 if own_chars:
-                    overlaps_other = ambiguous_index.has_overlap(obj_rect, exclude_tag=idx)
+                    overlaps_other = ambiguous_index.has_overlap(obj_rect, exclude_tag=amb_idx)
                     obj_mask = (
                         _rendered_text_diff_mask(page, [obj], before=before, probe_scale=probe_scale)
                         if overlaps_other
@@ -969,7 +970,8 @@ def _analyze_visible_text_full(
                         if visible_items:
                             if need_runs and obj_visible == raw_chars:
                                 span_runs = _split_glyph_spans_with_text(visible_items, tp, full_raw_text=raw_text)
-                                runs.extend(span_runs)
+                                for sub_idx, (sr, st) in enumerate(span_runs):
+                                    indexed_runs.append((entry_idx, sub_idx, sr, st))
                                 if need_boxes:
                                     boxes.extend(r for r, _ in span_runs)
                             elif need_boxes:
@@ -978,11 +980,13 @@ def _analyze_visible_text_full(
                             if need_runs:
                                 norm = " ".join(raw_text.split())
                                 if norm:
-                                    runs.append((obj_rect, norm))
+                                    indexed_runs.append((entry_idx, 0, obj_rect, norm))
                             if need_boxes:
                                 boxes.append(obj_rect)
                 if is_nonclip and raw_chars > obj_visible:
                     has_unstripped_nonclip = True
+    indexed_runs.sort(key=lambda item: (item[0], item[1]))
+    runs = [(sr, st) for _, _, sr, st in indexed_runs]
     return count, boxes, has_unstripped_nonclip, runs
 
 

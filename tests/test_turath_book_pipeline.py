@@ -4289,3 +4289,51 @@ def test_nearby_headings_do_not_merge_across_intervening_asset_in_html_and_toc()
     html2 = renderer2.render([pg2])[0]
     assert [h.text for h in renderer2.headings] == ["PART ONE CONTINUED"]
     assert "PART ONE CONTINUED" in html2
+
+
+def test_raster_fallback_preserves_native_label_order_across_direct_and_verified_paths(tmp_path: Path):
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import _visible_text_runs_view
+
+    pdf_path = tmp_path / "order.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(400, 600))
+        p.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        # FIRST is white on a black banner (render-checked path); LAST is black on plain paper (direct path).
+        stream = (
+            b"q 0 g 0 510 400 50 re f Q\n"
+            b"q 1 g BT /F1 14 Tf 25 520 Td 0 Tr (FIRST) Tj ET Q\n"
+            b"q 0 g BT /F1 14 Tf 25 100 Td 0 Tr (LAST) Tj ET Q\n"
+            b"q 1 g BT /F1 14 Tf 25 470 Td 0 Tr (HIDDEN OCR) Tj ET Q\n"
+        )
+        p.Contents = doc.make_stream(stream)
+        doc.save(pdf_path)
+
+    with closing(pdfium.PdfDocument(pdf_path)) as doc:
+        runs, _ = _visible_text_runs_view(doc[0])
+    assert [text for _, text in runs] == ["FIRST", "LAST"]
+
+    pg = Page(
+        "p0001",
+        400,
+        600,
+        [Line((40, 260, 220, 290), "REAL SCAN", "REAL SCAN")],
+        [0],
+        [],
+        [],
+        source=Source(str(pdf_path), 0, 1.0, has_text=False, scan=False),
+    )
+    out_pdf = tmp_path / "order_out.pdf"
+    assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+    with closing(pdfium.PdfDocument(out_pdf)) as doc:
+        txt = doc[0].get_textpage().get_text_bounded()
+    assert "FIRST" in txt and "LAST" in txt and "REAL SCAN" in txt
+    assert "HIDDEN OCR" not in txt
+    assert txt.index("FIRST") < txt.index("LAST")
