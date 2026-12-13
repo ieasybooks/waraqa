@@ -716,9 +716,19 @@ def _analyze_visible_text(
             include_clipped_out_types=frozenset({text_type}),
         )
     )
-    # Mark text objects overlapped by any later non-text artwork in paint order using a 2D spatial index
-    # (fine cells + 1D vertical/horizontal strips + coarse cells) to avoid quadratic margin-path scans.
+    # Mark text objects overlapped by any earlier (backdrop) or later (occluding) non-text artwork in paint order
+    # using 2D spatial indices so foreground color alone never assumes visibility over a painted background.
     page_bbox = page.get_bbox()
+    backdrop_indices: set[int] = set()
+    backdrop_index = _RectSpatialIndex(page_bbox)
+    for idx, (otype, _, rect, _, _) in enumerate(entries):
+        if rect is None or _is_empty_rect(rect):
+            continue
+        if otype in cover_types:
+            backdrop_index.add(rect, idx)
+        elif backdrop_index.has_overlap(rect):
+            backdrop_indices.add(idx)
+
     covered_indices: set[int] = set()
     cover_index = _RectSpatialIndex(page_bbox)
     for idx in range(len(entries) - 1, -1, -1):
@@ -733,7 +743,7 @@ def _analyze_visible_text(
     count = 0
     boxes: list[tuple[float, float, float, float]] = []
     has_unstripped_nonclip = False
-    ambiguous: list[tuple[object, tuple[float, float, float, float], bool]] = []
+    ambiguous: list[tuple[object, tuple[float, float, float, float], bool, bool]] = []
     direct_objs: list[tuple[object, tuple[float, float, float, float], str]] = []
     for idx, (otype, obj, rect, in_zero_alpha_form, has_clip) in enumerate(entries):
         if otype != text_type:
@@ -744,8 +754,11 @@ def _analyze_visible_text(
             if is_nonclip and _text_obj_nonws_count(obj, tp) > 0:
                 has_unstripped_nonclip = True
             continue
-        if in_zero_alpha_form or has_clip or idx in covered_indices or _text_needs_render_check(obj):
-            ambiguous.append((obj, rect, is_nonclip))
+        needs_color_check = _text_needs_render_check(obj)
+        occluded_or_clipped = in_zero_alpha_form or has_clip or idx in covered_indices
+        if occluded_or_clipped or needs_color_check or idx in backdrop_indices:
+            opaque_backdrop_only = (idx in backdrop_indices) and not (occluded_or_clipped or needs_color_check)
+            ambiguous.append((obj, rect, is_nonclip, opaque_backdrop_only))
             continue
         obj_text = _text_obj_nonws_text(obj, tp)
         if obj_text:
@@ -800,18 +813,18 @@ def _analyze_visible_text(
         probe_scale = min(2.0, 1600.0 / max(1.0, max(w, h)))
         before = np.asarray(page.render(scale=probe_scale).to_pil().convert("RGB"))
         batch_mask = _rendered_text_diff_mask(
-            page, [obj for obj, _, _ in ambiguous], before=before, probe_scale=probe_scale
+            page, [obj for obj, _, _, _ in ambiguous], before=before, probe_scale=probe_scale
         )
         if not batch_mask.any():
-            for obj, _, is_nonclip in ambiguous:
+            for obj, _, is_nonclip, _ in ambiguous:
                 if is_nonclip and _text_obj_nonws_count(obj, tp) > 0:
                     has_unstripped_nonclip = True
         else:
             ih, iw = batch_mask.shape
             ambiguous_index = _RectSpatialIndex(page_bbox)
-            for other_idx, (_, other_rect, _) in enumerate(ambiguous):
+            for other_idx, (_, other_rect, _, _) in enumerate(ambiguous):
                 ambiguous_index.add(other_rect, other_idx)
-            for idx, (obj, obj_rect, is_nonclip) in enumerate(ambiguous):
+            for idx, (obj, obj_rect, is_nonclip, opaque_backdrop_only) in enumerate(ambiguous):
                 obj_text = _text_obj_nonws_text(obj, tp)
                 raw_chars = len(obj_text)
                 own_chars = _own_char_boxes(obj, obj_text, obj_rect)
@@ -825,17 +838,25 @@ def _analyze_visible_text(
                     )
                     if obj_mask.any():
                         visible_hits: list[tuple[float, float, float, float]] = []
+                        all_clipped_hits: list[tuple[float, float, float, float]] = []
                         for char_rect in own_chars:
                             hit = _intersect_rects(char_rect, obj_rect)
                             if hit is None or _is_empty_rect(hit):
                                 continue
+                            if opaque_backdrop_only and need_boxes:
+                                all_clipped_hits.append(hit)
                             dx0, dy0, dx1, dy1 = _page_rect_to_device_box(page, iw, ih, hit)
                             if dx1 <= dx0 or dy1 <= dy0 or not obj_mask[dy0:dy1, dx0:dx1].any():
                                 continue
                             obj_visible += 1
                             if need_boxes:
                                 visible_hits.append(hit)
-                        obj_visible = min(obj_visible, raw_chars)
+                        if opaque_backdrop_only and obj_visible > 0:
+                            obj_visible = raw_chars
+                            if need_boxes:
+                                visible_hits = all_clipped_hits or [obj_rect]
+                        else:
+                            obj_visible = min(obj_visible, raw_chars)
                         count += obj_visible
                         if need_boxes and visible_hits:
                             boxes.extend(_split_glyph_spans(visible_hits))

@@ -4056,3 +4056,44 @@ def test_pdfium4_fallback_glyph_matching_scales_linearly(tmp_path: Path, monkeyp
     assert count == 2 * n
     assert len(boxes) == n
     assert calls < 20 * n, f"expected linear fallback glyph matching, got {calls} intersections"
+
+
+def test_matching_foreground_and_painted_background_text_is_treated_as_invisible(tmp_path: Path):
+    from contextlib import closing
+
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+
+    from waraqa.book.source import _has_unstripped_invisible_text, _visible_text_char_count
+
+    for ink in (0.0, 0.5, 0.9):
+        pdf_path = tmp_path / f"match_{ink}.pdf"
+        with pikepdf.Pdf.new() as doc:
+            p = doc.add_blank_page(page_size=(400, 600))
+            p.Resources = Dictionary(
+                Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+            )
+            stream = (
+                f"q {ink} g 0 510 400 50 re f Q "
+                f"BT /F1 18 Tf 20 525 Td {ink} g (INVISIBLE TEXT OVER MATCHING BANNER) Tj ET"
+            )
+            p.Contents = doc.make_stream(stream.encode())
+            doc.save(pdf_path)
+
+        with closing(pdfium.PdfDocument(pdf_path)) as doc:
+            assert _visible_text_char_count(doc[0]) == 0, ink
+            assert _has_unstripped_invisible_text(doc[0]) is True, ink
+
+    # Control: white text on black banner remains visible.
+    ctrl_path = tmp_path / "white_on_black.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(400, 600))
+        p.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        p.Contents = doc.make_stream(b"q 0 g 0 510 400 50 re f Q BT /F1 18 Tf 20 525 Td 1 g (LABEL) Tj ET")
+        doc.save(ctrl_path)
+    with closing(pdfium.PdfDocument(ctrl_path)) as doc:
+        assert _visible_text_char_count(doc[0]) == 5
+        assert _has_unstripped_invisible_text(doc[0]) is False
