@@ -99,7 +99,7 @@ Evaluated live across **7 real printed Arabic datasets (140 items)** using ident
 | **ISI-PPT** *(presentation slides)* | 1.92% | 34.44%<sup>†</sup> | **1.70%** | 4.88% | 2.29% |
 
 <sub><sup>†</sup> Gemini 3.8 Flash returned empty <code>RECITATION</code> or <code>SAFETY</code> refusals on 15/140 items (1/20 Al-Ghayah, 8/15 Hindawi, 1/15 Misraj, 5/30 ISI-PPT). Excluding refusals: 0.62%, 0.21%, 5.36%, and 17.49% respectively.</sub><br>
-<sub><sup>‡</sup> <code>0/15</code> direct 5-gram text overlap with Stage-1 <code>corpus.txt</code>; <code>3/15</code> pages come from different chapters of books sampled in Stage-1 <code>corpus.txt</code> (strictly unseen-book <code>12p</code> subset: <code>0.51%</code> base / <code>1.68%</code> strict). See the overlap audit note below for full provenance details.</sub>
+<sub><sup>‡</sup> <code>0/15</code> direct 5-gram text overlap with Stage-1 <code>corpus.txt</code>; <code>3/15</code> pages come from other chapters of books sampled in Stage-1 <code>corpus.txt</code>. Removing those <code>3</code> pages gives <code>0.51%</code> base / <code>1.68%</code> strict across <code>12p</code> (<code>4p</code> positively attributed to unsampled books: <code>0.80%</code> / <code>2.70%</code>; <code>8p</code> unattributed in shard 0). See the overlap audit note below.</sub>
 
 <details>
 <summary>Full metrics: Strict CER (with tashkeel), extra blind splits &amp; quantization benchmarks</summary>
@@ -116,19 +116,19 @@ Evaluated live across **7 real printed Arabic datasets (140 items)** using ident
 | **ArabicOCR** (`25`) | **0.05%** | 0.13% | 2.73% | 13.49% | 0.69% |
 | **ISI-PPT** (`30`) | 3.79% | 18.71% *(35.29% all)* | **3.58%** | 6.87% | 4.88% |
 
-#### Extra splits & overlap-controlled subsets (Waraqa v1 vs Tahweel)
+#### Extra splits & overlap sensitivity checks (Waraqa v1 vs Tahweel)
 
-- **Hindawi 30–44** (`15p`, `0` direct 5-gram text matches; `3/15` pages share upstream books with Stage-1 `corpus.txt`): `0.94%` base / `2.41%` strict — **unseen-book `12p` subset: `0.51%` base / `1.68%` strict**
-- **Hindawi 45–59** (`15p`, `0` direct 5-gram text matches; `6/15` pages share upstream books with Stage-1 `corpus.txt`): `0.22%` base / `1.63%` strict *(Tahweel `0.46%`)* — **unseen-book `9p` subset: `0.30%` base / `1.78%` strict**
-- **Hindawi full** (`200p`): `1.14%` base / `3.27%` strict · excl. `4` heavily overlapping pages (`196p`): `1.15%` / `3.31%` · zero `base_text` 5-gram matches (`187p`): `1.19%` / `3.36%` · **unseen-book & zero-5-gram (`146p`, excl. `49` book-matched pages + `5` single-5-gram pages): `1.23%` base / `3.32%` strict**
+- **Hindawi 30–44** (`15p`, `0/15` direct 5-gram matches; `3/15` pages from other chapters of sampled Stage-1 books): `0.94%` base / `2.41%` strict · excl. `3` matched-book pages (`12p` sensitivity check: `4p` positively attributed unsampled books + `8p` unattributed in shard 0): `0.51%` base / `1.68%` strict · positively attributed unsampled-book `4p`: `0.80%` / `2.70%`
+- **Hindawi 45–59** (`15p`, `0/15` direct 5-gram matches; `6/15` pages from other chapters of sampled Stage-1 books): `0.22%` base / `1.63%` strict *(Tahweel `0.46%`)* · excl. `6` matched-book pages (`9p` sensitivity check: `5p` positively attributed unsampled books + `4p` unattributed in shard 0): `0.30%` base / `1.78%` strict · positively attributed unsampled-book `5p`: `0.29%` / `2.16%`
+- **Hindawi full** (`200p`): `1.14%` base / `3.27%` strict · excl. `4` same-chapter overlapping pages (`196p`): `1.15%` / `3.31%` · zero `base_text` 5-gram matches (`187p`): `1.19%` / `3.36%` · excl. all `50` detected sampled-book pages (incl. short page `0145`) + `5` single-5-gram pages (`145p` sensitivity check): `1.22%` / `3.31%` *(also excl. quotation-match `0096`, `144p`: `1.22%` / `3.31%`)* · **positively attributed unsampled-book `50p` (`0` 5-gram overlap): `0.85%` base / `2.81%` strict**
 - **KITAB-PDF 15–39** (`25p`): `8.53%` base / `2.16%` median *(Tahweel `10.72%`)*
 - **Misraj-DocOCR 15–49** (`35p`): `19.23%` base / `7.67%` median *(Tahweel `22.16%`)*
 - **PATS-A01** (`500` lines, 8 fonts): `1.48%` base / `1.82%` strict — **zero `base_text` 5-gram matches across `corpus.txt` and all 20 real-line training splits (`163` lines): `1.42%` base / `1.75%` strict**
 
-> **Overlap audit note:** Direct text overlap (normalized `base_text` 5-grams) and upstream book-level provenance overlap differ:
-> - **Hindawi:** Replaying the original Stage-1 `corpus.txt` (`seed=42`) against upstream Hindawi book metadata shows `0/15` direct 5-gram text matches on both `30–44` and `45–59`, but `49/200` pages (`42` unambiguous + `7` ambiguous, including `3/15` in `30–44` and `6/15` in `45–59`) come from different chapters of books sampled in Stage-1 `corpus.txt`, plus `13/200` pages with `base_text` 5-gram matches (`4` heavy, `9` single/double hits). Excluding all `49` book-matched pages and all 5-gram matches yields `1.23%` base / `3.32%` strict across `146p` (`0.51%` / `1.68%` on unseen-book `30–44` `12p`, `0.30%` / `1.78%` on unseen-book `45–59` `9p`).
+> **Overlap audit note:** Direct text overlap (`base_text` 5-grams), sampled-book provenance overlap, and unresolved upstream attribution are distinct:
+> - **Hindawi:** Replaying the original Stage-1 `corpus.txt` (`seed=42`, `354` chapters across `258` books) against upstream Hindawi shard 0 shows `0/15` direct 5-gram matches on `30–44` and `45–59`. Across all `200` pages: `4` pages (`0002`, `0012`, `0115`, `0158`) come from the **exact sampled chapters**; `46` additional pages (`45` via ≥30 9-grams, including `7` ambiguous and `3/15` in `30–44` + `6/15` in `45–59`, plus length-aware short page `0145` matching chapter 21 of sampled book `52758494`) come from other chapters of sampled books; `5` further pages have a single 5-gram hit (plus quotation-match `0096`). Of the remaining `145p` (`1.22%` base / `3.31%` strict), `50p` are positively attributed to unsampled Hindawi books (`0.85%` base / `2.81%` strict) while `95p` have unresolved upstream book provenance in shard 0 — so `145p` (like `12p` in `30–44` and `9p` in `45–59`) is a sensitivity check rather than a proof of book-level independence for unattributed pages.
 > - **Misraj-DocOCR & Seemorg Blind:** Standard Quranic/Basmala/Hadith formulas appear in training; in addition, `misraj_dococr_0000` shares biographical prose overlap with `data/stage3_train/labels.tsv`.
-> - **Future builds:** `data/build_corpus.py` now defaults to excluding held-out benchmarks across `data/eval` and `out/vlm_bench` at both whole-book (Hindawi + Shamela) and `base_text` 5-gram levels and writes an `.exclusions.json` manifest.
+> - **Future builds:** `data/build_corpus.py` ships a tracked compact exclusion digest (`data/benchmark_exclusions.bin.gz`, covering all `444` files across `data/eval` and `out/vlm_bench`) so clean checkouts enforce exclusion automatically, normalizes Shamela volume and edition titles to exclude entire works across sibling volumes, fails loudly if no exclusion data is available unless `--no-exclude-eval` is passed, and writes an `.exclusions.json` manifest.
 
 #### Quantization & Models <a id="models"></a>
 
