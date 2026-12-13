@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import contextlib
 import io
+import math
+import struct
+import tempfile
+import unicodedata
+from collections.abc import Callable, Sequence
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -14,6 +19,7 @@ from PIL import Image
 from .page import Page, Source
 
 FONT_KEY = "FGL"
+MAX_OPEN_SOURCE_PDFS = 8
 TEXT_SHOW_OPS = {"Tj", "TJ", "'", '"'}
 TEXT_RESET_OPS = {"Td", "TD", "Tm", "T*"}
 PERSISTENT_STATE_OPS = {
@@ -69,6 +75,9 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
     out = pikepdf.Pdf.new()
     keep_open: list[pikepdf.Pdf] = []
     originals: dict[str, pikepdf.Pdf] = {}
+    ckpt_dir: tempfile.TemporaryDirectory[str] | None = None
+    prev_ckpt: Path | None = None
+    ckpt_seq = 0
     font = None
     written = 0
     try:
@@ -77,6 +86,25 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
             if src is None:
                 continue
             if src.pdf not in originals:
+                if len(originals) >= MAX_OPEN_SOURCE_PDFS:
+                    if ckpt_dir is None:
+                        ckpt_dir = tempfile.TemporaryDirectory(prefix="waraqa-pdf-ckpt-")
+                    ckpt_seq += 1
+                    next_ckpt = Path(ckpt_dir.name) / f"ckpt_{ckpt_seq}.pdf"
+                    out.save(next_ckpt)
+                    out.close()
+                    for doc in originals.values():
+                        doc.close()
+                    originals.clear()
+                    for doc in keep_open:
+                        doc.close()
+                    keep_open.clear()
+                    if prev_ckpt is not None:
+                        with contextlib.suppress(OSError):
+                            prev_ckpt.unlink()
+                    prev_ckpt = next_ckpt
+                    out = pikepdf.Pdf.open(next_ckpt)
+                    font = None
                 originals[src.pdf] = pikepdf.Pdf.open(src.pdf)
             if src.has_text:
                 out.pages.append(originals[src.pdf].pages[src.index])
@@ -115,6 +143,8 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
         for doc in keep_open:
             doc.close()
         out.close()
+        if ckpt_dir is not None:
+            ckpt_dir.cleanup()
     return written
 
 

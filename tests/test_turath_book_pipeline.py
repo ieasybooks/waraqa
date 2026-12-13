@@ -1556,3 +1556,47 @@ def test_searchable_pdf_form_xobject_caller_tr_and_no_shared_mutation(tmp_path: 
         assert "FRESH_P3" in txt3
     finally:
         pdf.close()
+
+
+def test_searchable_pdf_bounds_open_source_pdf_file_descriptors(tmp_path: Path):
+    import subprocess
+    import sys
+
+    import pikepdf
+    import pypdfium2 as pdfium
+
+    src_pdfs: list[Path] = []
+    for i in range(48):
+        p = tmp_path / f"part_{i:02d}.pdf"
+        with pikepdf.Pdf.new() as doc:
+            _make_pdf_page(doc, 300, 400)
+            doc.save(p)
+        src_pdfs.append(p)
+
+    out_pdf = tmp_path / "merged_48.pdf"
+    script = (
+        "import resource, sys\n"
+        "from pathlib import Path\n"
+        "from waraqa.book.page import Line, Page, Role, Source\n"
+        "from waraqa.book.searchable_pdf import write_searchable_pdf\n"
+        "soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)\n"
+        "resource.setrlimit(resource.RLIMIT_NOFILE, (min(soft, 32), hard))\n"
+        "td = Path(sys.argv[1])\n"
+        "pages = [\n"
+        "    Page(f'p{i + 1:04d}', 300, 400, [Line((20, 40, 200, 70), f'PAGE_{i}', f'PAGE_{i}', Role.BODY)],\n"
+        "         [0], [], [], source=Source(str(td / f'part_{i:02d}.pdf'), 0, 1.0, has_text=False, scan=True))\n"
+        "    for i in range(48)\n"
+        "]\n"
+        "written = write_searchable_pdf(pages, td, td / 'merged_48.pdf')\n"
+        "assert written == 48, written\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", script, str(tmp_path)], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"stderr:\n{proc.stderr}"
+
+    pdf = pdfium.PdfDocument(out_pdf)
+    try:
+        assert len(pdf) == 48
+        assert "PAGE_0" in pdf[0].get_textpage().get_text_bounded()
+        assert "PAGE_47" in pdf[47].get_textpage().get_text_bounded()
+    finally:
+        pdf.close()
