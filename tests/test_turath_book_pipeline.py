@@ -5557,3 +5557,66 @@ def test_raster_fallback_preserves_glyph_centers_for_single_char_prefixes_and_va
             baseline_err = abs(sx - ox) if angle in (0, 180) else abs(sy - oy)
             perp_err = abs(sy - oy) if angle in (0, 180) else abs(sx - ox)
             assert baseline_err <= 2.0 and perp_err <= 4.0, (kind, angle, (sx, sy), (ox, oy))
+
+
+def test_anchored_upper_table_in_single_column_does_not_hoist_lower_picture_or_table():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+
+    class _NoCouplets:
+        def pairs(self, *args, **kwargs):
+            return []
+
+    # 1. Portrait full-width body lines followed by a narrower right-aligned table and lower left-aligned picture:
+    # anchoring the upper table must keep UPPER_TABLE ahead of PICTURE in HTML.
+    for has_middle in (False, True):
+        for anchored in (False, True):
+            bs: list[tuple[int, int, int, int]] = []
+            ts: list[str] = []
+            rs: list[Region] = []
+            for y in (100, 205, 295, 395, 510):
+                bs.append((100, y, 1000, y + 40))
+                ts.append(f"R{y}")
+            if anchored:
+                bs.append((650, 650, 940, 690))
+                ts.append("UPPER_TABLE")
+            if has_middle:
+                bs.append((690, 810, 1000, 850))
+                ts.append("AFTER_TABLE")
+            bs.append((100, 1440, 1000, 1480))
+            ts.append("NOTE")
+            rs.append(Region("footnote", (100, 1440, 1000, 1480), 0.98))
+            rs.append(Region("table", (600, 600, 1000, 760), 0.98))
+            rs.append(Region("picture", (100, 980, 500, 1240), 0.98))
+            p = build_page(
+                "p1", Image.new("L", (1100, 1600), 255), Detections(bs, ts, ts, set(), rs), _NoCouplets()
+            ).page
+            for a in p.assets:
+                if a.label == "table":
+                    a.cells = [["UPPER_TABLE"]]
+            html = " ".join(
+                re.sub("<[^>]+>", " ", BookRenderer().render([p])[0].replace("<figure>", " PICTURE ")).split()
+            )
+            expected = ["R510", "UPPER_TABLE"] + (["AFTER_TABLE"] if has_middle else []) + ["PICTURE", "NOTE"]
+            positions = [html.index(tok) for tok in expected]
+            assert positions == sorted(positions), (has_middle, anchored, html)
+
+    # 2. Direct two-table single-column page: anchoring TOP must preserve START < TOP < MID < BOTTOM in text & HTML.
+    for anchor in (False, True):
+        lines = [Line((100, 100, 1000, 145), "START", "START", Role.BODY, start=True)]
+        if anchor:
+            lines.append(Line((650, 245, 940, 285), "TOP", "TOP", Role.TABLE))
+        lines.append(Line((690, 400, 1000, 445), "MID", "MID", Role.BODY, start=True))
+        tables = [
+            Asset("table", (600, 210, 1000, 320), "top.png", 0.95, cells=[["TOP"]]),
+            Asset("table", (100, 525, 500, 645), "bot.png", 0.95, cells=[["BOTTOM"]]),
+        ]
+        pg = Page("p2", 1100, 1600, lines, list(range(len(lines))), [], tables)
+        plain = " ".join(pg.text.split())
+        html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([pg])[0]).split())
+        for label, out in (("plain", plain), ("html", html)):
+            pos = [out.index(tok) for tok in ("START", "TOP", "MID", "BOTTOM")]
+            assert pos == sorted(pos), (anchor, label, out)

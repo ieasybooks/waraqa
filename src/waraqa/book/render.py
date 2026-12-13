@@ -173,8 +173,11 @@ class BookRenderer:
         line_sides, asset_sides = spread_sides(lines, p.assets, p.width, p.height)
         line_to_run, run_bounds, run_is_heading = flow_run_metadata(p.order, lines, flow_indices, line_sides=line_sides)
         run_sides = [0] * len(run_bounds)
+        run_y2 = [b[1] for b in run_bounds]
         for idx in flow_indices:
-            run_sides[line_to_run[idx]] = line_sides[idx]
+            r = line_to_run[idx]
+            run_sides[r] = line_sides[idx]
+            run_y2[r] = max(run_y2[r], lines[idx].box[3])
         run_section_end_y = flow_run_section_end_ys(
             lines,
             flow_indices,
@@ -275,23 +278,30 @@ class BookRenderer:
                 if m != k and m not in emitted_assets and asset_sides[m] == side_k
             )
             if prev_run is not None and run_sides[prev_run] == side_k:
-                anchor_bounds = (anchor_box[0], anchor_box[1], anchor_box[2])
-                future_run_bounds = [(fb[0], fb[1], fb[2]) for fb in future_boxes]
-                for u in unanchored:
-                    if (
-                        u not in emitted_assets
-                        and asset_sides[u] == side_k
-                        and not any(_x_overlaps(p.assets[u].box, fb) for fb in future_boxes)
-                        and should_flush_on_run_change(
-                            p.assets[u],
-                            run_bounds[prev_run],
-                            anchor_bounds,
-                            prev_is_heading=run_is_heading[prev_run],
-                            prev_section_end_y=run_section_end_y[prev_run],
-                            future_bounds=future_run_bounds,
-                        )
-                    ):
-                        emit_asset(u)
+                prev_x0, _, prev_x2 = run_bounds[prev_run]
+                sec_end = run_section_end_y[prev_run]
+                is_section_end = sec_end is not None and anchor_box[1] >= sec_end
+                is_col_transition = (
+                    not _x_overlaps((prev_x0, 0, prev_x2, 0), anchor_box) and anchor_box[1] < run_y2[prev_run]
+                )
+                if is_section_end or is_col_transition:
+                    anchor_bounds = (anchor_box[0], anchor_box[1], anchor_box[2])
+                    future_run_bounds = [(fb[0], fb[1], fb[2]) for fb in future_boxes]
+                    for u in unanchored:
+                        if (
+                            u not in emitted_assets
+                            and asset_sides[u] == side_k
+                            and not any(_x_overlaps(p.assets[u].box, fb) for fb in future_boxes)
+                            and should_flush_on_run_change(
+                                p.assets[u],
+                                run_bounds[prev_run],
+                                anchor_bounds,
+                                prev_is_heading=run_is_heading[prev_run],
+                                prev_section_end_y=sec_end,
+                                future_bounds=future_run_bounds,
+                            )
+                        ):
+                            emit_asset(u)
             for u in unanchored:
                 if (
                     u not in emitted_assets
