@@ -4241,3 +4241,51 @@ def test_spread_right_leaf_assets_stay_before_left_matn_anchored_assets_and_cons
             assert html_n.index("R_NOTE") < html_n.index("L_TOP") < html_n.index("L215")
         _, html_pn = _run_case("picture", left_first, right_end)
         assert html_pn.index("R900") < html_pn.index("IMAGE") < html_pn.index("R_NOTE") < html_pn.index("L215")
+
+
+def test_nearby_headings_do_not_merge_across_intervening_asset_in_html_and_toc():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+    from waraqa.book.render import BookRenderer
+
+    class _NoCouplets:
+        def pairs(self, *_args):
+            return []
+
+    # 1. Closely spaced headings (gap < 0.8 * h) separated by an asset must stay distinct in HTML & TOC.
+    for label in ("table", "picture", "ornament"):
+        bs = [(530, 130, 670, 210), (530, 273, 670, 353)]
+        ts = ["FIRST", "SECOND"]
+        rs = [Region("section_header", b, 0.99) for b in bs]
+        for x, col in ((680, "R"), (40, "L")):
+            for y in (460, 580, 720):
+                bs.append((x, y, x + 450, y + 40))
+                ts.append(f"{col}{y}")
+        rs.append(Region(label, (680, 215, 1100, 268), 0.98))
+        pg = build_page("p1", Image.new("L", (1200, 1600), 255), Detections(bs, ts, ts, set(), rs), _NoCouplets()).page
+        if label == "table":
+            pg.assets[0].cells = [["CELL"]]
+        renderer = BookRenderer()
+        html = renderer.render([pg])[0]
+        assert [h.text for h in renderer.headings] == ["FIRST", "SECOND"]
+        tokens = " ".join(
+            re.sub("<[^>]+>", " ", html.replace("<figure>", " IMAGE ").replace('class="orn"', " ORN ")).split()
+        )
+        if label == "table":
+            assert tokens.index("FIRST") < tokens.index("CELL") < tokens.index("SECOND")
+        elif label == "picture":
+            assert tokens.index("FIRST") < tokens.index("IMAGE") < tokens.index("SECOND")
+
+    # 2. Multiline heading with no intervening asset still merges cleanly into one heading and TOC entry.
+    bs2 = [(530, 130, 670, 210), (530, 250, 670, 330), (680, 460, 1130, 500)]
+    ts2 = ["PART ONE", "CONTINUED", "BODY"]
+    rs2 = [Region("section_header", bs2[0], 0.99), Region("section_header", bs2[1], 0.99)]
+    pg2 = build_page("p2", Image.new("L", (1200, 1600), 255), Detections(bs2, ts2, ts2, set(), rs2), _NoCouplets()).page
+    renderer2 = BookRenderer()
+    html2 = renderer2.render([pg2])[0]
+    assert [h.text for h in renderer2.headings] == ["PART ONE CONTINUED"]
+    assert "PART ONE CONTINUED" in html2

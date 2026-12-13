@@ -351,7 +351,7 @@ class BookRenderer:
                 )
             elif line.role == Role.HEADING:
                 flush()
-                text = self._heading_text(p, i, done)
+                text = self._heading_text(p, i, done, line_sides=line_sides, asset_sides=asset_sides)
                 anchor = f"h{len(self.headings)}"
                 self.headings.append(Heading(text, len(self.chunks), anchor))
                 out.append(f'<h3 id="{anchor}">{escape(text)}</h3>')
@@ -398,17 +398,30 @@ class BookRenderer:
                 notes.append(f'<aside class="fn">{escape(part.strip())}</aside>')
 
     @staticmethod
-    def _heading_text(p: Page, i: int, done: set[int]) -> str:
+    def _heading_text(
+        p: Page,
+        i: int,
+        done: set[int],
+        *,
+        line_sides: Sequence[int] | None = None,
+        asset_sides: Sequence[int] | None = None,
+    ) -> str:
+        if line_sides is None or asset_sides is None:
+            line_sides, asset_sides = spread_sides(p.lines, p.assets, p.width, p.height)
         line = p.lines[i]
         text = line.text
+        side = line_sides[i]
+        side_asset_boxes = [p.assets[k].box for k in range(len(p.assets)) if asset_sides[k] == side]
         for j in p.order[p.order.index(i) + 1 :]:
             nxt = p.lines[j]
             h = line.box[3] - line.box[1]
             if (
                 nxt.role != Role.HEADING
                 or j in done
+                or line_sides[j] != side
                 or NUMBER_START.match(nxt.text.strip())
                 or not -0.5 * h <= nxt.box[1] - line.box[3] < 0.8 * h
+                or any(line.box[3] <= 0.5 * (ab[1] + ab[3]) <= nxt.box[1] for ab in side_asset_boxes)
             ):
                 break
             text += " " + nxt.text
