@@ -24,6 +24,7 @@ from .page import (
     column_continuation_end_y,
     flow_run_metadata,
     flow_run_section_end_ys,
+    incoming_anchor_column_bounds,
     plan_inline_assets,
     should_emit_unanchored,
     should_emit_unanchored_before_box,
@@ -287,7 +288,15 @@ class BookRenderer:
                 )
                 if is_section_end or is_col_transition:
                     prev_span = (prev_x0, 0, prev_x2, 0)
-                    anchor_bounds = (anchor_box[0], anchor_box[1], anchor_box[2])
+                    next_run_bounds: tuple[int, int, int] | None = None
+                    for j in range(flow_seen, len(flow_indices)):
+                        if flow_sides[j] == side_k and flow_indices[j] not in done:
+                            nxt_r = line_to_run[flow_indices[j]]
+                            if not run_is_heading[nxt_r]:
+                                next_run_bounds = run_bounds[nxt_r]
+                            break
+                    anchor_bounds = incoming_anchor_column_bounds(run_bounds[prev_run], anchor_box, next_run_bounds)
+                    incoming_span = (anchor_bounds[0], 0, anchor_bounds[2], 0)
                     effective_sec_end = column_continuation_end_y(
                         run_bounds[prev_run],
                         anchor_bounds,
@@ -298,7 +307,7 @@ class BookRenderer:
                         fb
                         for fb in future_boxes
                         if (effective_sec_end is None or fb[1] < effective_sec_end)
-                        and not (_x_overlaps(prev_span, fb) and _x_overlaps(anchor_box, fb))
+                        and not (_x_overlaps(prev_span, fb) and _x_overlaps(incoming_span, fb))
                     ]
                     future_run_bounds = [(fb[0], fb[1], fb[2]) for fb in col_future_boxes]
                     for u in unanchored:

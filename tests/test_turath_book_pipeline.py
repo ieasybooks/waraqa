@@ -6652,3 +6652,50 @@ def test_separately_positioned_latin_words_before_arabic_keep_separate_runs_and_
     assert got_rtl == exp_rtl, (exp_rtl, got_rtl)
     assert abs(_char_center(out_rtl_pdf, "V") - exp_v_x) <= 0.5
     assert abs(_char_center(out_rtl_pdf, "1") - exp_1_x) <= 0.5
+
+
+def test_narrow_anchored_left_table_uses_incoming_column_extent_for_centered_summary():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+
+    class _NoCouplets:
+        def pairs(self, *args, **kwargs):
+            return []
+
+    for narrow_x2 in (355, 550):
+        for anchored in (False, True):
+            bs: list[tuple[int, int, int, int]] = []
+            ts: list[str] = []
+            rs: list[Region] = []
+            for y in (100, 225, 350, 475, 600):
+                bs.append((650, y, 1100, y + 40))
+                ts.append(f"R{y}")
+            rs.append(Region("table", (650, 700, 1100, 850), score=0.98))
+            rs.append(Region("table", (100, 85, narrow_x2, 215), score=0.98))
+            if anchored:
+                bs.append((100, 105, narrow_x2, 145))
+                ts.append("CELL85")
+            for y in (240, 365, 490, 615, 740):
+                bs.append((100, y, 550, y + 40))
+                ts.append(f"L{y}")
+            bs.append((400, 960, 800, 1000))
+            ts.append("SUMMARY")
+            rs.append(Region("table", (850, 1140, 1100, 1330), score=0.98))
+            bs.append((100, 1430, 1100, 1470))
+            ts.append("END")
+
+            p = build_page(
+                "p1", Image.new("L", (1200, 1600), 255), Detections(bs, ts, ts, set(), rs), _NoCouplets()
+            ).page
+            for a in p.assets:
+                a.cells = [["LATE" if a.box[1] > 1100 else "RIGHT_TABLE" if a.box[0] > 600 else "LEFT_TABLE"]]
+
+            plain = " ".join(p.text.split())
+            html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([p])[0]).split())
+            expected = ["R600", "RIGHT_TABLE", "LEFT_TABLE", "L240", "L740", "SUMMARY", "LATE", "END"]
+            for label, out in (("plain", plain), ("html", html)):
+                pos = [out.index(tok) for tok in expected]
+                assert pos == sorted(pos), (narrow_x2, anchored, label, out)
