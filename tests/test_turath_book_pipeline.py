@@ -9850,3 +9850,72 @@ def test_wider_antialiased_straight_and_slanted_dividers_do_not_duplicate_native
                     assert int(np.any(before != after, axis=-1).sum()) == 0
                     assert extracted.count("PART TWO") == 1, (hidden, offset, width, pad, extracted)
                     assert "REAL SCAN" in extracted, (hidden, offset, width, pad, extracted)
+
+
+def test_two_sided_outer_margin_ink_splits_ocr_around_native_label_without_duplication(tmp_path: Path):
+    from contextlib import closing
+
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    font_path = Path("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
+    font = ImageFont.truetype(str(font_path), 36 * 3) if font_path.is_file() else ImageFont.load_default(size=36 * 3)
+
+    for hidden in (False, True):
+        for ocr, want_text in (("9 ABC 8", "9 ABC 8"), ("9ABC8", "9ABC8")):
+            pdf_path = tmp_path / f"both_sides_{int(hidden)}_{ocr.replace(' ', '_')}.pdf"
+            im = Image.new("L", (1200, 1800), 255)
+            draw = ImageDraw.Draw(im)
+            draw.text((94 * 3, 55 * 3), "9", 0, anchor="ls", font=font)
+            draw.text((224 * 3, 55 * 3), "8", 0, anchor="ls", font=font)
+            ops = (
+                "q 400 0 0 600 0 0 cm /Im Do Q "
+                "q 0.65 g 118 539 70 47 re f Q "
+                "q 0 g BT /F1 48 Tf 120 545 Td (ABC) Tj ET Q "
+            )
+            if hidden:
+                ops += "q 1 g BT /F1 12 Tf 25 350 Td (HIDDEN OCR) Tj ET Q"
+            with pikepdf.Pdf.new() as pdf:
+                pg = pdf.add_blank_page(page_size=(400, 600))
+                img = pdf.make_stream(
+                    im.tobytes(),
+                    Type=Name.XObject,
+                    Subtype=Name.Image,
+                    ColorSpace=Name.DeviceGray,
+                    BitsPerComponent=8,
+                    Width=1200,
+                    Height=1800,
+                )
+                pg.Resources = Dictionary(
+                    XObject=Dictionary(Im=img),
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                )
+                pg.Contents = pdf.make_stream(ops.encode())
+                pdf.save(pdf_path)
+
+            it = next(iter_pages(pdf_path))
+            assert it.source is not None and it.source.scan
+            page = Page("p0001", *it.image.size, [Line((242, 33, 697, 175), ocr, ocr)], [0], [], [], source=it.source)
+            out_pdf = tmp_path / f"out_{pdf_path.name}"
+            assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+            with closing(pdfium.PdfDocument(pdf_path)) as doc:
+                before = np.array(doc[0].render(scale=it.source.scale).to_pil().convert("RGB"))
+            with closing(pdfium.PdfDocument(out_pdf)) as doc:
+                tp = doc[0].get_textpage()
+                full_text = tp.get_text_bounded().strip()
+                native_sel = tp.get_text_bounded(120, 540, 217, 585).strip()
+                left_sel = tp.get_text_bounded(82, 540, 118, 585).strip()
+                right_sel = tp.get_text_bounded(218, 540, 255, 585).strip()
+                after = np.array(doc[0].render(scale=it.source.scale).to_pil().convert("RGB"))
+            assert int(np.any(before != after, axis=-1).sum()) == 0
+            assert full_text == want_text, (hidden, ocr, full_text)
+            assert full_text.count("ABC") == 1, (hidden, ocr, full_text)
+            assert native_sel == "ABC", (hidden, ocr, native_sel)
+            assert left_sel == "9", (hidden, ocr, left_sel)
+            assert right_sel == "8", (hidden, ocr, right_sel)

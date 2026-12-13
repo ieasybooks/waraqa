@@ -155,18 +155,19 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
                             (_run_user_box(n_box, vb, 0, pdf_rot), n_text)
                             for n_box, n_text, _basis, _slots in src_native
                         ]
-                    trimmed_box, trimmed_text = _trim_covered_ocr_run(
-                        box,
-                        text,
-                        vb,
-                        page.rotation,
-                        pdf_rot,
-                        existing_visible,
-                        native_spans,
-                        gap_has_ink=gap_ink_checker,
-                        full_box=full_box,
+                    filtered_runs.extend(
+                        _trim_covered_ocr_run(
+                            box,
+                            text,
+                            vb,
+                            page.rotation,
+                            pdf_rot,
+                            existing_visible,
+                            native_spans,
+                            gap_has_ink=gap_ink_checker,
+                            full_box=full_box,
+                        )
                     )
-                    filtered_runs.append((trimmed_box, trimmed_text))
                 runs = filtered_runs
             if native_runs or runs:
                 font = _add_text_layer(
@@ -1380,6 +1381,47 @@ def _strip_matching_native_edge(ocr_text: str, native_text: str, *, from_start: 
     return rest, bool(raw_rest) and raw_rest[-1].isspace()
 
 
+def _split_matching_native_interior(ocr_text: str, native_text: str) -> tuple[str, bool, str, bool] | None:
+    """Split ``ocr_text`` around a unique agreeing interior ``native_text`` match (ignoring whitespace)."""
+    norm_native = "".join(ch for ch in native_text if not ch.isspace())
+    if not norm_native:
+        return None
+    nonspace_idx: list[int] = []
+    nonspace_chars: list[str] = []
+    for idx, ch in enumerate(ocr_text):
+        if not ch.isspace():
+            nonspace_idx.append(idx)
+            nonspace_chars.append(ch)
+    norm_ocr = "".join(nonspace_chars)
+    nlen = len(norm_native)
+    if len(norm_ocr) <= nlen + 1:
+        return None
+    hits: list[int] = []
+    start = 0
+    while True:
+        pos = norm_ocr.find(norm_native, start)
+        if pos < 0:
+            break
+        hits.append(pos)
+        start = pos + 1
+    if len(hits) != 1:
+        return None
+    pos = hits[0]
+    if pos == 0 or pos + nlen >= len(norm_ocr):
+        return None
+    match_start = nonspace_idx[pos]
+    match_end = nonspace_idx[pos + nlen - 1] + 1
+    raw_left = ocr_text[:match_start]
+    raw_right = ocr_text[match_end:]
+    left_rest = raw_left.strip()
+    right_rest = raw_right.strip()
+    if not left_rest or not right_rest:
+        return None
+    left_had_space = bool(raw_left) and raw_left[-1].isspace()
+    right_had_space = bool(raw_right) and raw_right[0].isspace()
+    return left_rest, left_had_space, right_rest, right_had_space
+
+
 def _trim_covered_ocr_run(
     box: list[float],
     text: str,
@@ -1391,13 +1433,13 @@ def _trim_covered_ocr_run(
     *,
     gap_has_ink: Callable[[tuple[float, float, float, float], bool], bool] | None = None,
     full_box: list[float] | None = None,
-) -> tuple[list[float], str]:
-    """Trim an OCR run to its uncovered outer margin when native text already covers and matches the other side."""
+) -> list[tuple[list[float], str]]:
+    """Trim an OCR run to its uncovered outer margin(s) when native text already covers and matches the rest."""
     if gap_has_ink is None or not native_spans or not existing_boxes:
-        return box, text
+        return [(box, text)]
     rx0, ry0, rx1, ry1 = _run_user_box(box, visible_box, rotation, pdf_rotation)
     if rx1 <= rx0 or ry1 <= ry0:
-        return box, text
+        return [(box, text)]
     horizontal = ((rotation + pdf_rotation) % 180) == 0
     line_ht = (ry1 - ry0) if horizontal else (rx1 - rx0)
     aligned: list[tuple[float, float, float, float]] = []
@@ -1410,7 +1452,7 @@ def _trim_covered_ocr_run(
         if cross >= 0.4 * line_ht:
             aligned.append((ux0, ux1, ty0, ty1) if horizontal else (uy0, uy1, tx0, tx1))
     if not aligned:
-        return box, text
+        return [(box, text)]
     aligned.sort()
     merged: list[tuple[float, float, float, float]] = [aligned[0]]
     for a, b, c0, c1 in aligned[1:]:
@@ -1424,7 +1466,7 @@ def _trim_covered_ocr_run(
             gc0, gc1 = min(prv[2], nxt[2]), max(prv[3], nxt[3])
             gap_rect = (prv[1], gc0, nxt[0], gc1) if horizontal else (gc0, prv[1], gc1, nxt[0])
             if gap_has_ink(gap_rect, horizontal):
-                return box, text
+                return [(box, text)]
     native_hts = sorted(c1 - c0 for _, _, c0, c1 in aligned)
     ref_ht = max(line_ht, native_hts[len(native_hts) // 2])
     cov_lo, cov_hi = merged[0][0], merged[-1][1]
@@ -1464,8 +1506,8 @@ def _trim_covered_ocr_run(
 
     lo_ink = _margin_ink(run_lo, cov_lo)
     hi_ink = _margin_ink(cov_hi, run_hi)
-    if lo_ink == hi_ink:
-        return box, text
+    if not lo_ink and not hi_ink:
+        return [(box, text)]
 
     bx0, by0, bx1, by1 = box
     mid_y = 0.5 * (by0 + by1)
@@ -1475,7 +1517,7 @@ def _trim_covered_ocr_run(
     u_right = r_ux if horizontal else r_uy
     u_span = u_right - u_left
     if abs(u_span) < 1e-6:
-        return box, text
+        return [(box, text)]
 
     def _to_ocr_x(u: float) -> float:
         return bx0 + ((u - u_left) / u_span) * (bx1 - bx0)
@@ -1492,7 +1534,7 @@ def _trim_covered_ocr_run(
             n_mid_u = 0.5 * (nx0 + nx1) if horizontal else 0.5 * (ny0 + ny1)
             matched_native.append((_to_ocr_x(n_mid_u), ntext.strip()))
     if not matched_native:
-        return box, text
+        return [(box, text)]
     matched_native.sort(key=lambda item: item[0])
     native_joined = " ".join(nt for _, nt in matched_native)
 
@@ -1507,7 +1549,7 @@ def _trim_covered_ocr_run(
             pad_sep = min(1.0, 0.25 * avail)
             new_bx0 = max(bx0, min(bx1 - 1.0, c_ocr_hi + pad_sep))
             if bx1 - new_bx0 >= 1.0:
-                return [new_bx0, by0, bx1, by1], (f" {trimmed}" if had_space else trimmed)
+                return [([new_bx0, by0, bx1, by1], f" {trimmed}" if had_space else trimmed)]
     elif ocr_left_ink and not ocr_right_ink:
         stripped = _strip_matching_native_edge(text, native_joined, from_start=False)
         if stripped is not None:
@@ -1516,8 +1558,23 @@ def _trim_covered_ocr_run(
             pad_sep = min(1.0, 0.25 * avail)
             new_bx1 = min(bx1, max(bx0 + 1.0, c_ocr_lo - pad_sep))
             if new_bx1 - bx0 >= 1.0:
-                return [bx0, by0, new_bx1, by1], (f"{trimmed} " if had_space else trimmed)
-    return box, text
+                return [([bx0, by0, new_bx1, by1], f"{trimmed} " if had_space else trimmed)]
+    elif ocr_left_ink and ocr_right_ink:
+        split_match = _split_matching_native_interior(text, native_joined)
+        if split_match is not None:
+            left_trimmed, left_space, right_trimmed, right_space = split_match
+            avail_l = max(0.0, c_ocr_lo - bx0)
+            avail_r = max(0.0, bx1 - c_ocr_hi)
+            pad_l = min(1.0, 0.25 * avail_l)
+            pad_r = min(1.0, 0.25 * avail_r)
+            new_bx1 = min(bx1, max(bx0 + 1.0, c_ocr_lo - pad_l))
+            new_bx0 = max(bx0, min(bx1 - 1.0, c_ocr_hi + pad_r))
+            if new_bx1 - bx0 >= 1.0 and bx1 - new_bx0 >= 1.0:
+                return [
+                    ([bx0, by0, new_bx1, by1], f"{left_trimmed} " if left_space else left_trimmed),
+                    ([new_bx0, by0, bx1, by1], f" {right_trimmed}" if right_space else right_trimmed),
+                ]
+    return [(box, text)]
 
 
 def _slot_metrics(
