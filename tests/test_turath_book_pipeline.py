@@ -5816,3 +5816,111 @@ def test_short_terminal_hidden_suffixes_on_solid_banner_are_trimmed_while_interi
         cnt, _, unstr = _analyze_visible_text(doc[0], need_boxes=False)
         runs, _ = _visible_text_runs_view(doc[0])
     assert cnt == 5 and unstr is False and [t for _, t in runs] == ["HELLO"], (cnt, unstr, runs)
+
+
+def test_raster_fallback_preserves_multiple_hyphenated_persian_and_chained_rtl_ranges(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Array, Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import _build_minimal_ttf, write_searchable_pdf
+
+    ttf = _build_minimal_ttf()
+    cmap_chars = "ص0123456789١٢٣٤٥٦٧٨٩٠۱۲۳۴۵۶۷۸۹۰- /،"
+    bf_lines = "\n".join(f"<{i + 1:04X}> <{ord(ch):04X}>" for i, ch in enumerate(cmap_chars))
+    tounicode = (
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        "/CMapName /RtlMultiRng def /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        f"{len(cmap_chars)} beginbfchar\n{bf_lines}\nendbfchar\n"
+        "endcmap CMapName currentdict /CMap defineresource pop end end\n"
+    ).encode()
+    cid_of = {ch: i + 1 for i, ch in enumerate(cmap_chars)}
+
+    def _u(s: str) -> bytes:
+        return b"<" + "".join(f"{cid_of[ch]:04X}" for ch in s).encode() + b">"
+
+    # Place visual-LTR streams that PDFium extracts as RTL lines containing two hyphenated ranges,
+    # a hyphenated range + trailing number, Persian digits, and a 3-part hyphenated Arabic-Indic chain.
+    cases = [
+        ("two_slash", "78-56 / 34-12 ص"),
+        ("range_and_num", "20 ، 14-12 ص"),
+        ("persian_range", "۳۴-۱۲ ص"),
+        ("three_part_chain", "٥٦-٣٤-١٢ ص"),
+    ]
+    for name, stream_str in cases:
+        src_pdf = tmp_path / f"{name}.pdf"
+        with pikepdf.Pdf.new() as doc:
+            p = doc.add_blank_page(page_size=(400, 600))
+            ff2 = doc.make_stream(ttf, Length1=len(ttf))
+            desc = doc.make_indirect(
+                Dictionary(
+                    Type=Name.FontDescriptor,
+                    FontName=Name("/RtlMultiRng"),
+                    Flags=4,
+                    FontBBox=Array([0, 0, 500, 800]),
+                    ItalicAngle=0,
+                    Ascent=800,
+                    Descent=0,
+                    CapHeight=800,
+                    StemV=80,
+                    FontFile2=ff2,
+                )
+            )
+            cid = doc.make_indirect(
+                Dictionary(
+                    Type=Name.Font,
+                    Subtype=Name.CIDFontType2,
+                    BaseFont=Name("/RtlMultiRng"),
+                    CIDSystemInfo=Dictionary(Registry="Adobe", Ordering="Identity", Supplement=0),
+                    FontDescriptor=desc,
+                    CIDToGIDMap=doc.make_stream(b"\x00\x00" + b"\x00\x01" * len(cmap_chars)),
+                    DW=500,
+                )
+            )
+            f_ar = doc.make_indirect(
+                Dictionary(
+                    Type=Name.Font,
+                    Subtype=Name.Type0,
+                    BaseFont=Name("/RtlMultiRng"),
+                    Encoding=Name("/Identity-H"),
+                    DescendantFonts=Array([cid]),
+                    ToUnicode=doc.make_stream(tounicode),
+                )
+            )
+            p.Resources = Dictionary(
+                Font=Dictionary(
+                    FAr=f_ar,
+                    FH=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica),
+                )
+            )
+            p.Contents = doc.make_stream(
+                b"q 0 g BT /FAr 14 Tf 25 535 Td "
+                + _u(stream_str)
+                + b" Tj ET Q\n"
+                + b"q 1 g BT /FH 12 Tf 25 300 Td (HIDDEN OCR) Tj ET Q\n"
+            )
+            doc.save(src_pdf)
+
+        with closing(pdfium.PdfDocument(src_pdf)) as sdoc:
+            orig_line = sdoc[0].get_textpage().get_text_bounded().splitlines()[0]
+            src_arr = np.asarray(sdoc[0].render(scale=1.0).to_pil().convert("RGB"))
+        pg = Page(
+            "p0001",
+            400,
+            600,
+            [Line((40, 380, 240, 410), "REAL SCAN", "REAL SCAN")],
+            [0],
+            [],
+            [],
+            source=Source(str(src_pdf), 0, 1.0, has_text=False, scan=False),
+        )
+        out_pdf = tmp_path / f"{name}_out.pdf"
+        assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+        with closing(pdfium.PdfDocument(out_pdf)) as odoc:
+            out_line = odoc[0].get_textpage().get_text_bounded().splitlines()[0]
+            out_arr = np.asarray(odoc[0].render(scale=1.0).to_pil().convert("RGB"))
+        assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0, name
+        assert out_line == orig_line, (name, orig_line, out_line)
