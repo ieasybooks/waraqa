@@ -73,6 +73,7 @@ def flow_run_metadata(
     """
     line_to_run: dict[int, int] = {}
     runs: list[list[int]] = []
+    run_x_spans: list[tuple[int, int, int]] = []
     prev_y0: int | None = None
     prev_h = 0
     prev_heading = False
@@ -81,16 +82,28 @@ def flow_run_metadata(
         box = lines[i].box
         is_heading = lines[i].role == Role.HEADING
         side = line_sides[i] if line_sides is not None else 0
+        spans_prior_column = False
+        if runs and prev_side == side:
+            cur_x0, cur_x2 = run_x_spans[-1][1], run_x_spans[-1][2]
+            if min(box[2], cur_x2) > max(box[0], cur_x0):
+                spans_prior_column = any(
+                    r_side == side and min(cur_x2, rx2) <= max(cur_x0, rx0) and min(box[2], rx2) > max(box[0], rx0)
+                    for r_side, rx0, rx2 in run_x_spans[:-1]
+                )
         if (
             not runs
             or is_heading
             or prev_heading
+            or spans_prior_column
             or (prev_side is not None and side != prev_side)
             or (prev_y0 is not None and box[1] < prev_y0 - 0.5 * max(prev_h, 1))
         ):
             runs.append([i])
+            run_x_spans.append((side, box[0], box[2]))
         else:
             runs[-1].append(i)
+            r_side, cur_x0, cur_x2 = run_x_spans[-1]
+            run_x_spans[-1] = (r_side, min(cur_x0, box[0]), max(cur_x2, box[2]))
         line_to_run[i] = len(runs) - 1
         prev_y0 = box[1]
         prev_h = max(box[3] - box[1], 1)
@@ -379,13 +392,20 @@ class Page:
                     not _x_overlaps((prev_x0, 0, prev_x2, 0), anchor_box) and anchor_box[1] < run_y2[prev_run]
                 )
                 if is_section_end or is_col_transition:
+                    prev_span = (prev_x0, 0, prev_x2, 0)
+                    col_future_boxes = [
+                        fb
+                        for fb in future_boxes
+                        if (sec_end is None or fb[1] < sec_end)
+                        and not (_x_overlaps(prev_span, fb) and _x_overlaps(anchor_box, fb))
+                    ]
                     anchor_bounds = (anchor_box[0], anchor_box[1], anchor_box[2])
-                    future_run_bounds = [(fb[0], fb[1], fb[2]) for fb in future_boxes]
+                    future_run_bounds = [(fb[0], fb[1], fb[2]) for fb in col_future_boxes]
                     for u in unanchored:
                         if (
                             u not in emitted
                             and table_sides[u] == side_k
-                            and not any(_x_overlaps(tables[u].box, fb) for fb in future_boxes)
+                            and not any(_x_overlaps(tables[u].box, fb) for fb in col_future_boxes)
                             and should_flush_on_run_change(
                                 tables[u],
                                 run_bounds[prev_run],

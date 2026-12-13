@@ -285,13 +285,20 @@ class BookRenderer:
                     not _x_overlaps((prev_x0, 0, prev_x2, 0), anchor_box) and anchor_box[1] < run_y2[prev_run]
                 )
                 if is_section_end or is_col_transition:
+                    prev_span = (prev_x0, 0, prev_x2, 0)
+                    col_future_boxes = [
+                        fb
+                        for fb in future_boxes
+                        if (sec_end is None or fb[1] < sec_end)
+                        and not (_x_overlaps(prev_span, fb) and _x_overlaps(anchor_box, fb))
+                    ]
                     anchor_bounds = (anchor_box[0], anchor_box[1], anchor_box[2])
-                    future_run_bounds = [(fb[0], fb[1], fb[2]) for fb in future_boxes]
+                    future_run_bounds = [(fb[0], fb[1], fb[2]) for fb in col_future_boxes]
                     for u in unanchored:
                         if (
                             u not in emitted_assets
                             and asset_sides[u] == side_k
-                            and not any(_x_overlaps(p.assets[u].box, fb) for fb in future_boxes)
+                            and not any(_x_overlaps(p.assets[u].box, fb) for fb in col_future_boxes)
                             and should_flush_on_run_change(
                                 p.assets[u],
                                 run_bounds[prev_run],
