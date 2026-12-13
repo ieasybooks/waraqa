@@ -7339,3 +7339,72 @@ def test_wide_internal_tj_steps_preserve_inter_run_space_at_narrow_boundaries(tm
         assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0
         assert got == expected, (tag, expected, got)
         assert abs(got_center - exp_center) <= 0.5, (tag, probe_ch, exp_center, got_center)
+
+
+def test_left_column_heading_preserves_incoming_column_bounds_for_spanning_summaries():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+
+    class _NoCouplets:
+        def pairs(self, *args, **kwargs):
+            return []
+
+    for label in ("center", "table", "picture"):
+        for head in ("narrow", "full"):
+            for anchored in (False, True):
+                bs: list[tuple[int, int, int, int]] = []
+                ts: list[str] = []
+                rs: list[Region] = []
+                for y in (100, 225, 350, 475, 600):
+                    bs.append((650, y, 1100, y + 40))
+                    ts.append(f"R{y}")
+                rs.append(Region("table", (650, 700, 1100, 850), score=0.98))
+                rs.append(Region("table", (100, 85, 355, 215), score=0.98))
+                if anchored:
+                    bs.append((100, 105, 355, 145))
+                    ts.append("CELL85")
+                hx2 = 355 if head == "narrow" else 550
+                bs.append((100, 240, hx2, 280))
+                ts.append("LEFT_HEAD")
+                rs.append(Region("section_header", (100, 240, hx2, 280), score=0.98))
+                for y in (310, 425, 540, 655, 770):
+                    bs.append((100, y, 550, y + 40))
+                    ts.append(f"L{y}")
+                if label in ("table", "picture"):
+                    rs.append(Region(label, (400, 930, 800, 1070), score=0.98))
+                else:
+                    bs.append((400, 960, 800, 1000))
+                    ts.append("SUMMARY")
+                rs.append(Region("table", (850, 1140, 1100, 1330), score=0.98))
+                bs.append((100, 1430, 1100, 1470))
+                ts.append("END")
+
+                p = build_page(
+                    "p1", Image.new("L", (1200, 1600), 255), Detections(bs, ts, ts, set(), rs), _NoCouplets()
+                ).page
+                for a in p.assets:
+                    a.cells = [
+                        [
+                            "LATE"
+                            if a.box[1] > 1100
+                            else "SUMMARY"
+                            if a.box[1] > 900
+                            else "RIGHT_TABLE"
+                            if a.box[0] > 600
+                            else "LEFT_TABLE"
+                        ]
+                    ]
+
+                plain = " ".join(p.text.split())
+                html_raw = BookRenderer().render([p])[0].replace("<figure>", " SUMMARY ")
+                html = " ".join(re.sub("<[^>]+>", " ", html_raw).split())
+                for fmt, out in (("plain", plain), ("html", html)):
+                    expected = ["R600", "RIGHT_TABLE", "LEFT_TABLE", "LEFT_HEAD", "L310", "L770"]
+                    if not (fmt == "plain" and label == "picture"):
+                        expected.append("SUMMARY")
+                    expected.extend(["LATE", "END"])
+                    pos = [out.index(tok) for tok in expected]
+                    assert pos == sorted(pos), (label, head, anchored, fmt, out)

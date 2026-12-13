@@ -24,7 +24,7 @@ from .page import (
     column_continuation_end_y,
     flow_run_metadata,
     flow_run_section_end_ys,
-    incoming_anchor_column_bounds,
+    incoming_column_bounds,
     plan_inline_assets,
     should_emit_unanchored,
     should_emit_unanchored_before_box,
@@ -288,14 +288,17 @@ class BookRenderer:
                 )
                 if is_section_end or is_col_transition:
                     prev_span = (prev_x0, 0, prev_x2, 0)
-                    next_run_bounds: tuple[int, int, int] | None = None
+                    upcoming_runs: list[tuple[tuple[int, int, int], bool]] = []
+                    seen_upcoming: set[int] = set()
                     for j in range(flow_seen, len(flow_indices)):
                         if flow_sides[j] == side_k and flow_indices[j] not in done:
                             nxt_r = line_to_run[flow_indices[j]]
-                            if not run_is_heading[nxt_r]:
-                                next_run_bounds = run_bounds[nxt_r]
-                            break
-                    anchor_bounds = incoming_anchor_column_bounds(run_bounds[prev_run], anchor_box, next_run_bounds)
+                            if nxt_r not in seen_upcoming:
+                                seen_upcoming.add(nxt_r)
+                                upcoming_runs.append((run_bounds[nxt_r], run_is_heading[nxt_r]))
+                    anchor_bounds = incoming_column_bounds(
+                        run_bounds[prev_run], anchor_box, upcoming_runs, section_end_y=sec_end
+                    )
                     incoming_span = (anchor_bounds[0], 0, anchor_bounds[2], 0)
                     continuation_candidates: list[tuple[int, int, int] | tuple[int, int, int, int]] = list(future_boxes)
                     continuation_candidates.extend(
@@ -386,6 +389,20 @@ class BookRenderer:
                         if k not in emitted_assets and asset_sides[k] == prev_side:
                             emit_asset(k)
                 else:
+                    incoming_bounds = (
+                        incoming_column_bounds(
+                            run_bounds[prev_run],
+                            run_bounds[curr_run],
+                            [
+                                (run_bounds[r], run_is_heading[r])
+                                for r in range(curr_run + 1, len(run_bounds))
+                                if run_sides[r] == prev_side
+                            ],
+                            section_end_y=run_section_end_y[prev_run],
+                        )
+                        if run_is_heading[curr_run]
+                        else run_bounds[curr_run]
+                    )
                     continuation_candidates = [
                         run_bounds[r] for r in range(curr_run + 1, len(run_bounds)) if run_sides[r] == prev_side
                     ]
@@ -396,7 +413,7 @@ class BookRenderer:
                     )
                     effective_sec_end = column_continuation_end_y(
                         run_bounds[prev_run],
-                        run_bounds[curr_run],
+                        incoming_bounds,
                         continuation_candidates,
                         section_end_y=run_section_end_y[prev_run],
                     )
@@ -414,7 +431,7 @@ class BookRenderer:
                             and should_flush_on_run_change(
                                 p.assets[k],
                                 run_bounds[prev_run],
-                                run_bounds[curr_run],
+                                incoming_bounds,
                                 prev_is_heading=run_is_heading[prev_run],
                                 prev_section_end_y=effective_sec_end,
                                 future_bounds=future_runs,
