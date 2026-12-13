@@ -336,17 +336,21 @@ def incoming_column_bounds(
     if not (cx2 <= prev_x0 or cx0 >= prev_x2):
         return cx0, cy0, cx2
     left_of_prev = cx2 <= prev_x0
-    for rb, is_heading in upcoming_runs:
+    x0, x2 = cx0, cx2
+    last_y0 = cy0
+    for rb, _is_heading in upcoming_runs:
         rx0, ry0, rx2 = rb
         if section_end_y is not None and ry0 >= section_end_y:
+            break
+        if ry0 < last_y0:
             break
         same_side = (rx2 <= prev_x0) if left_of_prev else (rx0 >= prev_x2)
         if not same_side:
             break
-        if is_heading:
-            continue
-        return min(cx0, rx0), cy0, max(cx2, rx2)
-    return cx0, cy0, cx2
+        x0 = min(x0, rx0)
+        x2 = max(x2, rx2)
+        last_y0 = ry0
+    return x0, cy0, x2
 
 
 def column_continuation_end_y(
@@ -682,19 +686,15 @@ class Page:
                             prior_runs,
                             section_end_y=run_section_end_y[prev_run],
                         )
-                        incoming_bounds = (
-                            incoming_column_bounds(
-                                outgoing_bounds,
-                                run_bounds[curr_run],
-                                [
-                                    (run_bounds[r], run_is_heading[r])
-                                    for r in range(curr_run + 1, len(run_bounds))
-                                    if run_sides[r] == prev_side
-                                ],
-                                section_end_y=run_section_end_y[prev_run],
-                            )
-                            if run_is_heading[curr_run]
-                            else run_bounds[curr_run]
+                        incoming_bounds = incoming_column_bounds(
+                            outgoing_bounds,
+                            run_bounds[curr_run],
+                            [
+                                (run_bounds[r], run_is_heading[r])
+                                for r in range(curr_run + 1, len(run_bounds))
+                                if run_sides[r] == prev_side
+                            ],
+                            section_end_y=run_section_end_y[prev_run],
                         )
                         continuation_candidates = [
                             run_bounds[r] for r in range(curr_run + 1, len(run_bounds)) if run_sides[r] == prev_side

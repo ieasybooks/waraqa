@@ -8136,3 +8136,74 @@ def test_variable_width_glyph_slots_preserve_mixed_line_hit_tests_selections_and
                     ft = TTFont(io.BytesIO(ff_bytes))
                     for tbl in tuple(ft.keys()):
                         _ = ft[tbl]
+
+
+def test_narrow_incoming_column_paragraph_expands_bounds_across_subsequent_same_column_runs():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+
+    class _NoCouplets:
+        def pairs(self, *args, **kwargs):
+            return []
+
+    expected = "R100 R225 R350 R475 R600 RIGHT_TABLE LEFT_TABLE L310 L425 L540 L655 L770 SUMMARY LATE END"
+
+    def _run_case(right_end_heading: bool, right_anchor: bool, left_anchor: bool, summary_kind: str) -> None:
+        boxes: list[tuple[int, int, int, int]] = []
+        texts: list[str] = []
+        regions: list[Region] = []
+
+        def _line(x0: int, x1: int, y: int, txt: str, head: bool = False) -> None:
+            box = (x0, y, x1, y + 40)
+            boxes.append(box)
+            texts.append(txt)
+            if head:
+                regions.append(Region("section_header", box, score=0.98))
+
+        def _table(x0: int, x1: int, y0: int, y1: int, txt: str, anchor: tuple[int, int] | None = None) -> None:
+            regions.append(Region("table", (x0, y0, x1, y1), score=0.98))
+            if anchor is not None:
+                _line(anchor[0], anchor[1], y0 + 20, txt)
+
+        for y in (100, 225, 350, 475, 600):
+            _line(650, 1100, y, f"R{y}", head=(right_end_heading and y == 600))
+        _table(650, 1100, 700, 850, "RIGHT_CELL", (650, 1100) if right_anchor else None)
+        _table(100, 355, 85, 215, "LEFT_CELL", (100, 355) if left_anchor else None)
+        # Narrow first left-column paragraph (100..355), local heading at y=425, then full left column (100..550).
+        for y in (310, 425, 540, 655, 770):
+            _line(100, 355 if y == 310 else 550, y, f"L{y}", head=(y == 425))
+        if summary_kind == "table":
+            _table(400, 800, 930, 1070, "SUMMARY")
+        else:
+            _line(400, 800, 960, "SUMMARY")
+        _table(850, 1100, 1140, 1330, "LATE")
+        _line(100, 1100, 1430, "END")
+
+        page = build_page(
+            "p1", Image.new("L", (1200, 1600), 255), Detections(boxes, texts, texts, set(), regions), _NoCouplets()
+        ).page
+        for a in page.assets:
+            label = (
+                "LATE"
+                if a.box[1] > 1100
+                else "SUMMARY"
+                if a.box[1] > 900
+                else "RIGHT_TABLE"
+                if a.box[0] > 600
+                else "LEFT_TABLE"
+            )
+            a.cells = [[label]]
+        plain = " ".join(page.text.split())
+        html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([page])[0]).split())
+        assert plain == expected, (right_end_heading, right_anchor, left_anchor, summary_kind, plain)
+        assert html == expected, (right_end_heading, right_anchor, left_anchor, summary_kind, html)
+
+    for cfg in (
+        (True, True, True, "table"),
+        (False, False, True, "center"),
+        (False, False, False, "center"),
+    ):
+        _run_case(*cfg)

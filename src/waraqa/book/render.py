@@ -409,19 +409,15 @@ class BookRenderer:
                         prior_runs,
                         section_end_y=run_section_end_y[prev_run],
                     )
-                    incoming_bounds = (
-                        incoming_column_bounds(
-                            outgoing_bounds,
-                            run_bounds[curr_run],
-                            [
-                                (run_bounds[r], run_is_heading[r])
-                                for r in range(curr_run + 1, len(run_bounds))
-                                if run_sides[r] == prev_side
-                            ],
-                            section_end_y=run_section_end_y[prev_run],
-                        )
-                        if run_is_heading[curr_run]
-                        else run_bounds[curr_run]
+                    incoming_bounds = incoming_column_bounds(
+                        outgoing_bounds,
+                        run_bounds[curr_run],
+                        [
+                            (run_bounds[r], run_is_heading[r])
+                            for r in range(curr_run + 1, len(run_bounds))
+                            if run_sides[r] == prev_side
+                        ],
+                        section_end_y=run_section_end_y[prev_run],
                     )
                     continuation_candidates = [
                         run_bounds[r] for r in range(curr_run + 1, len(run_bounds)) if run_sides[r] == prev_side
