@@ -258,21 +258,42 @@ def cmd_pages(args: argparse.Namespace) -> int:
         print(f"error: no ground-truth *.txt files found in {args.truth_dir}", file=sys.stderr)
         return 2
     by_source, by_id, ambiguous, has_manifest = _resolve_prediction_index(args.pred_dir)
+    stems = [truth_file.stem for truth_file in truth_files]
+    source_hits = sum(1 for s in stems if s in by_source or s in ambiguous)
+    id_hits = sum(1 for s in stems if s in by_id)
+    # Choose one consistent lookup namespace for the whole run; never mix source stems and artifact IDs.
+    if source_hits > 0:
+        lookup = by_source
+        use_source_ns = True
+    elif id_hits > 0:
+        lookup = by_id
+        use_source_ns = False
+    else:
+        lookup = by_source if by_source else by_id
+        use_source_ns = bool(by_source)
+
     err = tot = 0
     n = 0
     missing: list[str] = []
     ambiguous_hits: list[str] = []
+    duplicate_reuse: list[str] = []
+    used_preds: dict[Path, str] = {}
     for truth_file in truth_files:
         stem = truth_file.stem
-        if stem in ambiguous:
+        if use_source_ns and stem in ambiguous:
             ambiguous_hits.append(stem)
             continue
-        pred_json = by_source.get(stem) or by_id.get(stem)
-        if pred_json is None and not has_manifest:
+        pred_json = lookup.get(stem)
+        if pred_json is None and not has_manifest and not by_source:
             pred_json = args.pred_dir / "pages" / f"{stem}.json"
         if pred_json is None or not pred_json.exists():
             missing.append(stem)
             continue
+        resolved_pred = pred_json.resolve(strict=False)
+        if resolved_pred in used_preds:
+            duplicate_reuse.append(f"{stem} (duplicates {used_preds[resolved_pred]} -> {pred_json.name})")
+            continue
+        used_preds[resolved_pred] = stem
         page = json.loads(pred_json.read_text(encoding="utf-8"))
         order = page["order"]
         lines = page["lines"]
@@ -291,6 +312,10 @@ def cmd_pages(args: argparse.Namespace) -> int:
     if ambiguous_hits:
         sample = ", ".join(ambiguous_hits[:5]) + ("..." if len(ambiguous_hits) > 5 else "")
         print(f"Ambiguous predictions ({len(ambiguous_hits)}): {sample}", file=sys.stderr)
+        return 1
+    if duplicate_reuse:
+        sample = ", ".join(duplicate_reuse[:5]) + ("..." if len(duplicate_reuse) > 5 else "")
+        print(f"Duplicate prediction mappings ({len(duplicate_reuse)}): {sample}", file=sys.stderr)
         return 1
     if missing:
         sample = ", ".join(missing[:5]) + ("..." if len(missing) > 5 else "")

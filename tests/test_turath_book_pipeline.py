@@ -1957,3 +1957,76 @@ def test_build_outputs_persists_post_fix_book_page_jsons_consistent_with_exports
 
     # Evaluation against body-only truth must score 0% error (consistent with book.txt).
     assert benchmark.main(["pages", "--pred-dir", str(out_dir), "--truth-dir", str(truth_dir)]) == 0
+
+
+def test_benchmark_pages_isolates_source_vs_artifact_namespaces_and_rejects_duplicate_reuse(tmp_path: Path, capsys):
+    from eval import benchmark
+    from waraqa.book.convert import build_outputs
+
+    # Inputs named p0000.png and p0001.png receive artifact IDs p0001 and p0002.
+    pages = [
+        Page(
+            "p0001",
+            400,
+            600,
+            [Line((10, 10, 300, 40), "الأول", "", Role.BODY, start=True)],
+            [0],
+            [],
+            [],
+            source_name="p0000",
+            source_path=str(tmp_path / "p0000.png"),
+        ),
+        Page(
+            "p0002",
+            400,
+            600,
+            [Line((10, 10, 300, 40), "الثاني", "", Role.BODY, start=True)],
+            [0],
+            [],
+            [],
+            source_name="p0001",
+            source_path=str(tmp_path / "p0001.png"),
+        ),
+    ]
+    out_dir = tmp_path / "out"
+    build_outputs(pages, out_dir, "تداخل")
+
+    # 1. Truths matching original source stems (p0000.txt, p0001.txt) score cleanly 2/2 with 0% error.
+    truth_src = tmp_path / "truth_src"
+    truth_src.mkdir()
+    (truth_src / "p0000.txt").write_text("الأول\n", encoding="utf-8")
+    (truth_src / "p0001.txt").write_text("الثاني\n", encoding="utf-8")
+    assert benchmark.main(["pages", "--pred-dir", str(out_dir), "--truth-dir", str(truth_src)]) == 0
+    assert "Pages scored: 2/2 (missing: 0) | Page error: 0.00%" in capsys.readouterr().out
+
+    # 2. Truths named p0001.txt and p0002.txt must NOT mix namespaces and score both against p0002.json!
+    truth_mixed = tmp_path / "truth_mixed"
+    truth_mixed.mkdir()
+    (truth_mixed / "p0001.txt").write_text("الأول\n", encoding="utf-8")
+    (truth_mixed / "p0002.txt").write_text("الثاني\n", encoding="utf-8")
+    assert benchmark.main(["pages", "--pred-dir", str(out_dir), "--truth-dir", str(truth_mixed)]) == 1
+    out = capsys.readouterr().out
+    assert "Pages scored: 1/2 (missing: 1)" in out
+
+    # 3. Duplicate alias mapping to the same prediction file (source_name + distinct source_path stem) is rejected.
+    pages_alias = [
+        Page(
+            "p0001",
+            400,
+            600,
+            [Line((10, 10, 300, 40), "نص واحد", "", Role.BODY, start=True)],
+            [0],
+            [],
+            [],
+            source_name="alias_a",
+            source_path=str(tmp_path / "alias_b.png"),
+        )
+    ]
+    out_alias = tmp_path / "out_alias"
+    build_outputs(pages_alias, out_alias, "مكرر")
+    truth_alias = tmp_path / "truth_alias"
+    truth_alias.mkdir()
+    (truth_alias / "alias_a.txt").write_text("نص واحد\n", encoding="utf-8")
+    (truth_alias / "alias_b.txt").write_text("نص واحد\n", encoding="utf-8")
+    assert benchmark.main(["pages", "--pred-dir", str(out_alias), "--truth-dir", str(truth_alias)]) == 1
+    assert "Duplicate prediction mappings" in capsys.readouterr().err
