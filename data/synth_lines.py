@@ -29,7 +29,7 @@ from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFont, features
 
 from waraqa.alphabet import DEFAULT_ALPHABET, normalize_label, strip_diacritics
-from waraqa.bidi import starts_ltr
+from waraqa.bidi import paragraph_base
 
 # Curated sample sentences covering modern Arabic, classical turath, heavy tashkeel,
 # Quranic brackets/marks, honorifics, footnotes, Arabic-Indic & Western digits, and mixed Latin.
@@ -368,7 +368,7 @@ class ArabicLineRenderer:
             return None
         size = font_size or rng.randint(24, 52)
         font = self._get_font(spec.path, size)
-        direction = "ltr" if starts_ltr(text) else "rtl"
+        direction = "rtl" if paragraph_base(text) else "ltr"
         lang = "en" if direction == "ltr" else "ar"
 
         # Measure accurately with HarfBuzz shaping

@@ -37,7 +37,7 @@ if str(REPO) not in sys.path:
 
 from data.align_books import _TorchReader  # noqa: E402
 from waraqa.alphabet import DEFAULT_ALPHABET, base_text, normalize_label  # noqa: E402
-from waraqa.bidi import starts_ltr, visual_label  # noqa: E402
+from waraqa.bidi import paragraph_base, visual_label  # noqa: E402
 from waraqa.book.analyze import line_crop  # noqa: E402
 from waraqa.book.text_lines import TextLineDetector  # noqa: E402
 from waraqa.ocr import AUX_HUB_REPO, LINE_FINDER  # noqa: E402
@@ -164,7 +164,7 @@ def align_line_to_page(
 
     # Clean punctuation spacing noise & verify alphabet coverage
     label = normalize_label(best_span)
-    vis = visual_label(label, base=0 if starts_ltr(label) else 1)
+    vis = visual_label(label, base=paragraph_base(label))
     if any(ch not in VALID_SET for ch in vis):
         return None
 
