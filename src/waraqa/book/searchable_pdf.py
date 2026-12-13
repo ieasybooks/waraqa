@@ -132,10 +132,18 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
             else:
                 existing_visible = _visible_text_boxes(src.pdf, src.index)
             if existing_visible:
+                gap_ink_checker = _make_gap_ink_checker(src.pdf, src.index, vb, pdf_rot)
                 runs = [
                     (box, text)
                     for box, text in runs
-                    if not _overlaps_visible_text(box, vb, page.rotation, pdf_rot, existing_visible)
+                    if not _overlaps_visible_text(
+                        box,
+                        vb,
+                        page.rotation,
+                        pdf_rot,
+                        existing_visible,
+                        gap_has_ink=gap_ink_checker,
+                    )
                 ]
             if native_runs or runs:
                 font = _add_text_layer(
@@ -791,12 +799,112 @@ def _run_user_box(
     return min(xs), min(ys), max(xs), max(ys)
 
 
+def _user_rect_to_view_box(
+    rect: tuple[float, float, float, float],
+    visible_box: list[float],
+    pdf_rotation: int,
+) -> tuple[float, float, float, float]:
+    """Invert ``_view_to_user_point`` to map a user-space rect into top-down rendered view points."""
+    ux0, uy0, ux1, uy1 = rect
+    vx0, vy0, vx1, vy1 = visible_box
+    xs: list[float] = []
+    ys: list[float] = []
+    for ux, uy in ((ux0, uy0), (ux0, uy1), (ux1, uy0), (ux1, uy1)):
+        if pdf_rotation == 90:
+            ix, iy = uy - vy0, ux - vx0
+        elif pdf_rotation == 180:
+            ix, iy = vx1 - ux, uy - vy0
+        elif pdf_rotation == 270:
+            ix, iy = vy1 - uy, vx1 - ux
+        else:
+            ix, iy = ux - vx0, vy1 - uy
+        xs.append(ix)
+        ys.append(iy)
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _make_gap_ink_checker(
+    pdf_path: str,
+    page_index: int,
+    visible_box: list[float],
+    pdf_rotation: int,
+) -> Callable[[tuple[float, float, float, float], bool], bool]:
+    """Return a lazy predicate checking whether a native-text gap contains scanned foreground ink."""
+    cache: dict[str, object] = {}
+
+    def _has_ink(gap_rect: tuple[float, float, float, float], horizontal: bool) -> bool:
+        import numpy as np
+
+        render_scale = 2.0
+        gray = cache.get("gray")
+        if gray is None:
+            import pypdfium2 as pdfium
+            from pypdfium2 import raw as pdfium_c
+
+            doc = pdfium.PdfDocument(pdf_path)
+            try:
+                pg = doc[page_index]
+                # Remove top-level native text objects so overhanging stems/serifs do not trigger false ink.
+                for idx in range(pdfium_c.FPDFPage_CountObjects(pg) - 1, -1, -1):
+                    obj = pdfium_c.FPDFPage_GetObject(pg, idx)
+                    if pdfium_c.FPDFPageObj_GetType(obj) == pdfium_c.FPDF_PAGEOBJ_TEXT:
+                        pdfium_c.FPDFPage_RemoveObject(pg, obj)
+                        pdfium_c.FPDFPageObj_Destroy(obj)
+                gray = np.asarray(pg.render(scale=render_scale).to_pil().convert("L"), dtype=np.int16)
+            finally:
+                doc.close()
+            cache["gray"] = gray
+
+        assert isinstance(gray, np.ndarray)
+        h_img, w_img = gray.shape
+        vx0, vy0, vx1, vy1 = _user_rect_to_view_box(gap_rect, visible_box, pdf_rotation)
+        view_horiz = horizontal if pdf_rotation in (0, 180) else not horizontal
+        if view_horiz:
+            span = vx1 - vx0
+            inset = min(1.5, 0.15 * span)
+            vx0, vx1 = vx0 + inset, vx1 - inset
+        else:
+            span = vy1 - vy0
+            inset = min(1.5, 0.15 * span)
+            vy0, vy1 = vy0 + inset, vy1 - inset
+        px0 = max(0, min(w_img, int(round(vx0 * render_scale))))
+        py0 = max(0, min(h_img, int(round(vy0 * render_scale))))
+        px1 = max(px0, min(w_img, int(round(vx1 * render_scale))))
+        py1 = max(py0, min(h_img, int(round(vy1 * render_scale))))
+        if px1 - px0 < 2 or py1 - py0 < 2:
+            return False
+        patch = gray[py0:py1, px0:px1]
+        pad_px = max(4, int(round(4.0 * render_scale)))
+        borders: list[np.ndarray] = []
+        if view_horiz:
+            if py0 > 0:
+                borders.append(gray[max(0, py0 - pad_px) : py0, px0:px1].ravel())
+            if py1 < h_img:
+                borders.append(gray[py1 : min(h_img, py1 + pad_px), px0:px1].ravel())
+        else:
+            if px0 > 0:
+                borders.append(gray[py0:py1, max(0, px0 - pad_px) : px0].ravel())
+            if px1 < w_img:
+                borders.append(gray[py0:py1, px1 : min(w_img, px1 + pad_px)].ravel())
+        bg = float(np.median(np.concatenate(borders))) if borders else float(np.percentile(patch, 90))
+        ink = (patch < bg - 40.0) if bg >= 128.0 else (patch > bg + 40.0)
+        ink_count = int(ink.sum())
+        if ink_count < 8 or float(ink.mean()) < 0.03:
+            return False
+        cross_cov = float(ink.any(axis=1).mean()) if view_horiz else float(ink.any(axis=0).mean())
+        return cross_cov >= 0.25
+
+    return _has_ink
+
+
 def _overlaps_visible_text(
     box: list[float],
     visible_box: list[float],
     rotation: int,
     pdf_rotation: int,
     existing_boxes: list[tuple[float, float, float, float]],
+    *,
+    gap_has_ink: Callable[[tuple[float, float, float, float], bool], bool] | None = None,
 ) -> bool:
     """Return True when ``box`` overlaps existing visible PDF text strongly enough to avoid duplication."""
     from .source import _rect_union_area
@@ -818,24 +926,43 @@ def _overlaps_visible_text(
         return True
     # Thin or wide-tracked native labels (e.g. "I I I", "111", "I I") split into narrow tight boxes whose
     # summed area can fall below 40% of the OCR strip even though aligned native glyphs span the full line.
+    # Require unpadded longitudinal overlap and blank intervening scan gaps so scanned digits between native
+    # glyphs (e.g. A [8] Z or I [8] I) are preserved.
     horizontal = ((rotation + pdf_rotation) % 180) == 0
     line_len = (rx1 - rx0) if horizontal else (ry1 - ry0)
     line_ht = (ry1 - ry0) if horizontal else (rx1 - rx0)
-    aligned: list[tuple[float, float]] = []
-    for ix0, iy0, ix1, iy1 in clipped:
-        cross = (iy1 - iy0) if horizontal else (ix1 - ix0)
+    aligned: list[tuple[float, float, float, float]] = []
+    for tx0, ty0, tx1, ty1 in existing_boxes:
+        ux0, ux1 = max(rx0, tx0), min(rx1, tx1)
+        uy0, uy1 = max(ry0, ty0), min(ry1, ty1)
+        if ux1 <= ux0 or uy1 <= uy0:
+            continue
+        cross = (uy1 - uy0) if horizontal else (ux1 - ux0)
         if cross >= 0.4 * line_ht:
-            aligned.append((ix0, ix1) if horizontal else (iy0, iy1))
+            if horizontal:
+                aligned.append((ux0, ux1, ty0, ty1))
+            else:
+                aligned.append((uy0, uy1, tx0, tx1))
     if len(aligned) >= 2:
         aligned.sort()
-        span = max(b for _, b in aligned) - aligned[0][0]
-        max_gap = 0.0
-        cur_end = aligned[0][1]
-        for a, b in aligned[1:]:
-            if a > cur_end:
-                max_gap = max(max_gap, a - cur_end)
-            cur_end = max(cur_end, b)
-        if span >= 0.65 * line_len and max_gap <= 1.2 * line_ht:
+        merged: list[tuple[float, float, float, float]] = [aligned[0]]
+        for a, b, c0, c1 in aligned[1:]:
+            pa, pb, pc0, pc1 = merged[-1]
+            if a <= pb:
+                merged[-1] = (pa, max(pb, b), min(pc0, c0), max(pc1, c1))
+            else:
+                merged.append((a, b, c0, c1))
+        span = merged[-1][1] - merged[0][0]
+        max_gap = max((nxt[0] - prv[1] for prv, nxt in zip(merged, merged[1:])), default=0.0)
+        if span >= 0.65 * line_len and max_gap <= 1.2 * line_ht + 2.0 * pad:
+            if gap_has_ink is not None:
+                for prv, nxt in zip(merged, merged[1:]):
+                    if nxt[0] - prv[1] > 2.0:
+                        gc0 = min(prv[2], nxt[2])
+                        gc1 = max(prv[3], nxt[3])
+                        gap_rect = (prv[1], gc0, nxt[0], gc1) if horizontal else (gc0, prv[1], gc1, nxt[0])
+                        if gap_has_ink(gap_rect, horizontal):
+                            return False
             return True
     return False
 

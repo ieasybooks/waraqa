@@ -6097,3 +6097,121 @@ def test_table_below_full_width_summary_block_stays_after_left_column_and_summar
             for label, out in (("plain", plain), ("html", html)):
                 pos = [out.index(tok) for tok in expected]
                 assert pos == sorted(pos), (mode, anchored, label, out)
+
+
+def test_aligned_span_overlap_preserves_scanned_digits_in_native_gaps(tmp_path):
+    from contextlib import closing
+
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book import searchable_pdf as sp
+    from waraqa.book.page import Line, Page
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    font_path = "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
+    # 1. Scanned digit strictly between native A and Z (zero unpadded overlap) must never be dropped.
+    for hidden in (False, True):
+        im = Image.new("L", (1600, 2400), 255)
+        digit = Image.new("L", (200, 200), 255)
+        ImageDraw.Draw(digit).text((0, 0), "8", 0, font=ImageFont.truetype(font_path, 150))
+        ys, xs = np.nonzero(np.asarray(digit) < 180)
+        digit = digit.crop((int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)).resize((68, 112))
+        im.paste(digit, (58 * 4, 50 * 4))
+        src_pdf = tmp_path / f"gap_digit_{hidden}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            pg = pdf.add_blank_page(page_size=(400, 600))
+            img = pdf.make_stream(
+                im.tobytes(),
+                Type=Name.XObject,
+                Subtype=Name.Image,
+                ColorSpace=Name.DeviceGray,
+                BitsPerComponent=8,
+                Width=1600,
+                Height=2400,
+            )
+            pg.Resources = Dictionary(
+                XObject=Dictionary(Im=img),
+                Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+            )
+            a, z = 25.6, 74.9
+            ops = f"q 400 0 0 600 0 0 cm /Im Do Q BT /F1 48 Tf {a} 520 Td [(A) -{(z - a) * 1000 / 48 - 667} (Z)] TJ ET "
+            if hidden:
+                ops += "q 1 g BT /F1 12 Tf 20 300 Td (HIDDEN OCR) Tj ET Q"
+            pg.Contents = pdf.make_stream(ops.encode())
+            pdf.save(src_pdf)
+        item = next(iter_pages(src_pdf))
+        assert item.source is not None
+        scale = item.source.scale
+        with closing(pdfium.PdfDocument(src_pdf)) as doc:
+            arr = np.asarray(doc[0].render(scale=scale).to_pil().convert("L"))
+            by, bx = np.nonzero(arr[:, round(57.6 * scale) : round(75.6 * scale)] < 200)
+            x_off = round(57.6 * scale)
+            box = (int(bx.min() + x_off), int(by.min()), int(bx.max() + 1 + x_off), int(by.max() + 1))
+        page = Page("p1", *item.image.size, [Line(box, "8", "8")], [0], [], [], source=item.source)
+        out_pdf = tmp_path / f"gap_digit_out_{hidden}.pdf"
+        assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+        with closing(pdfium.PdfDocument(out_pdf)) as doc:
+            extracted = doc[0].get_textpage().get_text_bounded()
+        assert "8" in extracted, (hidden, extracted)
+
+    # 2. Mixed OCR line spanning two native 'I' stems with a scanned bitmap '8' in the gap must be kept,
+    #    while pure native 'I   I' with blank white paper in the gap stays suppressed.
+    for has_bitmap_digit in (True, False):
+        for hidden in (False, True):
+            im = Image.new("L", (1200, 1800), 255)
+            if has_bitmap_digit:
+                ImageDraw.Draw(im).text(
+                    (70 * 3, (600 - 545) * 3),
+                    "8",
+                    0,
+                    font=ImageFont.truetype(font_path, 3 * int(0.81 * 48)),
+                    anchor="ms",
+                )
+            src_pdf = tmp_path / f"stem_gap_{has_bitmap_digit}_{hidden}.pdf"
+            with pikepdf.Pdf.new() as pdf:
+                pg = pdf.add_blank_page(page_size=(400, 600))
+                img = pdf.make_stream(
+                    im.tobytes(),
+                    Type=Name.XObject,
+                    Subtype=Name.Image,
+                    ColorSpace=Name.DeviceGray,
+                    BitsPerComponent=8,
+                    Width=1200,
+                    Height=1800,
+                )
+                pg.Resources = Dictionary(
+                    XObject=Dictionary(Im=img),
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                )
+                ops = (
+                    "q 400 0 0 600 0 0 cm /Im Do Q "
+                    "q 0 g BT /F1 48 Tf 50 545 Td (I) Tj ET Q "
+                    "q 0 g BT /F1 48 Tf 78 545 Td (I) Tj ET Q "
+                )
+                if hidden:
+                    ops += "q 1 g BT /F1 12 Tf 180 460 Td (HIDDEN OCR) Tj ET Q"
+                pg.Contents = pdf.make_stream(ops.encode())
+                pdf.save(src_pdf)
+            item = next(iter_pages(src_pdf))
+            assert item.source is not None
+            ocr_box = (129, 45, 262, 186)
+            page = Page("p1", *item.image.size, [Line(ocr_box, "I8I", "I8I")], [0], [], [], source=item.source)
+            out_pdf = tmp_path / f"stem_gap_out_{has_bitmap_digit}_{hidden}.pdf"
+            assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+            with closing(pdfium.PdfDocument(out_pdf)) as doc:
+                extracted = doc[0].get_textpage().get_text_bounded()
+            if has_bitmap_digit:
+                assert "8" in extracted, (has_bitmap_digit, hidden, extracted)
+            else:
+                assert "8" not in extracted, (has_bitmap_digit, hidden, extracted)
+    assert (
+        sp._overlaps_visible_text(
+            [58.0, 48.0, 75.0, 80.0], [0, 0, 400, 600], 0, 0, [(25.0, 520.0, 56.9, 555.0), (76.1, 520.0, 105.0, 555.0)]
+        )
+        is False
+    )
