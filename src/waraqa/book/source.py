@@ -235,11 +235,17 @@ def _iter_page_objects_info(
             obj_rect: tuple[float, float, float, float] = (min(xs), min(ys), max(xs), max(ys))
             effective_clip = _intersect_rects(parent_clip, _clip_path_bounds(obj, parent_m))
             clipped = _intersect_rects(obj_rect, effective_clip)
-            has_clip = parent_has_clip or _has_clip_path(obj)
             if clipped is None or _is_empty_rect(clipped):
                 if include_clipped_out:
                     yield obj, None, in_zero_alpha_form, True
                 return
+            partially_cropped = (
+                clipped[0] > obj_rect[0] + 1e-3
+                or clipped[1] > obj_rect[1] + 1e-3
+                or clipped[2] < obj_rect[2] - 1e-3
+                or clipped[3] < obj_rect[3] - 1e-3
+            )
+            has_clip = parent_has_clip or _has_clip_path(obj) or partially_cropped
             yield obj, clipped, in_zero_alpha_form, has_clip
 
     n_objs = int(pdfium_c.FPDFPage_CountObjects(page))

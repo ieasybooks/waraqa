@@ -3046,3 +3046,43 @@ def test_complex_clip_paths_and_text_clips_do_not_suppress_ocr_or_leak_stale_tex
         with pdfium.PdfDocument(out_ov) as d_out:
             txt = d_out[0].get_textpage().get_text_bounded()
         assert "STALE" not in txt and "REAL SCAN" in txt
+
+    # Implicit page CropBox cropping (leading spaces inside CropBox, all ink outside) must trigger glyph checks.
+    crop_pdf = tmp_path / "implicit_crop.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        p = pdf.add_blank_page(page_size=(840, 660))
+        p.CropBox = Array([0, 0, 400, 600])
+        im_obj = pdf.make_stream(
+            scan_img.tobytes(),
+            Type=Name.XObject,
+            Subtype=Name.Image,
+            ColorSpace=Name.DeviceGray,
+            BitsPerComponent=8,
+            Width=360,
+            Height=300,
+        )
+        p.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+            XObject=Dictionary(Im=im_obj),
+        )
+        p.Contents = pdf.make_stream(
+            b"q 360 0 0 300 20 150 cm /Im Do Q BT /F1 16 Tf 390 375 Td (     STALE OLD OCR OF EARLIER EDITION) Tj ET"
+        )
+        pdf.save(crop_pdf)
+    crop_item = next(iter_pages(crop_pdf))
+    assert crop_item.source is not None and crop_item.source.has_text is False
+    with pdfium.PdfDocument(crop_pdf) as doc:
+        assert _visible_text_char_count(doc[0]) == 0
+    out_crop = tmp_path / "implicit_crop_out.pdf"
+    pg_crop = Page(
+        "p0001",
+        *crop_item.image.size,
+        [Line((30, 500, 360, 565), "REAL SCAN", "REAL SCAN")],
+        [0],
+        [],
+        [],
+        source=crop_item.source,
+    )
+    assert write_searchable_pdf([pg_crop], tmp_path, out_crop) == 1
+    with pdfium.PdfDocument(out_crop) as d_out:
+        assert d_out[0].get_textpage().get_text_bounded().strip() == "REAL SCAN"
