@@ -17,7 +17,7 @@ import numpy as np
 from PIL import Image
 
 from ..alphabet import ARABIC_WORD_RE, strip_diacritics
-from ..ocr import Waraqa
+from ..ocr import Waraqa, flatten_alpha
 from . import rules
 from .couplets import CoupletModel
 from .english import EnglishReader, looks_english, maybe_english
@@ -99,6 +99,7 @@ class Detections:
 
 
 def analyze_page(models: Models, name: str, image: Image.Image, source: Source | None = None) -> AnalyzedPage:
+    image = flatten_alpha(image)
     gray = image.convert("L")
     gray, boxes, angle = _auto_orient(models, gray)
     det = detect(models, gray, boxes=boxes)

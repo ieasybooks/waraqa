@@ -1206,3 +1206,36 @@ def test_low_confidence_picture_and_table_regions_do_not_drop_recognized_lines()
         assert "السطر الأوسط المهم جداً" in res.page.text
         html = "\n".join(BookRenderer().render([res.page]))
         assert "السطر الأوسط المهم جداً" in html
+
+
+def test_transparent_page_images_composite_onto_white(tmp_path: Path):
+    import numpy as np
+    from PIL import Image
+
+    from waraqa.book.source import colour_or_gray, iter_pages
+
+    # Opaque black ink bar on transparent black (0, 0, 0, 0) — previously became uniform black.
+    rgba = Image.new("RGBA", (120, 80), (0, 0, 0, 0))
+    for x in range(20, 100):
+        for y in range(30, 50):
+            rgba.putpixel((x, y), (0, 0, 0, 255))
+    rgba_path = tmp_path / "transparent_rgba.png"
+    rgba.save(rgba_path)
+
+    la = Image.new("LA", (120, 80), (0, 0))
+    for x in range(20, 100):
+        for y in range(30, 50):
+            la.putpixel((x, y), (0, 255))
+
+    pal = Image.new("P", (120, 80), 0)
+    pal.putpalette([0, 0, 0, 10, 10, 10] + [0] * (254 * 3))
+    for x in range(20, 100):
+        for y in range(30, 50):
+            pal.putpixel((x, y), 1)
+    pal.info["transparency"] = 0
+
+    page_img = next(iter_pages(rgba_path)).image
+    for converted in (page_img, colour_or_gray(la), colour_or_gray(pal)):
+        arr = np.asarray(converted.convert("L"))
+        assert arr[5, 5] >= 250, "transparent background must composite to white"
+        assert arr[40, 60] <= 15, "opaque ink must stay dark"

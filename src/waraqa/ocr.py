@@ -190,6 +190,19 @@ def scale_to_height(gray: np.ndarray, line_height: int = LINE_HEIGHT, max_width:
     return 1.0 - resized.astype(np.float32) / 255.0
 
 
+def flatten_alpha(image: Image.Image) -> Image.Image:
+    """Composite transparent images (RGBA, LA, PA, RGBa, or transparent palette/key) onto white."""
+    has_alpha = image.mode in ("RGBA", "LA", "PA", "RGBa") or (
+        image.mode in ("P", "RGB", "L") and "transparency" in image.info
+    )
+    if not has_alpha:
+        return image
+    rgba = image.convert("RGBA")
+    bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+    composited = Image.alpha_composite(bg, rgba)
+    return composited.convert("L") if image.mode == "LA" else composited.convert("RGB")
+
+
 def to_gray(image: ImageLike) -> np.ndarray:
     if isinstance(image, (str, os.PathLike)):
         image = Image.open(image)
@@ -197,11 +210,7 @@ def to_gray(image: ImageLike) -> np.ndarray:
         if image.ndim == 2:
             return image.astype(np.uint8)
         image = Image.fromarray(image[..., :4].astype(np.uint8))
-    if image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info):
-        rgba = image.convert("RGBA")
-        bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
-        return np.asarray(Image.alpha_composite(bg, rgba).convert("L"))
-    return np.asarray(image.convert("L"))
+    return np.asarray(flatten_alpha(image).convert("L"))
 
 
 def _paper(gray: np.ndarray) -> np.ndarray:
