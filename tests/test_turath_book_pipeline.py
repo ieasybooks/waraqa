@@ -2776,7 +2776,7 @@ def test_searchable_pdf_honors_transparency_group_entry_semantics(tmp_path: Path
     from waraqa.book.source import iter_pages
 
     scan_img = Image.new("L", (360, 300), 255)
-    ImageDraw.Draw(scan_img).rectangle((20, 40, 300, 90), fill=0)
+    ImageDraw.Draw(scan_img).rectangle((20, 150, 300, 200), fill=0)
 
     def make_pdf(name: str, *, fill: float, stroke: float, tr: int, label: str, form_start: bytes = b"") -> Path:
         path = tmp_path / f"{name}.pdf"
@@ -5732,3 +5732,87 @@ def test_thin_and_wide_tracked_native_labels_do_not_duplicate_ocr_on_either_expo
                 out_arr = np.asarray(odoc[0].render(scale=200 / 72).to_pil().convert("L"))
             assert int(np.any(src_arr != out_arr).sum()) == 0, (label, size, spacing, hidden)
             assert "".join(out_text.split()) == "".join(inp_line.split()), (label, size, spacing, hidden, out_text)
+
+
+def test_short_terminal_hidden_suffixes_on_solid_banner_are_trimmed_while_interior_smudge_is_preserved(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import _analyze_visible_text, _visible_text_runs_view, iter_pages
+
+    scan_img = Image.new("L", (400, 300), 255)
+    ImageDraw.Draw(scan_img).text((5, 45), "REAL SCAN", 0, font=ImageFont.load_default(size=38))
+
+    # 1. Three 12pt VOL labels with short 4-5 char invisible suffixes ("2024", "STALE") over a solid black banner
+    # must count only the 9 visible chars (not 21/24), stay non-digital, and never export the hidden suffix.
+    for scan_h in (300, 600):
+        for tag, suffix in (("year", "2024"), ("word", "STALE")):
+            pdf_path = tmp_path / f"{tag}_{scan_h}.pdf"
+            with pikepdf.Pdf.new() as doc:
+                p = doc.add_blank_page(page_size=(400, 600))
+                im = doc.make_stream(
+                    scan_img.tobytes(),
+                    Type=Name.XObject,
+                    Subtype=Name.Image,
+                    ColorSpace=Name.DeviceGray,
+                    BitsPerComponent=8,
+                    Width=400,
+                    Height=300,
+                )
+                p.Resources = Dictionary(
+                    XObject=Dictionary(Im=im),
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                )
+                ops = [
+                    f"q 400 0 0 {scan_h} 0 0 cm /Im Do Q",
+                    "q 0 g 49 458 351 105 re f Q",
+                ]
+                for y in (537, 507, 477):
+                    ops.append(f"q 0 g BT /F1 12 Tf 25 {y} Td 0 Tr [(VOL) -0 ({suffix})] TJ ET Q")
+                p.Contents = doc.make_stream("\n".join(ops).encode())
+                doc.save(pdf_path)
+
+            with closing(pdfium.PdfDocument(pdf_path)) as doc:
+                vis_count, _, has_unstripped = _analyze_visible_text(doc[0], need_boxes=False)
+                runs, _ = _visible_text_runs_view(doc[0])
+            assert vis_count == 9, (tag, scan_h, vis_count)
+            assert has_unstripped is True, (tag, scan_h)
+            assert [text for _, text in runs] == ["VOL", "VOL", "VOL"], (tag, scan_h, runs)
+
+            info = next(iter_pages(pdf_path))
+            assert info.source is not None and info.source.has_text is False, (tag, scan_h)
+            pg = Page(
+                "p0001",
+                *info.image.size,
+                [Line((40, 260, 220, 290), "REAL SCAN", "REAL SCAN")],
+                [0],
+                [],
+                [],
+                source=info.source,
+            )
+            out_pdf = tmp_path / f"{tag}_{scan_h}_out.pdf"
+            assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+            with closing(pdfium.PdfDocument(pdf_path)) as sdoc, closing(pdfium.PdfDocument(out_pdf)) as odoc:
+                src_arr = np.asarray(sdoc[0].render(scale=info.source.scale).to_pil().convert("RGB"))
+                out_arr = np.asarray(odoc[0].render(scale=info.source.scale).to_pil().convert("RGB"))
+                txt = odoc[0].get_textpage().get_text_bounded()
+            assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0, (tag, scan_h)
+            assert "VOL" in txt and "REAL SCAN" in txt and suffix not in txt, (tag, scan_h, txt)
+
+    # 2. Obscured interior letter control: a single letter obscured in the middle of a word stays intact.
+    interior_pdf = tmp_path / "interior_smudge.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(400, 600))
+        p.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        p.Contents = doc.make_stream(b"q 0 g 44 516 9 14 re f Q\nq 0 g BT /F1 12 Tf 25 520 Td 0 Tr (HELLO) Tj ET Q\n")
+        doc.save(interior_pdf)
+    with closing(pdfium.PdfDocument(interior_pdf)) as doc:
+        cnt, _, unstr = _analyze_visible_text(doc[0], need_boxes=False)
+        runs, _ = _visible_text_runs_view(doc[0])
+    assert cnt == 5 and unstr is False and [t for _, t in runs] == ["HELLO"], (cnt, unstr, runs)

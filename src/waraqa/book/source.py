@@ -737,10 +737,47 @@ def _group_glyph_spans(
     return groups
 
 
+def _text_obj_painted_rgb(obj) -> np.ndarray | None:
+    """Return the painted RGB color of ``obj`` as an int16 array, or None if unavailable."""
+    mode = int(pdfium_c.FPDFTextObj_GetTextRenderMode(obj))
+    r, g, b, a = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
+    if mode in (int(pdfium_c.FPDF_TEXTRENDERMODE_STROKE), int(pdfium_c.FPDF_TEXTRENDERMODE_STROKE_CLIP)):
+        ok = bool(
+            pdfium_c.FPDFPageObj_GetStrokeColor(obj, ctypes.byref(r), ctypes.byref(g), ctypes.byref(b), ctypes.byref(a))
+        )
+    else:
+        ok = bool(
+            pdfium_c.FPDFPageObj_GetFillColor(obj, ctypes.byref(r), ctypes.byref(g), ctypes.byref(b), ctypes.byref(a))
+        )
+    if not ok or a.value == 0:
+        return None
+    return np.array([r.value, g.value, b.value], dtype=np.int16)
+
+
+def _glyph_on_matching_solid_backdrop(
+    before: np.ndarray,
+    dev_box: tuple[int, int, int, int],
+    text_rgb: np.ndarray | None,
+) -> bool:
+    """Return True when ``dev_box`` lies on a uniform solid backdrop matching ``text_rgb``."""
+    dx0, dy0, dx1, dy1 = dev_box
+    if dx1 <= dx0 or dy1 <= dy0:
+        return False
+    patch = before[dy0:dy1, dx0:dx1]
+    if patch.size == 0:
+        return False
+    if text_rgb is not None:
+        return float(np.mean(np.all(np.abs(patch.astype(np.int16) - text_rgb) <= 6, axis=-1))) >= 0.9
+    spread = patch.max(axis=(0, 1)).astype(np.int16) - patch.min(axis=(0, 1)).astype(np.int16)
+    return int(spread.max()) <= 4
+
+
 def _filter_opaque_backdrop_span(
     span_items: Sequence[_GlyphItem],
     flags: Sequence[bool],
     tp,
+    *,
+    solid_match_flags: Sequence[bool] | None = None,
 ) -> tuple[list[list[_GlyphItem]], bool]:
     """Filter non-contributing tokens (and adjacent hidden tails) out of an opaque-backdrop span."""
     n = len(span_items)
@@ -803,6 +840,11 @@ def _filter_opaque_backdrop_span(
                 start += 1
         if t_idx + 1 < len(kept_per_tok) and not kept_per_tok[t_idx + 1]:
             while end > start and not flags[tok_k[end - 1]]:
+                end -= 1
+        if solid_match_flags is not None:
+            while start < end and not flags[tok_k[start]] and solid_match_flags[tok_k[start]]:
+                start += 1
+            while end > start and not flags[tok_k[end - 1]] and solid_match_flags[tok_k[end - 1]]:
                 end -= 1
         kept_per_tok[t_idx] = tok_k[start:end]
 
@@ -1341,13 +1383,20 @@ def _analyze_visible_text_full(
                     if opaque_backdrop_only:
                         contributing_spans: list[list[_GlyphItem]] = []
                         all_contributed = bool(all_spans)
+                        text_rgb = _text_obj_painted_rgb(obj)
                         for span_items in all_spans:
+                            dev_boxes = [_page_rect_to_device_box(page, iw, ih, hit) for _, hit, _ in span_items]
                             flags = [
                                 dx1 > dx0 and dy1 > dy0 and bool(obj_mask[dy0:dy1, dx0:dx1].any())
-                                for _, hit, _ in span_items
-                                for dx0, dy0, dx1, dy1 in (_page_rect_to_device_box(page, iw, ih, hit),)
+                                for dx0, dy0, dx1, dy1 in dev_boxes
                             ]
-                            kept_subspans, intact = _filter_opaque_backdrop_span(span_items, flags, tp)
+                            solid_flags = [
+                                (not vis) and _glyph_on_matching_solid_backdrop(before, dev_box, text_rgb)
+                                for vis, dev_box in zip(flags, dev_boxes)
+                            ]
+                            kept_subspans, intact = _filter_opaque_backdrop_span(
+                                span_items, flags, tp, solid_match_flags=solid_flags
+                            )
                             if not intact:
                                 all_contributed = False
                             contributing_spans.extend(kept_subspans)
