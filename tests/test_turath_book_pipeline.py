@@ -7985,3 +7985,154 @@ def test_nested_span_does_not_create_false_gap_in_mixed_rtl_line(tmp_path: Path)
     with closing(pdfium.PdfDocument(out_pdf)) as doc:
         actual = " ".join(doc[0].get_textpage().get_text_bounded().split())
     assert actual == expected, (expected, actual)
+
+
+def test_variable_width_glyph_slots_preserve_mixed_line_hit_tests_selections_and_spacing(tmp_path: Path):
+    import io
+    from contextlib import closing
+
+    import pikepdf
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as raw
+    from fontTools.ttLib import TTFont
+    from pikepdf import Array, Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import _build_minimal_ttf, write_searchable_pdf
+
+    ttf = _build_minimal_ttf()
+    chars = "صج١٢٣"
+    bf_entries = "\n".join(f"<{idx:04X}> <{ord(ch):04X}>" for idx, ch in enumerate(chars, start=1))
+    gid_of = {ch: idx for idx, ch in enumerate(chars, start=1)}
+    tounicode = (
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        "/CMapName /VarWidthTest def /CMapType 2 def\n"
+        "1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        f"{len(chars)} beginbfchar\n{bf_entries}\nendbfchar\n"
+        "endcmap CMapName currentdict /CMap defineresource pop end end\n"
+    ).encode()
+
+    def _point_char(tp, x: float, y: float) -> str | None:
+        idx = raw.FPDFText_GetCharIndexAtPos(tp, x, y, 0, 0)
+        return chr(raw.FPDFText_GetUnicode(tp, idx)) if idx >= 0 else None
+
+    cases = [
+        (
+            "appendix",
+            (
+                "q 0 g BT "
+                f"/FA 18 Tf 25 535 Td <{gid_of['ج']:04X}> Tj "
+                "/FH 18 Tf 15 0 Td (WWW Appendix) Tj "
+                f"/FA 18 Tf 138 0 Td <{gid_of['ص']:04X}> Tj ET Q"
+            ),
+            ("e", "i"),
+        ),
+        (
+            "digits_www",
+            (
+                "q 0 g BT "
+                f"/FA 18 Tf 25 535 Td <{gid_of['ج']:04X}> Tj "
+                "/FH 18 Tf 15 0 Td (WWW 12) Tj "
+                f"/FA 18 Tf 85 0 Td <{gid_of['ص']:04X}> Tj ET Q"
+            ),
+            ("2",),
+        ),
+        (
+            "colon_space",
+            (
+                "q 0 g BT "
+                f"/FA 18 Tf 25 535 Td <{gid_of['ج']:04X}> Tj "
+                f"/FA 18 Tf 16 0 Td <{gid_of['١']:04X}{gid_of['٢']:04X}{gid_of['٣']:04X}> Tj "
+                f"/FA 18 Tf 34 0 Td <{gid_of['ص']:04X}> Tj "
+                "/FH 18 Tf 9 0 Td (:) Tj "
+                f"/FA 18 Tf 11 0 Td <{gid_of['ج']:04X}> Tj ET Q"
+            ),
+            (),
+        ),
+    ]
+
+    for tag, visible_ops, probe_chars in cases:
+        orig_path = tmp_path / f"{tag}_orig.pdf"
+        mixed_path = tmp_path / f"{tag}_mixed.pdf"
+        for path, extra in ((orig_path, ""), (mixed_path, " q 1 g BT /FH 12 Tf 25 300 Td (HIDDEN OCR) Tj ET Q")):
+            with pikepdf.Pdf.new() as pdf:
+                pg = pdf.add_blank_page(page_size=(400, 600))
+                ff = pdf.make_stream(ttf, Length1=len(ttf))
+                desc = pdf.make_indirect(
+                    Dictionary(
+                        Type=Name.FontDescriptor,
+                        FontName=Name("/VWArTest"),
+                        Flags=4,
+                        FontBBox=Array([0, -200, 500, 800]),
+                        ItalicAngle=0,
+                        Ascent=800,
+                        Descent=-200,
+                        CapHeight=800,
+                        StemV=80,
+                        FontFile2=ff,
+                    )
+                )
+                cid_font = pdf.make_indirect(
+                    Dictionary(
+                        Type=Name.Font,
+                        Subtype=Name.CIDFontType2,
+                        BaseFont=Name("/VWArTest"),
+                        CIDSystemInfo=Dictionary(Registry="Adobe", Ordering="Identity", Supplement=0),
+                        FontDescriptor=desc,
+                        CIDToGIDMap=pdf.make_stream(b"\x00\x00" + b"\x00\x01" * len(chars)),
+                        DW=500,
+                    )
+                )
+                t0 = pdf.make_indirect(
+                    Dictionary(
+                        Type=Name.Font,
+                        Subtype=Name.Type0,
+                        BaseFont=Name("/VWArTest"),
+                        Encoding=Name("/Identity-H"),
+                        DescendantFonts=Array([cid_font]),
+                        ToUnicode=pdf.make_stream(tounicode),
+                    )
+                )
+                pg.Resources = Dictionary(
+                    Font=Dictionary(
+                        FH=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica),
+                        FA=t0,
+                    )
+                )
+                pg.Contents = pdf.make_stream((visible_ops + extra).encode())
+                pdf.save(path)
+
+        with closing(pdfium.PdfDocument(orig_path)) as doc:
+            tp = doc[0].get_textpage()
+            expected_text = tp.get_text_bounded().strip()
+            orig_rects: dict[str, tuple[float, float, float, float]] = {}
+            for ci in range(tp.count_chars()):
+                ch = chr(raw.FPDFText_GetUnicode(tp, ci))
+                orig_rects.setdefault(ch, tp.get_charbox(ci))
+
+        out_pdf = tmp_path / f"{tag}_out.pdf"
+        page = Page("p1", 800, 1200, [], [], [], [], source=Source(str(mixed_path), 0, 2.0, False, True))
+        assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+
+        with closing(pdfium.PdfDocument(out_pdf)) as doc:
+            tp = doc[0].get_textpage()
+            actual_text = tp.get_text_bounded().strip()
+            assert actual_text == expected_text, (tag, expected_text, actual_text)
+            for ch in probe_chars:
+                left, bottom, right, top = orig_rects[ch]
+                cx, cy = 0.5 * (left + right), 0.5 * (bottom + top)
+                assert _point_char(tp, cx, cy) == ch, (tag, ch, _point_char(tp, cx, cy))
+                sel = tp.get_text_bounded(left=left, right=right, top=top, bottom=bottom).strip()
+                assert sel == ch, (tag, ch, sel)
+
+        # Verify every embedded TrueType font stream parses cleanly with fontTools.
+        with pikepdf.open(out_pdf) as pdf:
+            fonts = pdf.pages[0].Resources.get("/Font", {})
+            for fobj in fonts.values():
+                if fobj.get("/Subtype") == Name.Type0:
+                    desc = fobj.DescendantFonts[0].FontDescriptor
+                    ff_bytes = bytes(desc.FontFile2.read_bytes())
+                    ft = TTFont(io.BytesIO(ff_bytes))
+                    for tbl in tuple(ft.keys()):
+                        _ = ft[tbl]

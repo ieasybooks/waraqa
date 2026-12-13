@@ -642,8 +642,8 @@ def _q_stack_balance(page: pikepdf.Page) -> tuple[int, int]:
     return prepend_q, append_Q
 
 
-def _allocate_font_key(page: pikepdf.Page, font) -> str:
-    """Attach ``font`` under an unused ``/FGL*`` key without mutating shared font dictionaries."""
+def _allocate_font_key(page: pikepdf.Page, font, *, prefix: str = FONT_KEY) -> str:
+    """Attach ``font`` under an unused ``/{prefix}*`` key without mutating shared font dictionaries."""
     raw_res = page.obj.get(Name.Resources)
     if raw_res is None:
         inherited = _inherited(page.obj, Name.Resources)
@@ -654,14 +654,36 @@ def _allocate_font_key(page: pikepdf.Page, font) -> str:
     fonts = Dictionary(raw_fonts) if raw_fonts is not None else Dictionary()
 
     existing = {str(k).lstrip("/") for k in fonts}
-    key = FONT_KEY
+    key = prefix
     suffix = 1
     while key in existing:
-        key = f"{FONT_KEY}{suffix}"
+        key = f"{prefix}{suffix}"
         suffix += 1
     fonts[Name("/" + key)] = font
     resources[Name.Font] = fonts
     page.obj[Name.Resources] = resources
+    return key
+
+
+def _existing_font_keys(page: pikepdf.Page) -> set[str]:
+    raw_res = page.obj.get(Name.Resources)
+    if raw_res is None:
+        raw_res = _inherited(page.obj, Name.Resources)
+    if raw_res is None:
+        return set()
+    raw_fonts = raw_res.get(Name.Font)
+    if raw_fonts is None:
+        return set()
+    return {str(k).lstrip("/") for k in raw_fonts}
+
+
+def _next_font_key(used: set[str], prefix: str) -> str:
+    key = prefix
+    suffix = 1
+    while key in used:
+        key = f"{prefix}{suffix}"
+        suffix += 1
+    used.add(key)
     return key
 
 
@@ -685,34 +707,63 @@ def _add_text_layer(
         ]
     ] = (),
 ):
-    font = font or _glyphless_font(pdf)
-    font_key = _allocate_font_key(page, font)
+    need_glyphless = bool(runs) or any(len(item) < 4 or not item[3] or len(item[3]) < 2 for item in prefix_runs)
+    font_key = FONT_KEY
+    if need_glyphless:
+        font = font or _glyphless_font(pdf)
+        font_key = _allocate_font_key(page, font)
+    used_keys = _existing_font_keys(page)
+    var_builders: list[tuple[str, _VarWidthFontBuilder]] = []
+
+    def _get_var_builder(needed: int) -> tuple[str, _VarWidthFontBuilder]:
+        if var_builders and var_builders[-1][1].can_fit(needed):
+            return var_builders[-1]
+        key = _next_font_key(used_keys, "FVW")
+        builder = _VarWidthFontBuilder()
+        var_builders.append((key, builder))
+        return key, builder
+
     prepend_q, append_Q = _q_stack_balance(page)
     page.contents_add(Stream(pdf, (b"q\n" * prepend_q)), prepend=True)
     header = ("Q\n" * append_Q) + "q\n0 Tc 0 Tw 0 Ts 100 Tz\n"
-    leading_pads, trailing_pads = _boundary_space_pads(prefix_runs, visible_box)
     prefix_parts: list[str] = []
-    for idx, item in enumerate(prefix_runs):
+    for item in prefix_runs:
         if len(item) == 4:
             box, text, basis, glyph_slots = item
-            prefix_parts.append(
-                _run_oriented(
-                    box,
-                    text,
-                    visible_box,
-                    basis,
-                    font_key=font_key,
-                    glyph_slots=glyph_slots,
-                    leading_space=leading_pads.get(idx),
-                    trailing_space=trailing_pads.get(idx),
+            if glyph_slots and len(glyph_slots) >= 2:
+                vkey, vbuilder = _get_var_builder(len(glyph_slots))
+                prefix_parts.append(
+                    _run_oriented(
+                        box,
+                        text,
+                        visible_box,
+                        basis,
+                        font_key=vkey,
+                        glyph_slots=glyph_slots,
+                        var_builder=vbuilder,
+                    )
                 )
-            )
+            else:
+                prefix_parts.append(_run_oriented(box, text, visible_box, basis, font_key=font_key))
         elif len(item) == 3:
             box, text, basis = item
             prefix_parts.append(_run_oriented(box, text, visible_box, basis, font_key=font_key))
         else:
             box, text = item
             prefix_parts.append(_run(box, text, visible_box, 0, font_key=font_key, pdf_rotation=0))
+    if var_builders:
+        raw_res = page.obj.get(Name.Resources)
+        if raw_res is None:
+            inherited = _inherited(page.obj, Name.Resources)
+            resources = Dictionary(inherited) if inherited is not None else Dictionary()
+        else:
+            resources = Dictionary(raw_res)
+        raw_fonts = resources.get(Name.Font)
+        fonts = Dictionary(raw_fonts) if raw_fonts is not None else Dictionary()
+        for vkey, vbuilder in var_builders:
+            fonts[Name("/" + vkey)] = vbuilder.build_pdf_font(pdf)
+        resources[Name.Font] = fonts
+        page.obj[Name.Resources] = resources
     prefix_body = "".join(prefix_parts)
     body = "".join(
         _run(box, text, visible_box, rotation, font_key=font_key, pdf_rotation=pdf_rotation) for box, text in runs
@@ -1041,159 +1092,63 @@ def _overlaps_visible_text(
     return False
 
 
-def _oriented_glyph_width(
+def _slot_metrics(
     glyph_slots: Sequence[tuple[str, float, float]],
-    centers: Sequence[float],
+    t_shift: float,
+    t_min: float,
     size: float,
-) -> float:
-    """Choose the uniform single-TJ glyph width preserving internal non-space adjacency."""
+) -> tuple[list[float], list[float], list[float]]:
+    """Return per-slot ``(starts, glyf_widths, adv_widths)`` in user-t coordinates.
+
+    ``glyf_widths`` match each glyph's exact original visual width so point hit-testing and bounded
+    selections never bleed into neighbors, while ``adv_widths`` bridge intra-word tracking gaps so
+    PDFium keeps wide-tracked words joined without distorting character bounding boxes.
+    """
     has_rtl = any(unicodedata.bidirectional(ch) in ("R", "AL") for ch, _, _ in glyph_slots)
-    max_adj = 0.0
-    for k in range(len(glyph_slots) - 1):
+    n = len(glyph_slots)
+    starts: list[float] = [0.0] * n
+    glyf_ws: list[float] = [0.0] * n
+    adv_ws: list[float] = [0.0] * n
+    is_finite: list[bool] = [False] * n
+
+    for k, (ch, gt0, gt1) in enumerate(glyph_slots):
+        if math.isnan(gt0) or math.isnan(gt1):
+            prev_end = (starts[k - 1] + glyf_ws[k - 1]) if k > 0 else t_min
+            starts[k] = prev_end
+            glyf_ws[k] = 0.0
+            adv_ws[k] = max(1.0, 0.25 * size)
+        elif ch.isspace():
+            is_finite[k] = True
+            raw_w = gt1 - gt0
+            if raw_w >= 0.5:
+                starts[k] = gt0 + t_shift
+                glyf_ws[k] = 0.0
+                adv_ws[k] = min(raw_w, 0.35 * size)
+            else:
+                starts[k] = 0.5 * (gt0 + gt1) + t_shift
+                glyf_ws[k] = 0.0
+                adv_ws[k] = max(0.5, 0.25 * size)
+        else:
+            is_finite[k] = True
+            raw_w = max(0.5, gt1 - gt0)
+            starts[k] = gt0 + t_shift
+            glyf_ws[k] = raw_w
+            adv_ws[k] = raw_w
+
+    max_bridge = 1.5 * size if has_rtl else 4.0 * size
+    for k in range(n - 1):
         c1, c2 = glyph_slots[k][0], glyph_slots[k + 1][0]
-        if c1.isspace() or c2.isspace():
+        if c1.isspace() or c2.isspace() or not is_finite[k] or not is_finite[k + 1]:
             continue
-        if math.isnan(centers[k]) or math.isnan(centers[k + 1]):
-            continue
-        step = centers[k + 1] - centers[k]
-        if has_rtl:
-            # RTL words step right-to-left (negative step); ignore large bidi jumps across words.
-            if abs(step) < 2.0 * size:
-                max_adj = max(max_adj, abs(step))
-        elif step > 0.0:
-            max_adj = max(max_adj, step)
-    if max_adj > 0.0:
-        return max(0.5 * size, max_adj)
-    min_w = min(
-        (gt1 - gt0 for ch, gt0, gt1 in glyph_slots if not ch.isspace() and not math.isnan(gt0) and not math.isnan(gt1)),
-        default=0.5 * size,
-    )
-    return max(1.0, min(0.5 * size, min_w))
+        gap_fwd = starts[k + 1] - (starts[k] + glyf_ws[k])
+        if 0.0 < gap_fwd <= max_bridge:
+            adv_ws[k] = max(adv_ws[k], starts[k + 1] - starts[k])
+        elif has_rtl:
+            gap_rtl = starts[k] - (starts[k + 1] + glyf_ws[k + 1])
+            if 0.0 < gap_rtl <= max_bridge:
+                adv_ws[k + 1] = max(adv_ws[k + 1], starts[k] - starts[k + 1])
 
-
-def _boundary_space_pads(
-    prefix_runs: Sequence[
-        tuple[list[float], str]
-        | tuple[list[float], str, tuple[float, float, float, float]]
-        | tuple[
-            list[float],
-            str,
-            tuple[float, float, float, float],
-            tuple[tuple[str, float, float], ...] | None,
-        ]
-    ],
-    visible_box: list[float],
-) -> tuple[dict[int, tuple[float, float]], dict[int, tuple[float, float]]]:
-    """Return ``(leading_pads, trailing_pads)`` in view-t coords when a wide-step TJ bleeds into an inter-run space."""
-    leading: dict[int, tuple[float, float]] = {}
-    trailing: dict[int, tuple[float, float]] = {}
-    by_basis: dict[
-        tuple[float, float, float, float],
-        list[
-            tuple[
-                int,
-                float,
-                float,
-                float,
-                float,
-                float,
-                float,
-                tuple[tuple[str, float, float], ...] | None,
-            ]
-        ],
-    ] = {}
-    vx0, vy0 = visible_box[0], visible_box[1]
-    for idx, item in enumerate(prefix_runs):
-        if len(item) < 3:
-            continue
-        box = item[0]
-        basis = item[2]
-        slots = item[3] if len(item) == 4 else None
-        x0, y0, x1, y1 = box
-        dbx, dby, dux, duy = basis
-        perp_sign = 1.0 if (-dby * dux + dbx * duy) >= 0.0 else -1.0
-        pux, puy = -dby * perp_sign, dbx * perp_sign
-        corners = (
-            _view_to_user_point(x0, y0, visible_box, 0),
-            _view_to_user_point(x1, y0, visible_box, 0),
-            _view_to_user_point(x1, y1, visible_box, 0),
-            _view_to_user_point(x0, y1, visible_box, 0),
-        )
-        t_vals = [px * dbx + py * dby for px, py in corners]
-        s_vals = [px * pux + py * puy for px, py in corners]
-        t_shift = vx0 * dbx + vy0 * dby
-        key = (round(dbx, 3), round(dby, 3), round(dux, 3), round(duy, 3))
-        by_basis.setdefault(key, []).append(
-            (
-                idx,
-                min(t_vals),
-                max(t_vals),
-                min(s_vals),
-                max(s_vals),
-                max(1.0, max(s_vals) - min(s_vals)),
-                t_shift,
-                slots,
-            )
-        )
-
-    for group in by_basis.values():
-        if len(group) < 2:
-            continue
-        padded_pairs: set[tuple[int, int]] = set()
-        # First pass: attach trailing spaces to runs whose last glyph bleeds right into a same-line gap.
-        for idx, _t0, _t1, s0, s1, ht, t_shift, slots in group:
-            if not slots or len(slots) < 2 or any(unicodedata.bidirectional(ch) in ("R", "AL") for ch, _, _ in slots):
-                continue
-            size = max(1.0, ht * 0.85)
-            centers = [0.5 * (gt0 + gt1) + t_shift for _, gt0, gt1 in slots]
-            glyph_w = _oriented_glyph_width(slots, centers, size)
-            exact_right = slots[-1][2] + t_shift
-            emitted_right = centers[-1] + 0.5 * glyph_w
-            if emitted_right <= exact_right + 0.25:
-                continue
-            mid_s = 0.5 * (s0 + s1)
-            best_j: tuple[float, int, float, float] | None = None
-            for j_idx, j_t0, _j_t1, j_s0, j_s1, j_ht, _, _ in group:
-                if j_idx == idx or j_t0 <= exact_right:
-                    continue
-                ref_h = max(ht, j_ht, 1.0)
-                if min(s1, j_s1) < max(s0, j_s0) - 0.35 * ref_h or abs(mid_s - 0.5 * (j_s0 + j_s1)) > 0.75 * ref_h:
-                    continue
-                gap = j_t0 - exact_right
-                if best_j is None or gap < best_j[0]:
-                    best_j = (gap, j_idx, j_t0, ref_h)
-            if best_j is not None:
-                gap, j_idx, j_t0, ref_h = best_j
-                if 0.15 * size <= gap <= 1.5 * ref_h:
-                    trailing[idx] = (exact_right - t_shift, j_t0 - t_shift)
-                    padded_pairs.add((idx, j_idx))
-        # Second pass: attach leading spaces when a first glyph bleeds left and the left neighbor did not pad the gap.
-        for idx, _t0, _t1, s0, s1, ht, t_shift, slots in group:
-            if not slots or len(slots) < 2 or any(unicodedata.bidirectional(ch) in ("R", "AL") for ch, _, _ in slots):
-                continue
-            size = max(1.0, ht * 0.85)
-            centers = [0.5 * (gt0 + gt1) + t_shift for _, gt0, gt1 in slots]
-            glyph_w = _oriented_glyph_width(slots, centers, size)
-            exact_left = slots[0][1] + t_shift
-            emitted_left = centers[0] - 0.5 * glyph_w
-            if emitted_left >= exact_left - 0.25:
-                continue
-            mid_s = 0.5 * (s0 + s1)
-            best_j = None
-            for j_idx, _j_t0, j_t1, j_s0, j_s1, j_ht, _, _ in group:
-                if j_idx == idx or j_t1 >= exact_left:
-                    continue
-                ref_h = max(ht, j_ht, 1.0)
-                if min(s1, j_s1) < max(s0, j_s0) - 0.35 * ref_h or abs(mid_s - 0.5 * (j_s0 + j_s1)) > 0.75 * ref_h:
-                    continue
-                gap = exact_left - j_t1
-                if best_j is None or gap < best_j[0]:
-                    best_j = (gap, j_idx, j_t1, ref_h)
-            if best_j is not None:
-                gap, j_idx, j_t1, ref_h = best_j
-                if (j_idx, idx) not in padded_pairs and 0.15 * size <= gap <= 1.5 * ref_h:
-                    leading[idx] = (j_t1 - t_shift, exact_left - t_shift)
-    return leading, trailing
+    return starts, glyf_ws, adv_ws
 
 
 def _run_oriented(
@@ -1204,8 +1159,7 @@ def _run_oriented(
     *,
     font_key: str = FONT_KEY,
     glyph_slots: Sequence[tuple[str, float, float]] | None = None,
-    leading_space: tuple[float, float] | None = None,
-    trailing_space: tuple[float, float] | None = None,
+    var_builder: _VarWidthFontBuilder | None = None,
 ) -> str:
     """Emit an invisible native text run on an unrotated raster page using its destination ``(dbx, dby, dux, duy)``."""
     x0, y0, x1, y1 = box
@@ -1230,37 +1184,25 @@ def _run_oriented(
     a, b, c, d = dbx, dby, dux, duy
     if a == 0.0 and d == 0.0:
         a = d = 0.0001
-    if glyph_slots and len(glyph_slots) >= 2:
+    if glyph_slots and len(glyph_slots) >= 2 and var_builder is not None:
         vx0, vy0 = visible_box[0], visible_box[1]
         t_shift = vx0 * dbx + vy0 * dby
-        emit_slots = list(glyph_slots)
-        if leading_space is not None:
-            emit_slots.insert(0, (" ", leading_space[0], leading_space[1]))
-        if trailing_space is not None:
-            emit_slots.append((" ", trailing_space[0], trailing_space[1]))
-        centers = [
-            math.nan if (math.isnan(gt0) or math.isnan(gt1)) else (0.5 * (gt0 + gt1) + t_shift)
-            for _, gt0, gt1 in emit_slots
-        ]
-        glyph_w = _oriented_glyph_width(emit_slots, centers, size)
-        for k, center in enumerate(centers):
-            if math.isnan(center):
-                prev_c = centers[k - 1] if k > 0 and not math.isnan(centers[k - 1]) else (t_min + 0.5 * glyph_w)
-                centers[k] = prev_c + glyph_w
-        tz = 100.0 * glyph_w / (0.5 * size)
-        starts = [center - 0.5 * glyph_w for center in centers]
+        starts, glyf_ws, adv_ws = _slot_metrics(glyph_slots, t_shift, t_min, size)
         ox = starts[0] * dbx + s_base * pux
         oy = starts[0] * dby + s_base * puy
         arr_parts: list[str] = []
-        for k, (ch, _, _) in enumerate(emit_slots):
-            hx = ch.encode("utf-16-be").hex().upper()
-            arr_parts.append(f"<{hx}>")
-            if k + 1 < len(emit_slots):
-                desired_step = starts[k + 1] - starts[k]
-                adj = 500.0 * (1.0 - desired_step / glyph_w)
-                arr_parts.append(f"{adj:.1f}")
-        tm = f"{a:g} {b:g} {c:g} {d:g} {ox:.2f} {oy:.2f}"
-        return f"BT 3 Tr /{font_key} {size:.2f} Tf {tz:.2f} Tz {tm} Tm [{' '.join(arr_parts)}] TJ ET\n"
+        for k, (ch, _, _) in enumerate(glyph_slots):
+            gw_1000 = 0 if glyf_ws[k] <= 0.0 else max(10, min(30000, int(math.floor(1000.0 * glyf_ws[k] / size))))
+            adv_1000 = max(10, min(30000, int(round(1000.0 * adv_ws[k] / size))))
+            cid = var_builder.add(ch, gw_1000, adv_1000)
+            arr_parts.append(f"<{cid:04X}>")
+            if k + 1 < len(glyph_slots):
+                actual_adv = adv_1000 * size / 1000.0
+                adj = 1000.0 * (starts[k] + actual_adv - starts[k + 1]) / size
+                if abs(adj) >= 0.005:
+                    arr_parts.append(f"{adj:.2f}")
+        tm = f"{a:g} {b:g} {c:g} {d:g} {ox:.3f} {oy:.3f}"
+        return f"BT 3 Tr /{font_key} {size:.2f} Tf 100 Tz {tm} Tm [{' '.join(arr_parts)}] TJ ET\n"
     stretch = 100.0 * span_len / (len(text) * 0.5 * size)
     ox = t_min * dbx + s_base * pux
     oy = t_min * dby + s_base * puy
@@ -1420,6 +1362,229 @@ def _build_minimal_ttf() -> bytes:
     adj = (0xB1B0AFBA - _ttf_checksum(bytes(font_bytes))) & 0xFFFFFFFF
     struct.pack_into(">I", font_bytes, head_offset + 8, adj)
     return bytes(font_bytes)
+
+
+def _build_varwidth_ttf(metrics: Sequence[tuple[int, int]]) -> bytes:
+    """Build a valid TrueType font with one box glyph per ``(glyf_width, adv_width)`` pair in 1000-unit EM space."""
+    num_glyphs = 1 + len(metrics)
+    glyf_parts: list[bytes] = []
+    offsets = [0, 0]
+    cur = 0
+    hmtx_parts = [struct.pack(">Hh", 500, 0)]
+    for gw, aw in metrics:
+        if gw <= 0:
+            offsets.append(cur)
+            hmtx_parts.append(struct.pack(">Hh", aw, 0))
+            continue
+        inset = 2 if gw >= 20 else 0
+        x_lo, x_hi = inset, gw - inset
+        dx = x_hi - x_lo
+        if inset:
+            glyph = (
+                struct.pack(">hhhhhHH", 1, x_lo, 0, x_hi, 800, 3, 0)
+                + bytes([0x21, 0x21, 0x11, 0x21])
+                + struct.pack(">hhhh", x_lo, dx, -dx, 800)
+            )
+        else:
+            glyph = (
+                struct.pack(">hhhhhHH", 1, 0, 0, gw, 800, 3, 0)
+                + bytes([0x31, 0x21, 0x11, 0x21])
+                + struct.pack(">hhh", gw, -gw, 800)
+            )
+        pad = (4 - len(glyph) % 4) % 4
+        glyph += b"\x00" * pad
+        glyf_parts.append(glyph)
+        cur += len(glyph)
+        offsets.append(cur)
+        hmtx_parts.append(struct.pack(">Hh", aw, x_lo))
+    glyf = b"".join(glyf_parts) or b"\x00\x00\x00\x00"
+    loca = struct.pack(f">{len(offsets)}I", *offsets)
+    max_gw = max((gw for gw, _ in metrics if gw > 0), default=500)
+    max_adv = max((aw for _, aw in metrics), default=500)
+    head = struct.pack(
+        ">IIIIHHqqhhhhHHhhh",
+        0x00010000,
+        0x00010000,
+        0,
+        0x5F0F3CF5,
+        0x000B,
+        1000,
+        0,
+        0,
+        0,
+        0,
+        max_gw,
+        800,
+        0,
+        8,
+        2,
+        1,  # indexToLocFormat (32-bit long offsets)
+        0,
+    )
+    hhea = struct.pack(
+        ">IhhhHhhhhhhhhhhhH",
+        0x00010000,
+        800,
+        -200,
+        0,
+        max_adv,
+        0,
+        0,
+        max_gw,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        num_glyphs,
+    )
+    hmtx = b"".join(hmtx_parts)
+    maxp = struct.pack(">IH13H", 0x00010000, num_glyphs, 4, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0)
+    cmap_sub = struct.pack(
+        ">HHHHHHHHHHHHHH",
+        4,
+        32,
+        0,
+        4,
+        4,
+        1,
+        0,
+        0x0020,
+        0xFFFF,
+        0,
+        0x0020,
+        0xFFFF,
+        (-0x001F) & 0xFFFF,
+        1,
+    ) + struct.pack(">HH", 0, 0)
+    cmap = struct.pack(">HHHHI", 0, 1, 3, 1, 12) + cmap_sub
+    post = struct.pack(">IihhIIIII", 0x00030000, 0, -100, 50, 0, 0, 0, 0, 0)
+
+    tables = sorted(
+        (
+            (b"cmap", cmap),
+            (b"glyf", glyf),
+            (b"head", head),
+            (b"hhea", hhea),
+            (b"hmtx", hmtx),
+            (b"loca", loca),
+            (b"maxp", maxp),
+            (b"post", post),
+        ),
+        key=lambda item: item[0],
+    )
+    num = len(tables)
+    entry_sel = num.bit_length() - 1
+    search_range = (1 << entry_sel) * 16
+    range_shift = num * 16 - search_range
+    header = struct.pack(">IHHHH", 0x00010000, num, search_range, entry_sel, range_shift)
+    offset = 12 + num * 16
+    records: list[bytes] = []
+    chunks: list[bytes] = []
+    head_offset = 0
+    for tag, data in tables:
+        if tag == b"head":
+            head_offset = offset
+        records.append(struct.pack(">4sIII", tag, _ttf_checksum(data), offset, len(data)))
+        padded = data + b"\x00" * ((4 - len(data) % 4) % 4)
+        chunks.append(padded)
+        offset += len(padded)
+    font_bytes = bytearray(header + b"".join(records) + b"".join(chunks))
+    adj = (0xB1B0AFBA - _ttf_checksum(bytes(font_bytes))) & 0xFFFFFFFF
+    struct.pack_into(">I", font_bytes, head_offset + 8, adj)
+    return bytes(font_bytes)
+
+
+class _VarWidthFontBuilder:
+    """Collects per-glyph ``(char, glyf_width, adv_width)`` entries for an invisible Type 0 CIDFontType2."""
+
+    def __init__(self) -> None:
+        self._metric_to_gid: dict[tuple[int, int], int] = {}
+        self._metrics: list[tuple[int, int]] = []
+        self._cid_map: dict[tuple[str, int], int] = {}
+        self._cids: list[tuple[str, int, int]] = []  # (ch, gid, adv_1000)
+
+    def can_fit(self, count: int) -> bool:
+        return len(self._cids) + count <= 65534
+
+    def add(self, ch: str, gw_1000: int, adv_1000: int) -> int:
+        metric = (gw_1000, adv_1000)
+        gid = self._metric_to_gid.get(metric)
+        if gid is None:
+            gid = len(self._metrics) + 1
+            self._metric_to_gid[metric] = gid
+            self._metrics.append(metric)
+        key = (ch, gid)
+        cid = self._cid_map.get(key)
+        if cid is None:
+            cid = len(self._cids) + 1
+            self._cid_map[key] = cid
+            self._cids.append((ch, gid, adv_1000))
+        return cid
+
+    def build_pdf_font(self, pdf: pikepdf.Pdf):
+        ttf = _build_varwidth_ttf(self._metrics)
+        max_gw = max((gw for gw, _ in self._metrics), default=500)
+        cid_to_gid = bytearray(b"\x00\x00")
+        w_list: list[int] = []
+        bf_lines: list[str] = []
+        for cid, (ch, gid, adv_1000) in enumerate(self._cids, start=1):
+            cid_to_gid.extend(struct.pack(">H", gid))
+            w_list.append(adv_1000)
+            uhex = ch.encode("utf-16-be").hex().upper()
+            bf_lines.append(f"<{cid:04X}> <{uhex}>")
+        cmap_chunks: list[str] = []
+        for i in range(0, len(bf_lines), 100):
+            block = bf_lines[i : i + 100]
+            cmap_chunks.append(f"{len(block)} beginbfchar\n" + "\n".join(block) + "\nendbfchar")
+        tounicode = (
+            "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+            "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+            "/CMapName /GlyphLessVarWidth-UCS def\n/CMapType 2 def\n"
+            "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+            + "\n".join(cmap_chunks)
+            + "\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
+        ).encode()
+        font_file = pdf.make_stream(ttf, Length1=len(ttf))
+        descriptor = pdf.make_indirect(
+            Dictionary(
+                Type=Name.FontDescriptor,
+                FontName=Name("/GlyphLessVarWidth"),
+                Flags=4,
+                FontBBox=Array([0, -200, max_gw, 800]),
+                ItalicAngle=0,
+                Ascent=800,
+                Descent=-200,
+                CapHeight=800,
+                StemV=80,
+                FontFile2=font_file,
+            )
+        )
+        descendant = pdf.make_indirect(
+            Dictionary(
+                Type=Name.Font,
+                Subtype=Name.CIDFontType2,
+                BaseFont=Name("/GlyphLessVarWidth"),
+                CIDSystemInfo=Dictionary(Registry="Adobe", Ordering="Identity", Supplement=0),
+                FontDescriptor=descriptor,
+                CIDToGIDMap=pdf.make_stream(bytes(cid_to_gid)),
+                W=Array([1, Array(w_list)]),
+                DW=500,
+            )
+        )
+        return pdf.make_indirect(
+            Dictionary(
+                Type=Name.Font,
+                Subtype=Name.Type0,
+                BaseFont=Name("/GlyphLessVarWidth"),
+                Encoding=Name("/Identity-H"),
+                DescendantFonts=Array([descendant]),
+                ToUnicode=pdf.make_stream(tounicode),
+            )
+        )
 
 
 _GLYPHLESS_TTF = _build_minimal_ttf()
