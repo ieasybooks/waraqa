@@ -1600,3 +1600,34 @@ def test_searchable_pdf_bounds_open_source_pdf_file_descriptors(tmp_path: Path):
         assert "PAGE_47" in pdf[47].get_textpage().get_text_bounded()
     finally:
         pdf.close()
+
+
+def test_split_spread_rejects_landscape_single_column_wide_lines():
+    from waraqa.book.rules import layout, split_spread
+
+    # Six full-width lines on a 1000x600 landscape page whose midpoints alternate around x=500.
+    boxes = [
+        (120, 60, 860, 90),  # cx = 490
+        (140, 110, 880, 140),  # cx = 510
+        (120, 160, 860, 190),  # cx = 490
+        (140, 210, 880, 240),  # cx = 510
+        (120, 260, 860, 290),  # cx = 490
+        (140, 310, 880, 340),  # cx = 510
+    ]
+    texts = [f"السطر رقم {i} في صفحة أفقية بعمود واحد فقط" for i in range(6)]
+    assert split_spread(boxes, 1000, 600) is None
+    res = layout(boxes, texts, 1000, 600)
+    assert res.spread is False
+    assert res.order == [0, 1, 2, 3, 4, 5]
+
+    # Genuine two-page landscape spread still splits right page then left page.
+    spread_boxes = [
+        (560, 60, 940, 90),
+        (560, 110, 940, 140),
+        (560, 160, 940, 190),
+        (60, 60, 440, 90),
+        (60, 110, 440, 140),
+        (60, 160, 440, 190),
+    ]
+    spread = split_spread(spread_boxes, 1000, 600)
+    assert spread == ([0, 1, 2], [3, 4, 5])

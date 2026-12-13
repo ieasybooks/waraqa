@@ -81,12 +81,15 @@ def split_spread(boxes: Boxes, width: float, height: float) -> tuple[list[int], 
     """Landscape scan of two pages: widest empty vertical band near the middle -> (right page, left page)."""
     if width < 1.1 * height or len(boxes) < 6:
         return None
-    cover = np.zeros(int(width) + 1, int)
+    w_int = max(1, int(width))
+    cover = np.zeros(w_int + 1, int)
     cy = [(b[1] + b[3]) / 2 for b in boxes]
     y_lo, y_hi = np.percentile(cy, 5), np.percentile(cy, 95)
     for b, c in zip(boxes, cy):
         if b[2] - b[0] < 0.6 * width and y_lo <= c <= y_hi:
-            cover[int(b[0]) : int(b[2]) + 1] += 1
+            x0 = max(0, min(w_int, int(b[0])))
+            x1 = max(0, min(w_int, int(b[2])))
+            cover[x0 : x1 + 1] += 1
     allowed = max(1, int(0.04 * len(boxes)))
     best_run, gutter, run = 0, None, 0
     for x in range(int(0.35 * width), int(0.65 * width)):
@@ -94,6 +97,14 @@ def split_spread(boxes: Boxes, width: float, height: float) -> tuple[list[int], 
         if run > best_run:
             best_run, gutter = run, x - run // 2
     if gutter is None or best_run < 0.01 * width:
+        return None
+    # Require positive evidence of separate left and right pages; wide single-column lines
+    # excluded from `cover` must never create a false central gutter.
+    left_only = sum(1 for b in boxes if b[2] <= gutter)
+    right_only = sum(1 for b in boxes if b[0] >= gutter)
+    body_crossing = sum(1 for b, c in zip(boxes, cy) if y_lo <= c <= y_hi and b[0] < gutter < b[2])
+    total_crossing = sum(1 for b in boxes if b[0] < gutter < b[2])
+    if left_only < 2 or right_only < 2 or body_crossing > allowed or total_crossing * 4 >= len(boxes):
         return None
     right = [i for i, b in enumerate(boxes) if (b[0] + b[2]) / 2 >= gutter]
     left = [i for i, b in enumerate(boxes) if (b[0] + b[2]) / 2 < gutter]
