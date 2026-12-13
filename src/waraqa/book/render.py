@@ -16,7 +16,15 @@ from html import escape
 from urllib.parse import quote
 
 from .geometry import contains_center, line_height
-from .page import Asset, Line, Page
+from .page import (
+    Asset,
+    Line,
+    Page,
+    flow_run_metadata,
+    plan_inline_assets,
+    should_emit_unanchored,
+    should_flush_on_run_change,
+)
 from .roles import OUT_OF_FLOW, Role
 from .rules import columns
 
@@ -143,7 +151,25 @@ class BookRenderer:
             if contains_center(a.box, x.box)
         }
         caption_of = {i: k for k, a in enumerate(p.assets) for i in a.caption_lines}
-        pending = sorted(range(len(p.assets)), key=lambda k: p.assets[k].box[1])
+        anchored, unanchored = plan_inline_assets(
+            p.order,
+            lines,
+            p.assets,
+            anchor_asset=lambda a: a.label in ("table", "picture") and not a.text,
+        )
+        emitted_assets: set[int] = set()
+        flow_indices = [
+            i
+            for i in p.order
+            if i not in in_asset
+            and i not in caption_of
+            and lines[i].role not in OUT_OF_FLOW
+            and lines[i].role not in (Role.MARGINALIA, Role.FOOTNOTE, Role.MATN)
+        ]
+        line_to_run, run_bounds = flow_run_metadata(p.order, lines, flow_indices)
+        flow_pos = {idx: pos for pos, idx in enumerate(flow_indices)}
+        flow_boxes = [lines[idx].box for idx in flow_indices]
+        prev_run: int | None = None
         done: set[int] = set()
 
         def flush() -> None:
@@ -163,7 +189,20 @@ class BookRenderer:
                 out.append(f"<pre>{escape(chr(10).join(code))}</pre>")
                 code.clear()
 
+        def emit_asset(k: int) -> None:
+            if k in emitted_assets:
+                return
+            emitted_assets.add(k)
+            if self._flow.matn:
+                out.extend(self._flush_matn())
+            close_code()
+            flush()
+            out.append(_asset_html(p.assets[k], lines))
+
         for i in p.order:
+            if i in anchored:
+                for k in anchored[i]:
+                    emit_asset(k)
             line = lines[i]
             if i in done or i in in_asset or i in caption_of or line.role in OUT_OF_FLOW:
                 continue
@@ -186,10 +225,18 @@ class BookRenderer:
             if self._flow.matn:
                 out.extend(self._flush_matn())
 
-            while pending and p.assets[pending[0]].box[1] < line.box[1]:
-                close_code()
-                flush()
-                out.append(_asset_html(p.assets[pending.pop(0)], lines))
+            curr_run = line_to_run[i]
+            if prev_run is not None and curr_run != prev_run:
+                for k in unanchored:
+                    if k not in emitted_assets and should_flush_on_run_change(
+                        p.assets[k], run_bounds[prev_run], run_bounds[curr_run]
+                    ):
+                        emit_asset(k)
+            prev_run = curr_run
+            future_boxes = flow_boxes[flow_pos[i] + 1 :]
+            for k in unanchored:
+                if k not in emitted_assets and should_emit_unanchored(p.assets[k], line, future_boxes):
+                    emit_asset(k)
             if line.role == Role.CODE:
                 flush()
                 code.append(line.text)
@@ -220,9 +267,12 @@ class BookRenderer:
         close_code()
         if self._flow.matn:
             out.extend(self._flush_matn())
-        if pending:
+        remaining = [
+            k for k in sorted(range(len(p.assets)), key=lambda idx: p.assets[idx].box[1]) if k not in emitted_assets
+        ]
+        if remaining:
             flush()
-            out.extend(_asset_html(p.assets[k], lines) for k in pending)
+            out.extend(_asset_html(p.assets[k], lines) for k in remaining)
         elif not self._flow.para:
             out.extend(self._flow.margins)
             out.extend(self._flow.notes)

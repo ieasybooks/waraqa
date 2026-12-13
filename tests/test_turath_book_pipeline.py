@@ -2344,3 +2344,62 @@ def test_nested_form_xobject_inherits_parent_resources_for_stripping(tmp_path: P
         txt = pdf[0].get_textpage().get_text_bounded()
         assert "SCAN" in txt
         assert "STALE" not in txt
+
+
+def test_inline_table_respects_multicolumn_and_spread_reading_order():
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+    from waraqa.book.render import BookRenderer
+
+    # 1. Anchored table inside left column of a two-column page
+    lines = [
+        Line((500, 100, 900, 120), "R1", ""),
+        Line((500, 300, 900, 320), "R2", ""),
+        Line((500, 500, 900, 520), "R3", ""),
+        Line((40, 100, 400, 120), "L1", ""),
+        Line((40, 200, 400, 220), "L2", ""),
+        Line((40, 290, 400, 320), "T", "", Role.TABLE),
+        Line((40, 480, 400, 500), "L3", ""),
+    ]
+    tbl = Asset("table", (30, 260, 410, 340), "t.png", 1.0, cells=[["CELL"]])
+    page = Page("p0001", 1000, 900, lines, list(range(7)), [], [tbl])
+    assert page.text.splitlines() == ["R1", "R2", "R3", "L1", "L2", "CELL", "L3"]
+
+    # HTML renderer must also keep the table in the left column between L2 and L3.
+    html = BookRenderer().render([page])[0]
+    assert html.index("R3") < html.index("L2") < html.index("<td>CELL</td>") < html.index("L3")
+
+    # 2. Unanchored left-column table (no Role.TABLE lines inside box)
+    unanchored_lines = [line for line in lines if line.role != Role.TABLE]
+    unanchored_page = Page("p0002", 1000, 900, unanchored_lines, list(range(6)), [], [tbl])
+    assert unanchored_page.text.splitlines() == ["R1", "R2", "R3", "L1", "L2", "CELL", "L3"]
+
+    # 3. Unanchored right-column bottom table stays after R3 and before L1
+    right_bottom_tbl = Asset("table", (490, 560, 910, 640), "rb.png", 1.0, cells=[["RCELL"]])
+    rb_page = Page("p0003", 1000, 900, unanchored_lines, list(range(6)), [], [right_bottom_tbl])
+    assert rb_page.text.splitlines() == ["R1", "R2", "R3", "RCELL", "L1", "L2", "L3"]
+
+    # 4. Full build_page() on a two-page landscape spread with a left-page table
+    class _NoCouplets:
+        def pairs(self, *_args):
+            return []
+
+    boxes = [
+        (650, 100, 1100, 140),
+        (650, 300, 1100, 340),
+        (650, 500, 1100, 540),
+        (40, 100, 500, 140),
+        (40, 200, 500, 240),
+        (40, 290, 500, 320),
+        (40, 480, 500, 520),
+    ]
+    texts = ["R1", "R2", "R3", "L1", "L2", "CELL", "L3"]
+    spread = build_page(
+        "p1",
+        Image.new("L", (1200, 800), 255),
+        Detections(boxes, texts, texts, set(), [Region("table", (30, 260, 510, 340), score=0.9)]),
+        _NoCouplets(),
+    ).page
+    assert spread.text.splitlines() == ["R1", "R2", "R3", "L1", "L2", "CELL", "L3"]

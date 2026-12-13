@@ -2,10 +2,100 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from .geometry import contains_center
 from .roles import OUT_OF_FLOW, Role
+
+
+def _x_overlaps(a: Sequence[float], b: Sequence[float]) -> bool:
+    return min(a[2], b[2]) > max(a[0], b[0])
+
+
+def plan_inline_assets(
+    order: Sequence[int],
+    lines: Sequence[Line],
+    assets: Sequence[Asset],
+    *,
+    anchor_asset: Callable[[Asset], bool] | None = None,
+) -> tuple[dict[int, list[int]], list[int]]:
+    """Anchor assets to their first contained line in reading order, leaving others unanchored."""
+    anchored: dict[int, list[int]] = {}
+    unanchored: list[int] = []
+    for k in sorted(range(len(assets)), key=lambda idx: assets[idx].box[1]):
+        asset = assets[k]
+        first_line: int | None = None
+        if anchor_asset is None or anchor_asset(asset):
+            for i in order:
+                if contains_center(asset.box, lines[i].box):
+                    first_line = i
+                    break
+        if first_line is not None:
+            anchored.setdefault(first_line, []).append(k)
+        else:
+            unanchored.append(k)
+    return anchored, unanchored
+
+
+def flow_run_metadata(
+    order: Sequence[int],
+    lines: Sequence[Line],
+    flow_indices: Sequence[int],
+) -> tuple[dict[int, int], list[tuple[int, int, int]]]:
+    """Group flowing line indices into monotonic-y runs returning ``(line_to_run, run_bounds)``.
+
+    Each element in ``run_bounds`` is ``(min_x0, min_y0, max_x2)`` for that run.
+    """
+    line_to_run: dict[int, int] = {}
+    runs: list[list[int]] = []
+    prev_y0: int | None = None
+    prev_h = 0
+    for i in flow_indices:
+        box = lines[i].box
+        if not runs or (prev_y0 is not None and box[1] < prev_y0 - 0.5 * max(prev_h, 1)):
+            runs.append([i])
+        else:
+            runs[-1].append(i)
+        line_to_run[i] = len(runs) - 1
+        prev_y0 = box[1]
+        prev_h = max(box[3] - box[1], 1)
+    bounds = [
+        (
+            min(lines[idx].box[0] for idx in run),
+            min(lines[idx].box[1] for idx in run),
+            max(lines[idx].box[2] for idx in run),
+        )
+        for run in runs
+    ]
+    return line_to_run, bounds
+
+
+def should_emit_unanchored(
+    asset: Asset,
+    line: Line,
+    remaining_boxes: Sequence[tuple[int, int, int, int]],
+) -> bool:
+    """Return True when an unanchored asset belongs immediately before ``line`` in reading order."""
+    if asset.box[1] >= line.box[1]:
+        return False
+    if _x_overlaps(asset.box, line.box):
+        return True
+    return not any(_x_overlaps(asset.box, future) and not _x_overlaps(future, line.box) for future in remaining_boxes)
+
+
+def should_flush_on_run_change(
+    asset: Asset,
+    prev_bounds: tuple[int, int, int],
+    curr_bounds: tuple[int, int, int],
+) -> bool:
+    """Return True when an unanchored asset belongs at the bottom of the finishing column/run."""
+    prev_x0, prev_y0, prev_x2 = prev_bounds
+    curr_x0, _, curr_x2 = curr_bounds
+    overlaps_prev = min(asset.box[2], prev_x2) > max(asset.box[0], prev_x0)
+    overlaps_curr = min(asset.box[2], curr_x2) > max(asset.box[0], curr_x0)
+    return overlaps_prev and not overlaps_curr and asset.box[1] >= prev_y0
 
 
 @dataclass
@@ -83,29 +173,55 @@ class Page:
         done: set[int] = set()
         out: list[str] = []
         skip = (OUT_OF_FLOW - {Role.HEADER, Role.PAGE_NUMBER}) if include_headers else OUT_OF_FLOW
-        pending_tables = sorted(
-            (a for a in self.assets if a.label == "table" and any(c.strip() for row in a.cells for c in row)),
-            key=lambda a: a.box[1],
-        )
+        tables = [a for a in self.assets if a.label == "table" and any(c.strip() for row in a.cells for c in row)]
+        anchored, unanchored = plan_inline_assets(order, self.lines, tables)
+        emitted: set[int] = set()
+        flow_indices = [
+            i
+            for i in order
+            if self.lines[i].role not in skip
+            and self.lines[i].role not in (Role.HEADER, Role.MATN, Role.MARGINALIA, Role.FOOTNOTE, Role.PAGE_NUMBER)
+            and self.lines[i].text.strip()
+        ]
+        line_to_run, run_bounds = flow_run_metadata(order, self.lines, flow_indices)
+        flow_pos = {idx: pos for pos, idx in enumerate(flow_indices)}
+        flow_boxes = [self.lines[idx].box for idx in flow_indices]
+        prev_run: int | None = None
 
-        def _emit_table(asset: Asset) -> None:
-            for row in asset.cells:
+        def _emit_table(k: int) -> None:
+            if k in emitted:
+                return
+            emitted.add(k)
+            for row in tables[k].cells:
                 joined = " | ".join(cell.strip() for cell in row if cell.strip())
                 if joined:
                     out.append(joined)
 
         for i in order:
+            if i in anchored:
+                for k in anchored[i]:
+                    _emit_table(k)
             if i in done:
                 continue
             line = self.lines[i]
             if line.role in skip or not line.text.strip():
                 continue
             if line.role in (Role.MARGINALIA, Role.FOOTNOTE, Role.PAGE_NUMBER):
-                while pending_tables:
-                    _emit_table(pending_tables.pop(0))
+                for k in sorted(range(len(tables)), key=lambda idx: tables[idx].box[1]):
+                    _emit_table(k)
             elif line.role not in (Role.HEADER, Role.MATN):
-                while pending_tables and pending_tables[0].box[1] < line.box[1]:
-                    _emit_table(pending_tables.pop(0))
+                curr_run = line_to_run[i]
+                if prev_run is not None and curr_run != prev_run:
+                    for k in unanchored:
+                        if k not in emitted and should_flush_on_run_change(
+                            tables[k], run_bounds[prev_run], run_bounds[curr_run]
+                        ):
+                            _emit_table(k)
+                prev_run = curr_run
+                future_boxes = flow_boxes[flow_pos[i] + 1 :]
+                for k in unanchored:
+                    if k not in emitted and should_emit_unanchored(tables[k], line, future_boxes):
+                        _emit_table(k)
             if line.role == Role.POETRY and i in partner:
                 b = partner[i]
                 done |= {i, b}
@@ -113,8 +229,8 @@ class Page:
             else:
                 done.add(i)
                 out.append(line.text.strip())
-        while pending_tables:
-            _emit_table(pending_tables.pop(0))
+        for k in sorted(range(len(tables)), key=lambda idx: tables[idx].box[1]):
+            _emit_table(k)
         return "\n".join(out)
 
     def parts(self) -> dict[str, Any]:
