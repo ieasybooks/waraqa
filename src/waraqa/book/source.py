@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ctypes
-import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -311,12 +310,9 @@ def _is_scan(page: pdfium.PdfPage, page_area: float) -> bool:
     return _rect_union_area(rects) >= 0.8 * page_area
 
 
-_PAGE_TOKEN_RE = re.compile(r"[0-9]+")
-
-
 def _parse_page_num(token: str, raw: str) -> int:
     tok = token.strip()
-    if not _PAGE_TOKEN_RE.fullmatch(tok):
+    if not tok.isdecimal():
         raise ValueError(f"bad page range: {raw!r}")
     return int(tok)
 

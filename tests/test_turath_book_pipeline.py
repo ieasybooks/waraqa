@@ -2186,9 +2186,14 @@ def test_empty_and_malformed_page_selections_are_rejected(tmp_path: Path):
         _make_pdf_page(doc, 300, 400)
         doc.save(src_pdf)
 
-    for bad in ("", "   ", ",,,", "1,,3", ",2", "1,", "1_0", "+5", "1-+3", "1-", "-2", "1-2-3"):
+    for bad in ("", "   ", ",,,", "1,,3", ",2", "1,", "1_0", "+5", "1-+3", "1-", "-2", "1-2-3", "3--4", "0-0"):
         with pytest.raises(ValueError):
             parse_page_range(bad)
+
+    # Arabic-Indic and Persian decimal digits must remain accepted.
+    assert parse_page_range("١-٣,٥") == [1, 2, 3, 5]
+    assert parse_page_range("۱-۳,۵") == [1, 2, 3, 5]
+    assert parse_page_range("01,002, 3 - 4") == [1, 2, 3, 4]
 
     import argparse
 
