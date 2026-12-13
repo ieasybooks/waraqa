@@ -2503,3 +2503,28 @@ def test_16bit_grayscale_in_analyze_page_and_big_endian_to_gray():
     be = np.array([[4000, 60000]], dtype=">u2")
     assert to_gray(le).tolist() == [[16, 233]]
     assert to_gray(be).tolist() == [[16, 233]]
+
+
+def test_epub_spine_strips_fragment_before_percent_decoding(tmp_path: Path):
+    import zipfile
+
+    from data.align_books import extract_digital_text
+
+    epub = tmp_path / "book.epub"
+    with zipfile.ZipFile(epub, "w") as z:
+        z.writestr(
+            "META-INF/container.xml",
+            '<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>',
+        )
+        z.writestr(
+            "content.opf",
+            "<package><manifest>"
+            '<item id="1" href="part%231.xhtml#top" media-type="application/xhtml+xml"/>'
+            '<item id="2" href="part2.xhtml" media-type="application/xhtml+xml"/>'
+            '</manifest><spine><itemref idref="1"/><itemref idref="2"/></spine></package>',
+        )
+        z.writestr("part#1.xhtml", "<p>الأول</p>")
+        z.writestr("part2.xhtml", "<p>الثاني</p>")
+    text = extract_digital_text(epub)
+    assert "الأول" in text and "الثاني" in text
+    assert text.index("الأول") < text.index("الثاني")

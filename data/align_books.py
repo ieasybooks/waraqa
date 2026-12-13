@@ -192,7 +192,7 @@ def _epub_spine_files(z: zipfile.ZipFile) -> list[str]:
                 manifest: dict[str, tuple[str, str]] = {}
                 for el in opf.iter():
                     if el.tag.endswith("item") and "id" in el.attrib and "href" in el.attrib:
-                        href = unquote(el.attrib["href"]).split("#", 1)[0]
+                        href = unquote(el.attrib["href"].split("#", 1)[0])
                         rel = posixpath.normpath(posixpath.join(opf_dir, href)) if opf_dir else posixpath.normpath(href)
                         manifest[el.attrib["id"]] = (rel, el.attrib.get("properties", ""))
                 ordered: list[str] = []
