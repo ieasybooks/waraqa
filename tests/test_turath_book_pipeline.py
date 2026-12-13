@@ -6215,3 +6215,73 @@ def test_aligned_span_overlap_preserves_scanned_digits_in_native_gaps(tmp_path):
         )
         is False
     )
+
+
+def test_dense_smaller_body_lines_do_not_restore_duplicate_ocr_on_large_thin_headings(tmp_path):
+    from contextlib import closing
+
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.page import Line, Page
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    font_path = "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
+    image = Image.new("L", (1200, 1800), 255)
+    draw = ImageDraw.Draw(image)
+    body_ys = [175, 220, 265, 310, 355, 400, 445, 490, 535]
+    for y in body_ys:
+        draw.text((75, 3 * y), "A REAL SCANNED LINE", 0, font=ImageFont.truetype(font_path, 44))
+
+    for hidden in (False, True):
+        src_pdf = tmp_path / f"dense_thin_{hidden}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            pg = pdf.add_blank_page(page_size=(400, 600))
+            img = pdf.make_stream(
+                image.tobytes(),
+                Type=Name.XObject,
+                Subtype=Name.Image,
+                ColorSpace=Name.DeviceGray,
+                BitsPerComponent=8,
+                Width=1200,
+                Height=1800,
+            )
+            pg.Resources = Dictionary(
+                XObject=Dictionary(Im=img),
+                Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+            )
+            ops = (
+                "q 400 0 0 600 0 0 cm /Im Do Q "
+                "q 0 g BT /F1 48 Tf 120 545 Td (I I I) Tj ET Q "
+                "q 0 g BT /F1 48 Tf 120 470 Td (I I) Tj ET Q "
+            )
+            if hidden:
+                ops += "q 1 g BT /F1 12 Tf 25 460 Td (HIDDEN OCR) Tj ET Q"
+            pg.Contents = pdf.make_stream(ops.encode())
+            pdf.save(src_pdf)
+
+        item = next(iter_pages(src_pdf))
+        assert item.source is not None and item.source.has_text is False
+        # Nine small 42px scanned body lines pull the page-median OCR strip down to ~7.5pt,
+        # while the two large 48pt headings ('I I I', 'I I') remain ~130px tall.
+        lines = [
+            Line((316, 43, 532, 179), "١١١", "١١١"),
+            Line((323, 255, 450, 373), "١١", "١١"),
+        ]
+        for y in body_ys:
+            top = int(round(y * item.source.scale))
+            lines.append(Line((66, top, 523, top + 42), "A REAL SCANNED LINE", "A REAL SCANNED LINE"))
+        page = Page("p1", *item.image.size, lines, list(range(len(lines))), [], [], source=item.source)
+        out_pdf = tmp_path / f"dense_thin_out_{hidden}.pdf"
+        assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+        with closing(pdfium.PdfDocument(src_pdf)) as sdoc, closing(pdfium.PdfDocument(out_pdf)) as odoc:
+            src_arr = np.asarray(sdoc[0].render(scale=item.source.scale).to_pil().convert("RGB"))
+            out_arr = np.asarray(odoc[0].render(scale=item.source.scale).to_pil().convert("RGB"))
+            extracted = odoc[0].get_textpage().get_text_bounded()
+        assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0, hidden
+        assert "I I I" in extracted and "I I" in extracted and "A REAL SCANNED LINE" in extracted, (hidden, extracted)
+        assert "١١١" not in extracted and "١١" not in extracted, (hidden, extracted)

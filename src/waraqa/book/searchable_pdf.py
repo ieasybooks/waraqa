@@ -954,7 +954,9 @@ def _overlaps_visible_text(
                 merged.append((a, b, c0, c1))
         span = merged[-1][1] - merged[0][0]
         max_gap = max((nxt[0] - prv[1] for prv, nxt in zip(merged, merged[1:])), default=0.0)
-        if span >= 0.65 * line_len and max_gap <= 1.2 * line_ht + 2.0 * pad:
+        native_hts = sorted(c1 - c0 for _, _, c0, c1 in aligned)
+        ref_ht = max(line_ht, native_hts[len(native_hts) // 2])
+        if span >= 0.65 * line_len and max_gap <= 1.2 * ref_ht:
             if gap_has_ink is not None:
                 for prv, nxt in zip(merged, merged[1:]):
                     if nxt[0] - prv[1] > 2.0:
