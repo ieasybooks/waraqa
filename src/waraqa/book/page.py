@@ -118,6 +118,7 @@ def flow_run_section_end_ys(
     page_width: int = 0,
     page_height: int = 0,
     line_sides: Sequence[int] | None = None,
+    unanchored_assets: Sequence[tuple[int, tuple[int, int, int, int]]] = (),
 ) -> list[int | None]:
     """Return the vertical section end ``y0`` (next section heading) for each flow run, per spread side."""
     n_runs = len(run_bounds)
@@ -128,11 +129,11 @@ def flow_run_section_end_ys(
         run_y2[r] = max(run_y2[r], lines[i].box[3])
         run_members[r].append(i)
 
-    run_groups: list[list[int]]
+    run_groups: list[tuple[int, list[int]]]
     if line_sides is not None:
         side0 = [r for r in range(n_runs) if run_members[r] and line_sides[run_members[r][0]] == 0]
         side1 = [r for r in range(n_runs) if run_members[r] and line_sides[run_members[r][0]] != 0]
-        run_groups = [g for g in (side0, side1) if g]
+        run_groups = [(side, g) for side, g in ((0, side0), (1, side1)) if g]
     elif page_width > 0 and page_height > 0 and lines:
         from .rules import split_spread
 
@@ -141,23 +142,26 @@ def flow_run_section_end_ys(
             right_set = set(spread[0])
             side0 = [r for r in range(n_runs) if run_members[r] and run_members[r][0] in right_set]
             side1 = [r for r in range(n_runs) if run_members[r] and run_members[r][0] not in right_set]
-            run_groups = [g for g in (side0, side1) if g]
+            run_groups = [(side, g) for side, g in ((0, side0), (1, side1)) if g]
         else:
-            run_groups = [list(range(n_runs))]
+            run_groups = [(0, list(range(n_runs)))]
     else:
-        run_groups = [list(range(n_runs))]
+        run_groups = [(0, list(range(n_runs)))]
 
     end_ys: list[int | None] = [None] * n_runs
-    for group in run_groups:
+    for side, group in run_groups:
+        side_asset_boxes = [box for a_side, box in unanchored_assets if a_side == side]
         section_starts = [0]
         for pos in range(1, len(group)):
             r_idx = group[pos]
             if not run_is_heading[r_idx]:
                 continue
             prev_r = group[pos - 1]
-            if run_is_heading[prev_r] and section_starts[-1] == pos - 1:
-                continue
             hy = run_bounds[r_idx][1]
+            if run_is_heading[prev_r] and section_starts[-1] == pos - 1:
+                has_intervening_asset = any(run_y2[prev_r] <= 0.5 * (ab[1] + ab[3]) <= hy for ab in side_asset_boxes)
+                if not has_intervening_asset:
+                    continue
             if all(run_y2[group[j]] <= hy for j in range(pos)) and all(
                 run_bounds[group[j]][1] >= hy for j in range(pos + 1, len(group))
             ):
@@ -193,6 +197,8 @@ def should_flush_on_run_change(
     future_bounds: Sequence[tuple[int, int, int]] = (),
 ) -> bool:
     """Return True when an unanchored asset belongs at the bottom of the finishing column/run."""
+    if prev_section_end_y is not None and curr_bounds[1] >= prev_section_end_y:
+        return asset.box[1] < prev_section_end_y
     if prev_is_heading:
         return False
     if prev_section_end_y is not None and asset.box[1] >= prev_section_end_y:
@@ -309,6 +315,7 @@ class Page:
             page_width=self.width,
             page_height=self.height,
             line_sides=line_sides,
+            unanchored_assets=[(table_sides[k], tables[k].box) for k in unanchored],
         )
         flow_pos = {idx: pos for pos, idx in enumerate(flow_indices)}
         flow_boxes = [self.lines[idx].box for idx in flow_indices]

@@ -182,6 +182,7 @@ class BookRenderer:
             page_width=p.width,
             page_height=p.height,
             line_sides=line_sides,
+            unanchored_assets=[(asset_sides[k], p.assets[k].box) for k in unanchored],
         )
         flow_pos = {idx: pos for pos, idx in enumerate(flow_indices)}
         flow_boxes = [lines[idx].box for idx in flow_indices]

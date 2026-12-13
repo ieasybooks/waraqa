@@ -3914,3 +3914,59 @@ def test_unanchored_spread_assets_stay_on_their_own_leaf():
             f1 = html.index("<figure>", f0 + 1)
             assert html.index("RIGHT920") < f0 < html.index("LEFT115")
             assert html.index("LEFT115") < f1 < html.index("LEFT295")
+
+
+def test_unanchored_asset_between_narrow_centered_headings_stays_in_its_section():
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+    from waraqa.book.render import BookRenderer
+
+    class _NoCouplets:
+        def pairs(self, *_a):
+            return []
+
+    for spread in (False, True):
+        shift = 1200 if spread else 0
+        size = (2400 if spread else 1200, 1600)
+        for label in ("table", "picture"):
+            boxes: list[tuple[int, int, int, int]] = []
+            texts: list[str] = []
+            regions: list[Region] = []
+            for k, y0 in enumerate((455, 625)):
+                box = (shift + 530, y0, shift + 660, y0 + 45)
+                boxes.append(box)
+                texts.append(f"HEAD{k}")
+                regions.append(Region("section_header", box, score=0.9))
+            for x, tag in ((680, "R"), (40, "L")):
+                for y in (745, 840, 980):
+                    boxes.append((shift + x, y, shift + x + 450, y + 40))
+                    texts.append(f"{tag}1-{y}")
+            if spread:
+                for y in (145, 240, 380, 780, 910):
+                    boxes.append((70, y, 1050, y + 40))
+                    texts.append(f"NEXT-{y}")
+            for y in (535, 685):
+                regions.append(Region(label, (shift + 678, y - 3, shift + 1100, y + 43), score=0.9))
+
+            pg = build_page(
+                "p1",
+                Image.new("L", size, 255),
+                Detections(boxes, texts, texts, set(), regions),
+                _NoCouplets(),
+            ).page
+            if label == "table":
+                for i, a in enumerate(pg.assets):
+                    a.cells = [[f"CELL{i}"]]
+                tokens = pg.text.split()
+                assert tokens.index("HEAD0") < tokens.index("CELL0") < tokens.index("HEAD1") < tokens.index("CELL1")
+                assert tokens.index("CELL1") < tokens.index("R1-745")
+            html = BookRenderer().render([pg])[0]
+            if label == "table":
+                assert html.index("HEAD0") < html.index("CELL0") < html.index("HEAD1") < html.index("CELL1")
+                assert html.index("CELL1") < html.index("R1-745")
+            else:
+                f0 = html.index("<figure>")
+                f1 = html.index("<figure>", f0 + 1)
+                assert html.index("HEAD0") < f0 < html.index("HEAD1") < f1 < html.index("R1-745")
