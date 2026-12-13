@@ -6886,3 +6886,70 @@ def test_area_overlap_shortcut_requires_unpadded_overlap_and_blank_intervening_g
             assert "AZ_DUP" not in extracted, (mode, extracted)
         else:
             assert "8" in extracted, (mode, extracted)
+
+
+def test_gap_ink_checker_caps_render_scale_on_large_pages(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    factor = 16
+    img = Image.new("L", (400, 600), 255)
+    ImageDraw.Draw(img).text((25, 200), "REAL SCAN", 0, font=ImageFont.load_default(size=36))
+    src_pdf = tmp_path / "large_page.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        pg = pdf.add_blank_page(page_size=(400 * factor, 600 * factor))
+        im_stream = pdf.make_stream(
+            img.tobytes(),
+            Type=Name.XObject,
+            Subtype=Name.Image,
+            ColorSpace=Name.DeviceGray,
+            BitsPerComponent=8,
+            Width=400,
+            Height=600,
+        )
+        pg.Resources = Dictionary(
+            XObject=Dictionary(Im=im_stream),
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+        )
+        ops = (
+            f"q {factor} 0 0 {factor} 0 0 cm "
+            "q 400 0 0 600 0 0 cm /Im Do Q "
+            "q 0 g BT /F1 48 Tf 120 545 Td (I I I) Tj ET Q Q"
+        )
+        pg.Contents = pdf.make_stream(ops.encode())
+        pdf.save(src_pdf)
+
+    item = next(iter_pages(src_pdf))
+    assert item.source is not None and item.source.scan
+    sc = item.source.scale
+    line_i = Line(tuple(int(round(c * sc * factor)) for c in (114, 14, 194, 64)), "111", "111")
+    line_scan = Line(tuple(int(round(c * sc * factor)) for c in (20, 193, 270, 243)), "REAL SCAN", "REAL SCAN")
+    page = Page("p1", *item.image.size, [line_i, line_scan], [0, 1], [], [], source=item.source)
+
+    orig_render = pdfium.PdfPage.render
+    seen_dims: list[tuple[int, int]] = []
+
+    def _guarded_render(self, *args, **kwargs):
+        scale = float(kwargs.get("scale", args[0] if args else 1.0))
+        pw, ph = self.get_size()
+        rw, rh = int(round(pw * scale)), int(round(ph * scale))
+        seen_dims.append((rw, rh))
+        if max(rw, rh) > 2400:
+            raise MemoryError(f"uncapped render requested {rw}x{rh} px")
+        return orig_render(self, *args, **kwargs)
+
+    monkeypatch.setattr(pdfium.PdfPage, "render", _guarded_render)
+
+    out_pdf = tmp_path / "large_page_out.pdf"
+    assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+    assert seen_dims and all(max(w, h) <= 2201 for w, h in seen_dims), seen_dims
+    with closing(pdfium.PdfDocument(out_pdf)) as doc:
+        extracted = doc[0].get_textpage().get_text_bounded()
+    assert "I I I" in extracted and "REAL SCAN" in extracted and "111" not in extracted, extracted

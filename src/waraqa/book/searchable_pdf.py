@@ -835,7 +835,6 @@ def _make_gap_ink_checker(
     def _has_ink(gap_rect: tuple[float, float, float, float], horizontal: bool) -> bool:
         import numpy as np
 
-        render_scale = 2.0
         gray = cache.get("gray")
         if gray is None:
             import pypdfium2 as pdfium
@@ -844,28 +843,35 @@ def _make_gap_ink_checker(
             doc = pdfium.PdfDocument(pdf_path)
             try:
                 pg = doc[page_index]
+                vw, vh = pg.get_size()
+                render_scale = min(2.0, 2200.0 / max(1.0, float(vw), float(vh)))
                 # Remove top-level native text objects so overhanging stems/serifs do not trigger false ink.
                 for idx in range(pdfium_c.FPDFPage_CountObjects(pg) - 1, -1, -1):
                     obj = pdfium_c.FPDFPage_GetObject(pg, idx)
                     if pdfium_c.FPDFPageObj_GetType(obj) == pdfium_c.FPDF_PAGEOBJ_TEXT:
                         pdfium_c.FPDFPage_RemoveObject(pg, obj)
                         pdfium_c.FPDFPageObj_Destroy(obj)
-                gray = np.asarray(pg.render(scale=render_scale).to_pil().convert("L"), dtype=np.int16)
+                gray = np.asarray(
+                    pg.render(scale=render_scale, grayscale=True).to_pil().convert("L"),
+                    dtype=np.uint8,
+                )
             finally:
                 doc.close()
             cache["gray"] = gray
+            cache["scale"] = render_scale
 
         assert isinstance(gray, np.ndarray)
+        render_scale = float(cache["scale"])  # type: ignore[arg-type]
         h_img, w_img = gray.shape
         vx0, vy0, vx1, vy1 = _user_rect_to_view_box(gap_rect, visible_box, pdf_rotation)
         view_horiz = horizontal if pdf_rotation in (0, 180) else not horizontal
         if view_horiz:
             span = vx1 - vx0
-            inset = min(1.5, 0.15 * span)
+            inset = min(3.0 / max(render_scale, 1e-6), 0.15 * span)
             vx0, vx1 = vx0 + inset, vx1 - inset
         else:
             span = vy1 - vy0
-            inset = min(1.5, 0.15 * span)
+            inset = min(3.0 / max(render_scale, 1e-6), 0.15 * span)
             vy0, vy1 = vy0 + inset, vy1 - inset
         px0 = max(0, min(w_img, int(round(vx0 * render_scale))))
         py0 = max(0, min(h_img, int(round(vy0 * render_scale))))
@@ -873,19 +879,19 @@ def _make_gap_ink_checker(
         py1 = max(py0, min(h_img, int(round(vy1 * render_scale))))
         if px1 - px0 < 2 or py1 - py0 < 2:
             return False
-        patch = gray[py0:py1, px0:px1]
+        patch = gray[py0:py1, px0:px1].astype(np.int16)
         pad_px = max(4, int(round(4.0 * render_scale)))
         borders: list[np.ndarray] = []
         if view_horiz:
             if py0 > 0:
-                borders.append(gray[max(0, py0 - pad_px) : py0, px0:px1].ravel())
+                borders.append(gray[max(0, py0 - pad_px) : py0, px0:px1].astype(np.int16).ravel())
             if py1 < h_img:
-                borders.append(gray[py1 : min(h_img, py1 + pad_px), px0:px1].ravel())
+                borders.append(gray[py1 : min(h_img, py1 + pad_px), px0:px1].astype(np.int16).ravel())
         else:
             if px0 > 0:
-                borders.append(gray[py0:py1, max(0, px0 - pad_px) : px0].ravel())
+                borders.append(gray[py0:py1, max(0, px0 - pad_px) : px0].astype(np.int16).ravel())
             if px1 < w_img:
-                borders.append(gray[py0:py1, px1 : min(w_img, px1 + pad_px)].ravel())
+                borders.append(gray[py0:py1, px1 : min(w_img, px1 + pad_px)].astype(np.int16).ravel())
         bg = float(np.median(np.concatenate(borders))) if borders else float(np.percentile(patch, 90))
         ink = (patch < bg - 40.0) if bg >= 128.0 else (patch > bg + 40.0)
         ink_count = int(ink.sum())
