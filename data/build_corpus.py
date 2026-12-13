@@ -15,9 +15,12 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import random
 import re
 import sys
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pyarrow.parquet as pq
@@ -32,6 +35,114 @@ from waraqa.alphabet import DEFAULT_ALPHABET, normalize_label, strip_diacritics 
 ALLOWED = set(DEFAULT_ALPHABET)
 ARABIC_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
 MULTI_SPACE = re.compile(r"\s+")
+NON_WORD_RE = re.compile(r"[^\w\u0600-\u06FF]+")
+ARABIC_FOLD = str.maketrans("أإآٱىة٠١٢٣٤٥٦٧٨٩", "اااويه0123456789")
+
+
+def _norm_eval_words(text: str) -> list[str]:
+    cleaned = strip_diacritics(normalize_label(text)).replace("ـ", "").translate(ARABIC_FOLD).lower()
+    cleaned = NON_WORD_RE.sub(" ", cleaned).strip()
+    return [w for w in cleaned.split() if w]
+
+
+def _word_ngrams(words: list[str], n: int = 5) -> set[tuple[str, ...]]:
+    if len(words) < n:
+        return set()
+    return {tuple(words[i : i + n]) for i in range(len(words) - n + 1)}
+
+
+@dataclass
+class BenchmarkExclusionIndex:
+    """Normalized n-gram and short-line index for excluding held-out eval benchmarks from training corpora."""
+
+    ngram_size: int = 5
+    ngrams: set[tuple[str, ...]] = field(default_factory=set)
+    short_lines: set[str] = field(default_factory=set)
+    eval_dirs: list[str] = field(default_factory=list)
+    indexed_files: int = 0
+
+    @classmethod
+    def from_eval_dirs(
+        cls,
+        eval_dirs: Sequence[Path],
+        *,
+        ngram_size: int = 5,
+    ) -> BenchmarkExclusionIndex:
+        idx = cls(ngram_size=ngram_size)
+        seen_files: set[Path] = set()
+        for raw_dir in eval_dirs:
+            root = Path(raw_dir)
+            if not root.exists():
+                continue
+            idx.eval_dirs.append(str(root))
+            for txt_path in sorted(root.rglob("*.txt")):
+                resolved = txt_path.resolve(strict=False)
+                if resolved in seen_files:
+                    continue
+                seen_files.add(resolved)
+                idx._add_text(txt_path.read_text(encoding="utf-8", errors="ignore"))
+                idx.indexed_files += 1
+            for tsv_path in sorted(root.rglob("*.tsv")):
+                resolved = tsv_path.resolve(strict=False)
+                if resolved in seen_files:
+                    continue
+                seen_files.add(resolved)
+                for row in tsv_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if "\t" not in row:
+                        continue
+                    _, label = row.split("\t", 1)
+                    idx._add_text(label)
+                idx.indexed_files += 1
+        return idx
+
+    def _add_text(self, text: str) -> None:
+        words = _norm_eval_words(text)
+        if not words:
+            return
+        if len(words) >= self.ngram_size:
+            self.ngrams.update(_word_ngrams(words, self.ngram_size))
+        else:
+            joined = " ".join(words)
+            if len(joined) >= 12:
+                self.short_lines.add(joined)
+        for raw_line in text.splitlines():
+            lw = _norm_eval_words(raw_line)
+            if not lw:
+                continue
+            if len(lw) >= self.ngram_size:
+                self.ngrams.update(_word_ngrams(lw, self.ngram_size))
+            else:
+                joined = " ".join(lw)
+                if len(joined) >= 12:
+                    self.short_lines.add(joined)
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.ngrams and not self.short_lines
+
+    def document_ngram_hits(self, text: str) -> int:
+        if not self.ngrams:
+            return 0
+        words = _norm_eval_words(text)
+        if len(words) < self.ngram_size:
+            return 0
+        return len(_word_ngrams(words, self.ngram_size) & self.ngrams)
+
+    def matches_document(self, text: str, *, min_ngram_hits: int = 3) -> bool:
+        if self.is_empty:
+            return False
+        return self.document_ngram_hits(text) >= min_ngram_hits
+
+    def matches_line(self, line: str) -> bool:
+        if self.is_empty:
+            return False
+        words = _norm_eval_words(line)
+        if not words:
+            return False
+        if len(words) >= self.ngram_size:
+            return bool(_word_ngrams(words, self.ngram_size) & self.ngrams)
+        return " ".join(words) in self.short_lines
+
 
 HONORIFIC_TEMPLATES = [
     "قَالَ رَسُولُ اللَّهِ ﷺ: «{}».",
@@ -102,13 +213,24 @@ def _clean_and_split(raw: str, rng: random.Random, min_len: int = 20, max_len: i
     return out
 
 
-def _synthesize_specialty_lines(base_lines: list[str], count: int, rng: random.Random) -> list[str]:
+def _synthesize_specialty_lines(
+    base_lines: list[str],
+    count: int,
+    rng: random.Random,
+    exclusion: BenchmarkExclusionIndex | None = None,
+) -> tuple[list[str], int]:
     """Synthesize realistic turath footnotes, Quranic quotes, honorifics, dates, numbers, and mixed Latin."""
     out: list[str] = []
+    excluded_count = 0
+    if count <= 0 or not base_lines:
+        return out, excluded_count
     short_pool = [ln for ln in base_lines if 18 <= len(strip_diacritics(ln)) <= 50]
     if not short_pool:
         short_pool = base_lines[:1000]
-    for _ in range(count):
+    max_attempts = max(count * 5, count + 50)
+    attempts = 0
+    while len(out) < count and attempts < max_attempts:
+        attempts += 1
         k = rng.randint(0, 10)
         frag = rng.choice(short_pool)
         words = frag.split()
@@ -157,18 +279,53 @@ def _synthesize_specialty_lines(base_lines: list[str], count: int, rng: random.R
             # Dagger alef & alef wasla classical spelling
             line = f"بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ — ٱلْحَمْدُ لِلَّهِ رَبِّ الْعَالَمِينَ {str(rng.randint(1, 99)).translate(ARABIC_DIGITS)}."
         line = "".join(ch for ch in normalize_label(line) if ch in ALLOWED)
-        if line:
-            out.append(line)
-    return out
+        if not line:
+            continue
+        if exclusion is not None and exclusion.matches_line(line):
+            excluded_count += 1
+            continue
+        out.append(line)
+    return out, excluded_count
 
 
-def build_corpus(out_path: Path, max_lines: int = 250_000, seed: int = 42) -> Path:
+def _filter_source_lines(
+    raw_lines: list[str],
+    exclusion: BenchmarkExclusionIndex | None,
+) -> tuple[list[str], int]:
+    if exclusion is None or exclusion.is_empty:
+        return raw_lines, 0
+    kept: list[str] = []
+    dropped = 0
+    for line in raw_lines:
+        if exclusion.matches_line(line):
+            dropped += 1
+        else:
+            kept.append(line)
+    return kept, dropped
+
+
+def build_corpus(
+    out_path: Path,
+    max_lines: int = 250_000,
+    seed: int = 42,
+    *,
+    exclude_eval_dirs: Sequence[Path] | None = None,
+    exclusion_manifest_path: Path | None = None,
+    ngram_size: int = 5,
+    doc_min_ngram_hits: int = 3,
+) -> Path:
     rng = random.Random(seed)
     n_shamela = int(max_lines * 0.35)
     n_tashkeela = int(max_lines * 0.15)
     n_hindawi = int(max_lines * 0.35)
     n_special = max_lines - (n_shamela + n_tashkeela + n_hindawi)
 
+    exclusion = (
+        BenchmarkExclusionIndex.from_eval_dirs(exclude_eval_dirs, ngram_size=ngram_size)
+        if exclude_eval_dirs
+        else BenchmarkExclusionIndex(ngram_size=ngram_size)
+    )
+    source_stats: dict[str, dict] = {}
     lines: list[str] = []
 
     print("[corpus] downloading Shamela fully-diacritized shard 0...")
@@ -179,14 +336,26 @@ def build_corpus(out_path: Path, max_lines: int = 250_000, seed: int = 42) -> Pa
     )
     t_shamela = pq.read_table(p_shamela, columns=["text"])
     shamela_lines: list[str] = []
+    shamela_excl_docs = 0
+    shamela_excl_lines = 0
     idxs = list(range(len(t_shamela)))
     rng.shuffle(idxs)
     for i in idxs:
         txt = t_shamela["text"][i].as_py() or ""
-        shamela_lines.extend(_clean_and_split(txt, rng))
+        if exclusion.matches_document(txt, min_ngram_hits=doc_min_ngram_hits):
+            shamela_excl_docs += 1
+            continue
+        kept, dropped = _filter_source_lines(_clean_and_split(txt, rng), exclusion)
+        shamela_excl_lines += dropped
+        shamela_lines.extend(kept)
         if len(shamela_lines) >= n_shamela:
             break
     lines.extend(shamela_lines[:n_shamela])
+    source_stats["shamela"] = {
+        "excluded_documents": shamela_excl_docs,
+        "excluded_lines": shamela_excl_lines,
+        "kept_lines": len(shamela_lines[:n_shamela]),
+    }
     print(f"[corpus] Shamela diacritized: {len(shamela_lines[:n_shamela])} lines")
 
     print("[corpus] downloading Tashkeela v2 shard...")
@@ -197,16 +366,28 @@ def build_corpus(out_path: Path, max_lines: int = 250_000, seed: int = 42) -> Pa
     )
     t_tash = pq.read_table(p_tash, columns=["diacratized", "text"])
     tash_lines: list[str] = []
+    tash_excl_docs = 0
+    tash_excl_lines = 0
     idxs = list(range(len(t_tash)))
     rng.shuffle(idxs)
     for i in idxs:
         # 75% vocalized, 25% unvocalized classical Arabic
         col = "diacratized" if rng.random() < 0.75 else "text"
         txt = t_tash[col][i].as_py() or ""
-        tash_lines.extend(_clean_and_split(txt, rng))
+        if exclusion.matches_document(txt, min_ngram_hits=doc_min_ngram_hits):
+            tash_excl_docs += 1
+            continue
+        kept, dropped = _filter_source_lines(_clean_and_split(txt, rng), exclusion)
+        tash_excl_lines += dropped
+        tash_lines.extend(kept)
         if len(tash_lines) >= n_tashkeela:
             break
     lines.extend(tash_lines[:n_tashkeela])
+    source_stats["tashkeela"] = {
+        "excluded_documents": tash_excl_docs,
+        "excluded_lines": tash_excl_lines,
+        "kept_lines": len(tash_lines[:n_tashkeela]),
+    }
     print(f"[corpus] Tashkeela v2: {len(tash_lines[:n_tashkeela])} lines")
 
     print("[corpus] downloading Hindawi Books shard 0...")
@@ -215,25 +396,78 @@ def build_corpus(out_path: Path, max_lines: int = 250_000, seed: int = 42) -> Pa
         "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
         repo_type="dataset",
     )
-    t_hind = pq.read_table(p_hind, columns=["ChapterText"])
+    hind_schema = set(pq.read_schema(p_hind).names)
+    book_col = "BookName" if "BookName" in hind_schema else None
+    hind_cols = ["ChapterText", book_col] if book_col else ["ChapterText"]
+    t_hind = pq.read_table(p_hind, columns=hind_cols)
+
+    # First identify whole Hindawi books that overlap held-out benchmarks so all chapters of those books are excluded.
+    excluded_books: set[str] = set()
+    if book_col is not None and not exclusion.is_empty:
+        for i in range(len(t_hind)):
+            bname = t_hind[book_col][i].as_py()
+            if not bname or bname in excluded_books:
+                continue
+            txt = t_hind["ChapterText"][i].as_py() or ""
+            if exclusion.matches_document(txt, min_ngram_hits=doc_min_ngram_hits):
+                excluded_books.add(str(bname))
+
     hind_lines: list[str] = []
+    hind_excl_docs = 0
+    hind_excl_lines = 0
     idxs = list(range(len(t_hind)))
     rng.shuffle(idxs)
     for i in idxs:
+        if book_col is not None:
+            bname = t_hind[book_col][i].as_py()
+            if bname and str(bname) in excluded_books:
+                hind_excl_docs += 1
+                continue
         txt = t_hind["ChapterText"][i].as_py() or ""
-        hind_lines.extend(_clean_and_split(txt, rng))
+        if exclusion.matches_document(txt, min_ngram_hits=doc_min_ngram_hits):
+            hind_excl_docs += 1
+            continue
+        kept, dropped = _filter_source_lines(_clean_and_split(txt, rng), exclusion)
+        hind_excl_lines += dropped
+        hind_lines.extend(kept)
         if len(hind_lines) >= n_hindawi:
             break
     lines.extend(hind_lines[:n_hindawi])
-    print(f"[corpus] Hindawi modern books: {len(hind_lines[:n_hindawi])} lines")
+    source_stats["hindawi"] = {
+        "excluded_books": len(excluded_books),
+        "excluded_book_names": sorted(excluded_books),
+        "excluded_documents": hind_excl_docs,
+        "excluded_lines": hind_excl_lines,
+        "kept_lines": len(hind_lines[:n_hindawi]),
+    }
+    print(f"[corpus] Hindawi modern books: {len(hind_lines[:n_hindawi])} lines (excluded books: {len(excluded_books)})")
 
-    special = _synthesize_specialty_lines(lines, n_special, rng)
+    special, special_excl = _synthesize_specialty_lines(lines, n_special, rng, exclusion=exclusion)
     lines.extend(special)
+    source_stats["specialty"] = {
+        "excluded_lines": special_excl,
+        "kept_lines": len(special),
+    }
     print(f"[corpus] Specialty turath/numbers/mixed: {len(special)} lines")
 
     rng.shuffle(lines)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    out_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+
+    manifest_path = exclusion_manifest_path or out_path.with_suffix(".exclusions.json")
+    manifest = {
+        "corpus_path": str(out_path),
+        "total_lines": len(lines),
+        "seed": seed,
+        "ngram_size": exclusion.ngram_size,
+        "doc_min_ngram_hits": doc_min_ngram_hits,
+        "eval_dirs": exclusion.eval_dirs,
+        "indexed_eval_files": exclusion.indexed_files,
+        "indexed_ngrams": len(exclusion.ngrams),
+        "indexed_short_lines": len(exclusion.short_lines),
+        "sources": source_stats,
+    }
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"[corpus] saved {len(lines)} total lines -> {out_path} ({out_path.stat().st_size / 1e6:.1f} MB)")
     return out_path
 
@@ -276,6 +510,24 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build Arabic Stage-1 corpus and export held-out OCR benchmarks.")
     parser.add_argument("--out-corpus", type=Path, default=Path("data/corpus.txt"))
     parser.add_argument("--eval-dir", type=Path, default=Path("data/eval"))
+    parser.add_argument(
+        "--exclude-eval-dir",
+        type=Path,
+        action="append",
+        default=[],
+        help="Additional held-out benchmark directory to exclude from the training corpus (repeatable).",
+    )
+    parser.add_argument(
+        "--no-exclude-eval",
+        action="store_true",
+        help="Disable benchmark overlap exclusion when building the training corpus.",
+    )
+    parser.add_argument(
+        "--exclusion-manifest",
+        type=Path,
+        default=None,
+        help="Optional JSON path for recording excluded books/documents/lines (default: <out-corpus>.exclusions.json).",
+    )
     parser.add_argument("--max-lines", type=int, default=250_000)
     parser.add_argument("--skip-corpus", action="store_true")
     parser.add_argument("--skip-eval", action="store_true")
@@ -285,7 +537,14 @@ def main(argv: list[str] | None = None) -> int:
     if not args.skip_eval:
         export_eval_benchmarks(args.eval_dir)
     if not args.skip_corpus:
-        build_corpus(args.out_corpus, max_lines=args.max_lines, seed=args.seed)
+        excl_dirs = [] if args.no_exclude_eval else [args.eval_dir, *args.exclude_eval_dir]
+        build_corpus(
+            args.out_corpus,
+            max_lines=args.max_lines,
+            seed=args.seed,
+            exclude_eval_dirs=excl_dirs,
+            exclusion_manifest_path=args.exclusion_manifest,
+        )
     return 0
 
 

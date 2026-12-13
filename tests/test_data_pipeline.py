@@ -152,3 +152,89 @@ def test_benchmark_line_metrics_and_confusions():
     assert rep.cer_no_tashkeel < rep.cer_strict
     assert rep.cer_base == 0.0  # identical once tashkeel/dots/digits are folded!
     assert rep.top_confusions
+
+
+def test_build_corpus_excludes_heldout_eval_books_and_lines(tmp_path: Path, monkeypatch):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    import data.build_corpus as bc
+
+    eval_dir = tmp_path / "eval"
+    hind_truth = eval_dir / "hindawi_pages" / "truth"
+    hind_truth.mkdir(parents=True)
+    leaked_sentence = "كان الكاتب يتأمل شوارع القاهرة القديمة عند غروب الشمس في فصل الخريف الهادئ"
+    (hind_truth / "hindawi_0001.txt").write_text(leaked_sentence + "\n", encoding="utf-8")
+
+    pats_dir = eval_dir / "pats"
+    pats_dir.mkdir(parents=True)
+    pats_line = "حدثنا عبد الله بن يوسف قال أخبرنا مالك عن نافع عن ابن عمر رضي الله عنهما"
+    (pats_dir / "labels.tsv").write_text(f"images/pats_0000.png\t{pats_line}\n", encoding="utf-8")
+
+    p_shamela = tmp_path / "shamela.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "text": [
+                    pats_line + " في هذا الباب العظيم من أبواب العلم والعمل الصالح.",
+                    "قال الإمام الشافعي رحمه الله في كتاب الرسالة كلاماً نفيساً في أصول الفقه واللغة العربية.",
+                    "وهذا فصل جليل في بيان مقاصد الشريعة ومناهج العلماء في التحقيق والتدقيق العلمي.",
+                ]
+            }
+        ),
+        p_shamela,
+    )
+    p_tash = tmp_path / "tash.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "diacratized": [
+                    "الْعِلْمُ نُورٌ يَهْدِي الْإِنْسَانَ إِلَى سَبِيلِ الرَّشَادِ وَالْحِكْمَةِ فِي كُلِّ زَمَانٍ وَمَكَانٍ.",
+                ],
+                "text": [
+                    "العلم نور يهدي الإنسان إلى سبيل الرشاد والحكمة في كل زمان ومكان.",
+                ],
+            }
+        ),
+        p_tash,
+    )
+    p_hind = tmp_path / "hindawi.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "BookName": ["كتاب مسرب", "كتاب مسرب", "كتاب نظيف"],
+                "ChapterText": [
+                    f"{leaked_sentence} ثم عاد إلى مكتبته الصغيرة ليقرأ فصلًا جديدًا من الرواية.",
+                    "فصل ثانٍ من الكتاب المسرب نفسه يجب استبعاده بالكامل لأن الكتاب متداخل مع التقييم.",
+                    "يتناول هذا الكتاب النظيف تاريخ الهندسة المعمارية والحدائق التراثية في المدن العربية.",
+                ],
+            }
+        ),
+        p_hind,
+    )
+
+    def _fake_download(repo_id: str, filename: str, repo_type: str = "dataset") -> str:
+        if "shamela" in repo_id:
+            return str(p_shamela)
+        if "tashkeela" in repo_id:
+            return str(p_tash)
+        return str(p_hind)
+
+    monkeypatch.setattr(bc, "hf_hub_download", _fake_download)
+
+    out_corpus = tmp_path / "corpus.txt"
+    bc.build_corpus(out_corpus, max_lines=20, seed=7, exclude_eval_dirs=[eval_dir])
+
+    lines = [ln for ln in out_corpus.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert lines
+    exclusion = bc.BenchmarkExclusionIndex.from_eval_dirs([eval_dir])
+    assert all(not exclusion.matches_line(ln) for ln in lines)
+    assert all("الكتاب المسرب" not in ln for ln in lines)
+    assert any("الكتاب النظيف" in ln for ln in lines)
+    assert any("الحدائق التراثية" in ln for ln in lines)
+
+    manifest = json.loads(out_corpus.with_suffix(".exclusions.json").read_text(encoding="utf-8"))
+    assert manifest["indexed_eval_files"] == 2
+    assert manifest["sources"]["hindawi"]["excluded_books"] == 1
+    assert manifest["sources"]["hindawi"]["excluded_book_names"] == ["كتاب مسرب"]
+    assert manifest["sources"]["shamela"]["excluded_documents"] >= 1
