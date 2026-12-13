@@ -442,6 +442,17 @@ def _order_flow(
                     for j in other
                 )
 
+            col_x = [(min(eff[i][0] for i in c), max(eff[i][2] for i in c)) for c in cols]
+            col_w = [x2 - x0 for x0, x2 in col_x]
+
+            def _is_narrow_gutter_stack(col_idx: int) -> bool:
+                x0, x2 = col_x[col_idx]
+                left_w = [col_w[j] for j in range(len(cols)) if j != col_idx and col_x[j][1] <= x0]
+                right_w = [col_w[j] for j in range(len(cols)) if j != col_idx and col_x[j][0] >= x2]
+                if not left_w or not right_w:
+                    return False
+                return col_w[col_idx] < 0.55 * min(max(left_w), max(right_w))
+
             def _one_to_one_interleave(sc_a: list[int], sc_b: list[int]) -> bool:
                 one_gaps = 0
                 multi_gaps = 0
@@ -459,9 +470,13 @@ def _order_flow(
                 return one_gaps > multi_gaps
 
             def _mutually_staggered(col_idx: int) -> bool:
+                if _is_narrow_gutter_stack(col_idx):
+                    return False
                 sc = sorted_cols[col_idx]
                 return any(
-                    _one_to_one_interleave(sc, other) and _one_to_one_interleave(other, sc)
+                    abs(len(sc) - len(other)) <= 1
+                    and _one_to_one_interleave(sc, other)
+                    and _one_to_one_interleave(other, sc)
                     for other_idx, other in enumerate(sorted_cols)
                     if other_idx != col_idx
                 )

@@ -3813,3 +3813,19 @@ def test_spread_facing_page_preserves_unanchored_asset_section_boundaries():
             f1 = html.index("<figure>", f0 + 1)
             assert html.index("R0-380") < f0 < html.index("L0-145") < html.index("HEAD1")
             assert html.index("HEAD1") < f1 < html.index("R1-145") < html.index("NEXT-145")
+
+
+def test_narrow_gutter_headings_rejected_across_mixed_section_lengths():
+    for lens in ((2, 2, 2, 2), (1, 2, 1, 2), (2, 1, 1, 2), (1, 1, 2, 2), (2, 2, 1, 2), (1, 1, 1, 1)):
+        boxes: list[tuple[int, int, int, int]] = []
+        texts: list[str] = []
+        for n, count in enumerate(lens):
+            base = 30 + n * 330
+            boxes.append((470, base, 530, base + 32))
+            texts.append(f"HEAD{n}")
+            for x0, x1, y, col in ((540, 900, base + 70, "R"), (100, 460, base + 110, "L")):
+                for j in range(count):
+                    boxes.append((x0, y + 100 * j, x1, y + 100 * j + 30))
+                    texts.append(f"{col}{n}-{j}")
+        order = rules.layout(boxes, texts, 1000, 1480, hints={}).order
+        assert order == list(range(len(boxes))), (lens, [texts[i] for i in order])
