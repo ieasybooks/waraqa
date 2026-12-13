@@ -391,21 +391,26 @@ def _rendered_text_diff_mask(
     return np.any(before != after, axis=-1)
 
 
-def _visible_text_stats(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, float, float, float]]]:
-    """Return ``(visible_nonws_chars, visible_text_boxes)`` with per-object glyph verification."""
+def _analyze_visible_text(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, float, float, float]], bool]:
+    """Return ``(visible_nonws_chars, visible_text_boxes, has_unstripped_nonclip_invisible)``."""
     tp = page.get_textpage()
     if tp.count_chars() == 0:
-        return 0, []
+        return 0, [], False
     count = 0
     boxes: list[tuple[float, float, float, float]] = []
-    ambiguous: list[tuple[object, tuple[float, float, float, float]]] = []
+    has_unstripped_nonclip = False
+    ambiguous: list[tuple[object, tuple[float, float, float, float], bool]] = []
     for obj, rect, in_zero_alpha_form, has_clip in _iter_page_objects_info(
-        page, int(pdfium_c.FPDF_PAGEOBJ_TEXT), max_depth=8
+        page, int(pdfium_c.FPDF_PAGEOBJ_TEXT), max_depth=8, include_clipped_out=True
     ):
+        tr = int(pdfium_c.FPDFTextObj_GetTextRenderMode(obj))
+        is_nonclip = tr in (0, 1, 2, 3)
         if rect is None or not _is_text_obj_visible(obj):
+            if is_nonclip and _text_obj_nonws_count(obj, tp) > 0:
+                has_unstripped_nonclip = True
             continue
         if in_zero_alpha_form or has_clip:
-            ambiguous.append((obj, rect))
+            ambiguous.append((obj, rect, is_nonclip))
             continue
         n_chars = _text_obj_nonws_count(obj, tp)
         if n_chars > 0:
@@ -420,67 +425,68 @@ def _visible_text_stats(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, fl
         probe_scale = min(2.0, 1600.0 / max(1.0, max(w, h)))
         before = np.asarray(page.render(scale=probe_scale).to_pil().convert("RGB"))
         batch_mask = _rendered_text_diff_mask(
-            page, [obj for obj, _ in ambiguous], before=before, probe_scale=probe_scale
+            page, [obj for obj, _, _ in ambiguous], before=before, probe_scale=probe_scale
         )
-        if batch_mask.any():
+        if not batch_mask.any():
+            for obj, _, is_nonclip in ambiguous:
+                if is_nonclip and _text_obj_nonws_count(obj, tp) > 0:
+                    has_unstripped_nonclip = True
+        else:
             ih, iw = batch_mask.shape
             chars_by_obj = _nonws_char_boxes_by_obj(tp)
-            for idx, (obj, obj_rect) in enumerate(ambiguous):
+            for idx, (obj, obj_rect, is_nonclip) in enumerate(ambiguous):
+                raw_chars = _text_obj_nonws_count(obj, tp)
                 ptr = _obj_ptr(obj)
                 own_chars = chars_by_obj.get(ptr, ()) if ptr is not None else ()
-                if not own_chars:
-                    continue
-                overlaps_other = any(
-                    other_idx != idx and not _is_empty_rect(_intersect_rects(obj_rect, other_rect))
-                    for other_idx, (_, other_rect) in enumerate(ambiguous)
-                )
-                obj_mask = (
-                    _rendered_text_diff_mask(page, [obj], before=before, probe_scale=probe_scale)
-                    if overlaps_other
-                    else batch_mask
-                )
-                if not obj_mask.any():
-                    continue
-                merged: tuple[float, float, float, float] | None = None
-                for char_rect in own_chars:
-                    hit = _intersect_rects(char_rect, obj_rect)
-                    if hit is None or _is_empty_rect(hit):
-                        continue
-                    dx0, dy0, dx1, dy1 = _page_rect_to_device_box(page, iw, ih, hit)
-                    if dx1 <= dx0 or dy1 <= dy0 or not obj_mask[dy0:dy1, dx0:dx1].any():
-                        continue
-                    count += 1
-                    merged = (
-                        hit
-                        if merged is None
-                        else (
-                            min(merged[0], hit[0]),
-                            min(merged[1], hit[1]),
-                            max(merged[2], hit[2]),
-                            max(merged[3], hit[3]),
-                        )
+                obj_visible = 0
+                if own_chars:
+                    overlaps_other = any(
+                        other_idx != idx and not _is_empty_rect(_intersect_rects(obj_rect, other_rect))
+                        for other_idx, (_, other_rect, _) in enumerate(ambiguous)
                     )
-                if merged is not None and merged[2] > merged[0] and merged[3] > merged[1]:
-                    boxes.append(merged)
+                    obj_mask = (
+                        _rendered_text_diff_mask(page, [obj], before=before, probe_scale=probe_scale)
+                        if overlaps_other
+                        else batch_mask
+                    )
+                    if obj_mask.any():
+                        merged: tuple[float, float, float, float] | None = None
+                        for char_rect in own_chars:
+                            hit = _intersect_rects(char_rect, obj_rect)
+                            if hit is None or _is_empty_rect(hit):
+                                continue
+                            dx0, dy0, dx1, dy1 = _page_rect_to_device_box(page, iw, ih, hit)
+                            if dx1 <= dx0 or dy1 <= dy0 or not obj_mask[dy0:dy1, dx0:dx1].any():
+                                continue
+                            obj_visible += 1
+                            count += 1
+                            merged = (
+                                hit
+                                if merged is None
+                                else (
+                                    min(merged[0], hit[0]),
+                                    min(merged[1], hit[1]),
+                                    max(merged[2], hit[2]),
+                                    max(merged[3], hit[3]),
+                                )
+                            )
+                        if merged is not None and merged[2] > merged[0] and merged[3] > merged[1]:
+                            boxes.append(merged)
+                if is_nonclip and raw_chars > obj_visible:
+                    has_unstripped_nonclip = True
+    return count, boxes, has_unstripped_nonclip
+
+
+def _visible_text_stats(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, float, float, float]]]:
+    """Return ``(visible_nonws_chars, visible_text_boxes)`` with per-object glyph verification."""
+    count, boxes, _ = _analyze_visible_text(page)
     return count, boxes
 
 
 def _has_unstripped_invisible_text(page: pdfium.PdfPage) -> bool:
     """Return True when non-clipping text objects on ``page`` still contain clipped/invisible non-whitespace chars."""
-    tp = page.get_textpage()
-    if tp.count_chars() == 0:
-        return False
-    raw_nonclip = 0
-    for obj, _rect, _in_zero, _has_clip in _iter_page_objects_info(
-        page, int(pdfium_c.FPDF_PAGEOBJ_TEXT), max_depth=8, include_clipped_out=True
-    ):
-        tr = int(pdfium_c.FPDFTextObj_GetTextRenderMode(obj))
-        if tr in (0, 1, 2, 3):
-            raw_nonclip += _text_obj_nonws_count(obj, tp)
-    if raw_nonclip == 0:
-        return False
-    visible_chars, _ = _visible_text_stats(page)
-    return raw_nonclip > visible_chars
+    _, _, has_unstripped_nonclip = _analyze_visible_text(page)
+    return has_unstripped_nonclip
 
 
 def _visible_text_char_count(page: pdfium.PdfPage) -> int:

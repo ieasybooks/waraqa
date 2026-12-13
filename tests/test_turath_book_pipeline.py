@@ -3086,3 +3086,48 @@ def test_complex_clip_paths_and_text_clips_do_not_suppress_ocr_or_leak_stale_tex
     assert write_searchable_pdf([pg_crop], tmp_path, out_crop) == 1
     with pdfium.PdfDocument(out_crop) as d_out:
         assert d_out[0].get_textpage().get_text_bounded().strip() == "REAL SCAN"
+
+    # Visible 4-6 Tr clipping headings must not mask clipped-out 0 Tr stale OCR text on the same page.
+    for mode in (0, 4, 5, 6):
+        heading = f"q BT /F1 24 Tf 50 510 Td {mode} Tr (HEADING) Tj ET Q ".encode()
+        stale = b"q 0 0 40 40 re W n BT /F1 16 Tf 50 375 Td (STALE) Tj ET Q"
+        for label, body, expect_heading in (
+            (f"heading_{mode}", heading, True),
+            (f"clipped_{mode}", heading + stale, False),
+        ):
+            m_pdf = tmp_path / f"{label}.pdf"
+            with pikepdf.Pdf.new() as pdf:
+                p = pdf.add_blank_page(page_size=(400, 600))
+                im_obj = pdf.make_stream(
+                    scan_img.tobytes(),
+                    Type=Name.XObject,
+                    Subtype=Name.Image,
+                    ColorSpace=Name.DeviceGray,
+                    BitsPerComponent=8,
+                    Width=360,
+                    Height=300,
+                )
+                p.Resources = Dictionary(
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                    XObject=Dictionary(Im=im_obj),
+                )
+                p.Contents = pdf.make_stream(b"q 360 0 0 300 20 150 cm /Im Do Q " + body)
+                pdf.save(m_pdf)
+            m_item = next(iter_pages(m_pdf))
+            assert m_item.source is not None and m_item.source.has_text is False, label
+            out_m = tmp_path / f"{label}_out.pdf"
+            pg_m = Page(
+                "p0001",
+                *m_item.image.size,
+                [Line((30, 500, 360, 565), "REAL SCAN", "REAL SCAN")],
+                [0],
+                [],
+                [],
+                source=m_item.source,
+            )
+            assert write_searchable_pdf([pg_m], tmp_path, out_m) == 1, label
+            with pdfium.PdfDocument(out_m) as d_out:
+                m_txt = d_out[0].get_textpage().get_text_bounded()
+            assert "STALE" not in m_txt and "REAL SCAN" in m_txt, (label, m_txt)
+            if expect_heading:
+                assert "HEADING" in m_txt, (label, m_txt)
