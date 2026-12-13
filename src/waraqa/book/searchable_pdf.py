@@ -431,6 +431,12 @@ def _clone_form_xobject(out: pikepdf.Pdf, xobject, stripped_bytes: bytes, update
     return cloned
 
 
+def _is_transparency_group(xobj) -> bool:
+    """Return True when a Form XObject declares ``/Group << /S /Transparency >>``."""
+    group = xobj.get(Name.Group)
+    return group is not None and group.get(Name.S) == Name.Transparency
+
+
 def _strip_stream_and_forms(
     out: pikepdf.Pdf,
     content,
@@ -448,14 +454,29 @@ def _strip_stream_and_forms(
         return pikepdf.unparse_content_stream(kept), None
 
     raw_xobjs = effective_res.XObject
+    dropped_indices: set[int] = set()
     form_calls: list[tuple[int, str, tuple[int, float, float], object]] = []
     for instr_idx, name, caller_state in do_calls:
         xobj = raw_xobjs.get(Name("/" + name))
-        if xobj is not None and xobj.get(Name.Subtype) == Name.Form:
-            form_calls.append((instr_idx, name, caller_state, xobj))
+        if xobj is None or xobj.get(Name.Subtype) != Name.Form:
+            continue
+        if _is_transparency_group(xobj):
+            caller_tr, caller_fill_alpha, _caller_stroke_alpha = caller_state
+            if caller_fill_alpha <= 0.0:
+                # Per ISO 32000-1 §11.6.6, a transparency group with 0 non-stroking alpha composites
+                # completely invisibly regardless of internal /ca, /CA resets, or outer stroke alpha.
+                dropped_indices.add(instr_idx)
+                continue
+            # Inside a transparency group, fill/stroke opacity starts fresh at (1.0, 1.0); outer CA
+            # does not suppress stroked content inside the group.
+            entry_state = (caller_tr, 1.0, 1.0)
+        else:
+            entry_state = caller_state
+        form_calls.append((instr_idx, name, entry_state, xobj))
 
     if not form_calls:
-        return pikepdf.unparse_content_stream(kept), None
+        filtered = [ins for idx, ins in enumerate(kept) if idx not in dropped_indices] if dropped_indices else kept
+        return pikepdf.unparse_content_stream(filtered), None
     if depth >= 8:
         raise _UnsafeMixedTextBlock("form XObject nesting exceeds maximum depth")
 
@@ -464,12 +485,12 @@ def _strip_stream_and_forms(
     used_keys = {str(k).lstrip("/") for k in new_xobjs}
 
     states_per_name: dict[str, set[tuple[int, float, float]]] = {}
-    for _, name, caller_state, _ in form_calls:
-        states_per_name.setdefault(name, set()).add(caller_state)
+    for _, name, entry_state, _ in form_calls:
+        states_per_name.setdefault(name, set()).add(entry_state)
 
     cloned_cache: dict[tuple[str, tuple[int, float, float]], tuple[str, Stream]] = {}
-    for instr_idx, name, caller_state, xobj in form_calls:
-        cache_key = (name, caller_state)
+    for instr_idx, name, entry_state, xobj in form_calls:
+        cache_key = (name, entry_state)
         if cache_key not in cloned_cache:
             objgen = xobj.objgen
             if objgen != (0, 0) and objgen in ancestors:
@@ -479,7 +500,7 @@ def _strip_stream_and_forms(
                 out,
                 xobj,
                 xobj.get(Name.Resources),
-                initial_state=caller_state,
+                initial_state=entry_state,
                 depth=depth + 1,
                 ancestors=next_ancestors,
                 inherited_resources=effective_res,
@@ -488,10 +509,10 @@ def _strip_stream_and_forms(
             if len(states_per_name[name]) == 1:
                 target_key = name
             else:
-                target_key = f"{name}_gs{caller_state[0]}"
+                target_key = f"{name}_gs{entry_state[0]}"
                 suffix = 1
                 while target_key in used_keys:
-                    target_key = f"{name}_gs{caller_state[0]}_{suffix}"
+                    target_key = f"{name}_gs{entry_state[0]}_{suffix}"
                     suffix += 1
                 used_keys.add(target_key)
             new_xobjs[Name("/" + target_key)] = cloned_stream
@@ -501,8 +522,9 @@ def _strip_stream_and_forms(
         if target_key != name:
             kept[instr_idx] = ContentStreamInstruction([Name("/" + target_key)], Operator("Do"))
 
+    filtered = [ins for idx, ins in enumerate(kept) if idx not in dropped_indices] if dropped_indices else kept
     new_res[Name.XObject] = new_xobjs
-    return pikepdf.unparse_content_stream(kept), new_res
+    return pikepdf.unparse_content_stream(filtered), new_res
 
 
 def _runs(page: Page, scale: float) -> list[tuple[list[float], str]]:

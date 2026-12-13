@@ -2701,3 +2701,96 @@ def test_portrait_multicolumn_table_figure_and_spread_footnote_preserve_order():
         _NoCouplets(),
     ).page
     assert spread_fn.text.splitlines() == ["R1", "R2", "R3", "NOTE", "L1", "L2", "CELL", "L3"]
+
+
+def test_searchable_pdf_honors_transparency_group_entry_semantics(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Array, Dictionary, Name
+    from PIL import Image, ImageDraw
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    scan_img = Image.new("L", (360, 300), 255)
+    ImageDraw.Draw(scan_img).rectangle((20, 40, 300, 90), fill=0)
+
+    def make_pdf(name: str, *, fill: float, stroke: float, tr: int, label: str, form_start: bytes = b"") -> Path:
+        path = tmp_path / f"{name}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            p = pdf.add_blank_page(page_size=(400, 600))
+            img = pdf.make_stream(
+                scan_img.tobytes(),
+                Type=Name.XObject,
+                Subtype=Name.Image,
+                ColorSpace=Name.DeviceGray,
+                BitsPerComponent=8,
+                Width=360,
+                Height=300,
+            )
+            fonts = Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+            gs = Dictionary(GS=Dictionary(ca=fill, CA=stroke), Reset=Dictionary(ca=1, CA=1))
+            form = pdf.make_stream(
+                form_start + f" BT /F1 15 Tf 26 375 Td {tr} Tr ({label}) Tj ET".encode(),
+                Type=Name.XObject,
+                Subtype=Name.Form,
+                BBox=Array([0, 0, 400, 600]),
+            )
+            form.Resources = Dictionary(Font=fonts, ExtGState=gs)
+            form.Group = Dictionary(S=Name.Transparency, CS=Name.DeviceRGB)
+            p.Resources = Dictionary(XObject=Dictionary(Im=img, Fm=form), ExtGState=gs, Font=fonts)
+            p.Contents = pdf.make_stream(b"q 360 0 0 300 20 150 cm /Im Do Q q /GS gs /Fm Do Q")
+            pdf.save(path)
+        return path
+
+    # 1. Outer /ca 1 /CA 0 invoking a Transparency Group with `1 Tr (VISIBLE) Tj` MUST preserve VISIBLE pixels & text.
+    visible_pdf = make_pdf("group_stroke_only", fill=1, stroke=0, tr=1, label="VISIBLE")
+    src = next(iter_pages(visible_pdf))
+    assert src.source is not None and not src.source.has_text
+    out_vis = tmp_path / "group_stroke_only_out.pdf"
+    pg = Page(
+        "p0001",
+        *src.image.size,
+        [Line((70, 540, 665, 653), "REAL SCAN", "REAL SCAN")],
+        [0],
+        [],
+        [],
+        source=src.source,
+    )
+    assert write_searchable_pdf([pg], tmp_path, out_vis) == 1
+    with pdfium.PdfDocument(visible_pdf) as d_in, pdfium.PdfDocument(out_vis) as d_out:
+        raw = np.asarray(d_in[0].render(scale=2).to_pil().convert("RGB"))
+        got = np.asarray(d_out[0].render(scale=2).to_pil().convert("RGB"))
+        txt = d_out[0].get_textpage().get_text_bounded()
+    assert int(np.any(raw != got, axis=-1).sum()) == 0
+    assert "VISIBLE" in txt and "REAL SCAN" in txt
+
+    # 2. Outer /ca 0 invoking a Transparency Group (even with /Reset gs or outer CA=1) strips stale text cleanly.
+    for name, stroke, form_start in (
+        ("group_zero", 0, b""),
+        ("group_inner_reset", 0, b"/Reset gs"),
+        ("group_fill_zero_stroke_opaque", 1, b""),
+    ):
+        hidden_pdf = make_pdf(
+            name, fill=0, stroke=stroke, tr=0, label="STALE OLD OCR OF EARLIER EDITION", form_start=form_start
+        )
+        src_h = next(iter_pages(hidden_pdf))
+        assert src_h.source is not None and not src_h.source.has_text
+        out_h = tmp_path / f"{name}_out.pdf"
+        pg_h = Page(
+            "p0001",
+            *src_h.image.size,
+            [Line((70, 540, 665, 653), "REAL SCAN", "REAL SCAN")],
+            [0],
+            [],
+            [],
+            source=src_h.source,
+        )
+        assert write_searchable_pdf([pg_h], tmp_path, out_h) == 1
+        with pdfium.PdfDocument(hidden_pdf) as d_in, pdfium.PdfDocument(out_h) as d_out:
+            raw = np.asarray(d_in[0].render(scale=2).to_pil().convert("RGB"))
+            got = np.asarray(d_out[0].render(scale=2).to_pil().convert("RGB"))
+            txt = d_out[0].get_textpage().get_text_bounded()
+        assert int(np.any(raw != got, axis=-1).sum()) == 0
+        assert "STALE" not in txt and "REAL SCAN" in txt
