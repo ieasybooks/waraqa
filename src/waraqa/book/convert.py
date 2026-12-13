@@ -193,13 +193,15 @@ def _plan_chunks(paths: Sequence[Path], pages: Sequence[int] | None, chunk_size:
     """Build lightweight (path, page_nums, global_indices) tasks without pre-rendering images."""
     import pypdfium2 as pdfium
 
+    if pages is not None and len(pages) == 0:
+        raise ValueError("page selection must not be empty")
     tasks: list[tuple[str, list[int] | None, list[int]]] = []
     cursor = 0
     for path in paths:
         if path.suffix.lower() == ".pdf":
             pdf = pdfium.PdfDocument(path)
             try:
-                nums = list(pages) if pages else list(range(1, len(pdf) + 1))
+                nums = list(range(1, len(pdf) + 1)) if pages is None else list(pages)
             finally:
                 pdf.close()
             for start in range(0, len(nums), chunk_size):

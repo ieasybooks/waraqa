@@ -95,7 +95,7 @@ def _book(args: argparse.Namespace) -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     first = Path(args.inputs[0])
     out = args.out or first.with_suffix("")
-    pages = parse_page_range(args.pages) if args.pages else None
+    pages = parse_page_range(args.pages) if args.pages is not None else None
     model_paths = resolve_model_paths(
         version=args.version,
         model_dir=args.model_dir,

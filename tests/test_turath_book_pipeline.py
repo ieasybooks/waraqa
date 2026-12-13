@@ -2171,3 +2171,27 @@ def test_worker_init_caps_opencv_threads(monkeypatch):
     conv._worker_init(conv.ModelPaths("r", "l", "la", "c"))
     assert called_threads == [1]
     assert conv._WORKER_MODELS == ("stub", 1)
+
+
+def test_empty_and_malformed_page_selections_are_rejected(tmp_path: Path):
+    import pikepdf
+    import pytest
+
+    from waraqa.book.convert import _plan_chunks
+    from waraqa.book.source import iter_pages, parse_page_range
+
+    src_pdf = tmp_path / "two.pdf"
+    with pikepdf.Pdf.new() as doc:
+        _make_pdf_page(doc, 300, 400)
+        _make_pdf_page(doc, 300, 400)
+        doc.save(src_pdf)
+
+    for bad in ("", "   ", ",,,", "1-", "-2", "1-2-3"):
+        with pytest.raises(ValueError):
+            parse_page_range(bad)
+
+    with pytest.raises(ValueError, match="must not be empty"):
+        list(iter_pages(src_pdf, pages=[]))
+
+    with pytest.raises(ValueError, match="must not be empty"):
+        _plan_chunks([src_pdf], pages=[])
