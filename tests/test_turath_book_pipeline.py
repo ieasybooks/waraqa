@@ -7408,3 +7408,118 @@ def test_left_column_heading_preserves_incoming_column_bounds_for_spanning_summa
                     expected.extend(["LATE", "END"])
                     pos = [out.index(tok) for tok in expected]
                     assert pos == sorted(pos), (label, head, anchored, fmt, out)
+
+
+def test_highlight_edge_and_vertical_rule_between_words_do_not_duplicate_native_text(tmp_path: Path):
+    from contextlib import closing
+
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    for kind in ("first", "second", "rule"):
+        for hidden in (False, True):
+            pdf_path = tmp_path / f"word_{kind}_{hidden}.pdf"
+            image = Image.new("L", (400, 600), 255)
+            ImageDraw.Draw(image).text((25, 200), "REAL SCAN", 0, font=ImageFont.load_default(size=36))
+            with pikepdf.Pdf.new() as pdf:
+                pg = pdf.add_blank_page(page_size=(400, 600))
+                img_obj = pdf.make_stream(
+                    image.tobytes(),
+                    Type=Name.XObject,
+                    Subtype=Name.Image,
+                    ColorSpace=Name.DeviceGray,
+                    BitsPerComponent=8,
+                    Width=400,
+                    Height=600,
+                )
+                pg.Resources = Dictionary(
+                    XObject=Dictionary(Im=img_obj),
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                )
+                rect = {
+                    "first": "q 0.75 g 17 541 137 44 re f Q ",
+                    "second": "q 0.75 g 154 541 163 44 re f Q ",
+                    "rule": "q 0.6 g 153 534 1.0 57 re f Q ",
+                }[kind]
+                ops = f"q 400 0 0 600 0 0 cm /Im Do Q {rect}q 0 g BT /F1 48 Tf 20 545 Td (PART TWO) Tj ET Q "
+                if hidden:
+                    ops += "q 1 g BT /F1 12 Tf 25 350 Td (HIDDEN OCR) Tj ET Q"
+                pg.Contents = pdf.make_stream(ops.encode())
+                pdf.save(pdf_path)
+
+            item = next(iter_pages(pdf_path))
+            assert item.source is not None and item.source.scan
+            scale = item.source.scale
+            page = Page(
+                "p1",
+                *item.image.size,
+                [
+                    Line(tuple(int(round(c * scale)) for c in (18, 17, 242, 60)), "PART TWO", "PART TWO"),
+                    Line(tuple(int(round(c * scale)) for c in (20, 193, 270, 243)), "REAL SCAN", "REAL SCAN"),
+                ],
+                [0, 1],
+                [],
+                [],
+                source=item.source,
+            )
+            out_pdf = tmp_path / f"out_{kind}_{hidden}.pdf"
+            assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+            with closing(pdfium.PdfDocument(pdf_path)) as doc:
+                src_arr = np.asarray(doc[0].render(scale=scale).to_pil().convert("RGB"))
+            with closing(pdfium.PdfDocument(out_pdf)) as doc:
+                got = doc[0].get_textpage().get_text_bounded()
+                out_arr = np.asarray(doc[0].render(scale=scale).to_pil().convert("RGB"))
+            assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0
+            assert got.count("PART TWO") == 1, (kind, hidden, got)
+            assert "REAL SCAN" in got
+
+    # Positive control: a real scanned digit inside the gap straddling a highlight step edge must still be preserved.
+    pos_pdf = tmp_path / "gap_digit_on_edge.pdf"
+    im = Image.new("L", (1600, 2400), 255)
+    draw = ImageDraw.Draw(im)
+    draw.rectangle((600, 100, 622, 220), fill=0)
+    with pikepdf.Pdf.new() as pdf:
+        pg = pdf.add_blank_page(page_size=(400, 600))
+        img_obj = pdf.make_stream(
+            im.tobytes(),
+            Type=Name.XObject,
+            Subtype=Name.Image,
+            ColorSpace=Name.DeviceGray,
+            BitsPerComponent=8,
+            Width=1600,
+            Height=2400,
+        )
+        pg.Resources = Dictionary(
+            XObject=Dictionary(Im=img_obj),
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+        )
+        ops = (
+            "q 400 0 0 600 0 0 cm /Im Do Q "
+            "q 0.75 g 17 541 137 44 re f Q "
+            "q 0 g BT /F1 48 Tf 20 545 Td [(PART) -400 (TWO)] TJ ET Q"
+        )
+        pg.Contents = pdf.make_stream(ops.encode())
+        pdf.save(pos_pdf)
+    item = next(iter_pages(pos_pdf))
+    assert item.source is not None
+    scale = item.source.scale
+    page = Page(
+        "p1",
+        *item.image.size,
+        [Line(tuple(int(round(c * scale)) for c in (18, 17, 260, 60)), "PART 1 TWO", "PART 1 TWO")],
+        [0],
+        [],
+        [],
+        source=item.source,
+    )
+    out_pos = tmp_path / "out_gap_digit_on_edge.pdf"
+    assert write_searchable_pdf([page], tmp_path, out_pos) == 1
+    with closing(pdfium.PdfDocument(out_pos)) as doc:
+        got_pos = doc[0].get_textpage().get_text_bounded()
+    assert "PART 1 TWO" in got_pos

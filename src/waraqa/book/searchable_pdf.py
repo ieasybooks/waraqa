@@ -889,12 +889,42 @@ def _make_gap_ink_checker(
         py1 = max(py0, min(h_img, int(round(vy1 * render_scale))))
         if px1 - px0 < 2 or py1 - py0 < 2:
             return False
-        patch = gray[py0:py1, px0:px1].astype(np.int16)
-        axis_along = 1 if view_horiz else 0
-        # Compare each scanline along the reading axis against its own median so uniform highlight bands
-        # (including tight-padded or inverted fills) never look like scanned foreground ink.
-        row_bg = np.median(patch, axis=axis_along, keepdims=True)
-        ink = np.abs(patch - row_bg) >= 40.0
+        cross_pad = max(2, int(round(3.0 * render_scale)))
+        along_pad = max(2, int(round(3.0 * render_scale)))
+        if view_horiz:
+            ey0 = max(0, py0 - cross_pad)
+            ey1 = min(h_img, py1 + cross_pad)
+            ex0 = max(0, px0 - along_pad)
+            ex1 = min(w_img, px1 + along_pad)
+            ext = gray[ey0:ey1, ex0:ex1].astype(np.int16)
+            core_y0, core_y1 = py0 - ey0, py1 - ey0
+            core_x0, core_x1 = px0 - ex0, px1 - ex0
+            axis_along, axis_cross = 1, 0
+        else:
+            ey0 = max(0, py0 - along_pad)
+            ey1 = min(h_img, py1 + along_pad)
+            ex0 = max(0, px0 - cross_pad)
+            ex1 = min(w_img, px1 + cross_pad)
+            ext = gray[ey0:ey1, ex0:ex1].astype(np.int16)
+            core_y0, core_y1 = py0 - ey0, py1 - ey0
+            core_x0, core_x1 = px0 - ex0, px1 - ex0
+            axis_along, axis_cross = 0, 1
+        # Detect localized foreground strokes along the reading axis (dark valleys or light ridges on
+        # dark fills) so uniform highlights and one-sided highlight step edges never look like scanned ink.
+        left_max = np.maximum.accumulate(ext, axis=axis_along)
+        right_max = np.flip(np.maximum.accumulate(np.flip(ext, axis=axis_along), axis=axis_along), axis=axis_along)
+        dark_valley = (np.minimum(left_max, right_max) - ext) >= 40
+        left_min = np.minimum.accumulate(ext, axis=axis_along)
+        right_min = np.flip(np.minimum.accumulate(np.flip(ext, axis=axis_along), axis=axis_along), axis=axis_along)
+        light_ridge = (np.maximum(left_min, right_min) < 100) & ((ext - np.maximum(left_min, right_min)) >= 40)
+        ext_ink = dark_valley | light_ridge
+        # Ignore full-height ruling lines that continue unbroken beyond both cross-axis edges of the gap.
+        core_cross_lo = core_y0 if view_horiz else core_x0
+        core_cross_hi = core_y1 if view_horiz else core_x1
+        if core_cross_lo > 0 and core_cross_hi < ext.shape[axis_cross]:
+            piercing = ext_ink.all(axis=axis_cross, keepdims=True)
+            ext_ink = ext_ink & ~piercing
+        ink = ext_ink[core_y0:core_y1, core_x0:core_x1]
         ink_count = int(ink.sum())
         if ink_count < 8 or float(ink.mean()) < 0.03:
             return False
