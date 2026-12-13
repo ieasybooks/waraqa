@@ -780,26 +780,39 @@ def _insert_out_of_flow_blocks(
                     for offset, (_run, rx0, rx2) in enumerate(sec_runs)
                     if not run_is_sep[sec_lo + offset] and min(bx2, rx2) <= max(bx0, rx0)
                 ]
+                col_body_spans = [
+                    (rx0, rx2)
+                    for offset, (_run, rx0, rx2) in enumerate(sec_runs)
+                    if not run_is_sep[sec_lo + offset]
+                    and min(bx2, rx2) > max(bx0, rx0)
+                    and not any(min(rx2, ox2) > max(rx0, ox0) for ox0, ox2 in other_col_spans)
+                ]
+                col_x0 = min((bx0, *(rx0 for rx0, _ in col_body_spans)))
+                col_x2 = max((bx2, *(rx2 for _, rx2 in col_body_spans)))
                 col_matching = [
-                    run
+                    (offset, run)
                     for offset, (run, rx0, rx2) in enumerate(sec_runs)
-                    if min(bx2, rx2) > max(bx0, rx0)
-                    and (
-                        not run_is_sep[sec_lo + offset]
-                        or (
-                            not any(flow[p] in separators for p in run)
-                            and not any(min(rx2, ox2) > max(rx0, ox0) for ox0, ox2 in other_col_spans)
-                        )
+                    if (not run_is_sep[sec_lo + offset] and min(bx2, rx2) > max(bx0, rx0))
+                    or (
+                        run_is_sep[sec_lo + offset]
+                        and min(col_x2, rx2) > max(col_x0, rx0)
+                        and not any(flow[p] in separators for p in run)
+                        and not any(min(rx2, ox2) > max(rx0, ox0) for ox0, ox2 in other_col_spans)
                     )
                 ]
-                matching_runs = col_matching or [run for run, rx0, rx2 in sec_runs if min(bx2, rx2) > max(bx0, rx0)]
+                matching_runs = [run for _, run in col_matching] or [
+                    run for run, rx0, rx2 in sec_runs if min(bx2, rx2) > max(bx0, rx0)
+                ]
                 if len(matching_runs) > 1:
-                    # Prefer runs whose individual lines actually overlap the block horizontally (so an
-                    # unhinted full-width line at the top/bottom of one run cannot steal another column's block).
+                    # Prefer runs whose individual lines actually overlap the block (while keeping matched
+                    # local column headings) so an unhinted full-width line in one run cannot steal another
+                    # column's block.
+                    local_head_runs = {id(run) for offset, run in col_matching if run_is_sep[sec_lo + offset]}
                     narrow_matches = [
                         run
                         for run in matching_runs
-                        if sum(1 for p in run if min(bx2, boxes[flow[p]][2]) > max(bx0, boxes[flow[p]][0]))
+                        if id(run) in local_head_runs
+                        or sum(1 for p in run if min(bx2, boxes[flow[p]][2]) > max(bx0, boxes[flow[p]][0]))
                         > len(run) / 2
                     ]
                     if narrow_matches:

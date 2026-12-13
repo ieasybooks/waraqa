@@ -8305,3 +8305,53 @@ def test_local_column_heading_beside_taller_prior_column_is_not_a_global_section
     html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([page])[0]).split())
     assert plain == expected, plain
     assert html == expected, html
+
+
+def test_short_table_cell_places_before_offset_local_column_heading_using_column_extent():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+
+    class _NoCouplets:
+        def pairs(self, *args, **kwargs):
+            return []
+
+    expected = "R100 R225 R350 R475 R600 RIGHT_TABLE LEFT_TABLE LEFT_HEAD L310 L425 L540 L655 L770 SUMMARY LATE END"
+    for table_x2, cell_x0, cell_x2 in ((550, 120, 210), (355, 100, 355)):
+        boxes: list[tuple[int, int, int, int]] = []
+        texts: list[str] = []
+        regions: list[Region] = []
+        for y in (100, 225, 350, 475, 600):
+            box = (650, y, 1100, y + 40)
+            boxes.append(box)
+            texts.append(f"R{y}")
+            if y == 475:
+                regions.append(Region("section_header", box, score=0.98))
+        regions.append(Region("table", (650, 700, 1100, 850), score=0.98))
+        regions.append(Region("table", (100, 85, table_x2, 215), score=0.98))
+        boxes.append((cell_x0, 105, cell_x2, 145))
+        texts.append("LEFT_CELL")
+        # Right-aligned local heading inside the left column (360..550) does not directly overlap the short cell.
+        boxes.append((360, 240, 550, 280))
+        texts.append("LEFT_HEAD")
+        regions.append(Region("section_header", (360, 240, 550, 280), score=0.98))
+        for y in (310, 425, 540, 655, 770):
+            boxes.append((100, y, 550, y + 40))
+            texts.append(f"L{y}")
+        boxes.append((400, 960, 800, 1000))
+        texts.append("SUMMARY")
+        regions.append(Region("table", (850, 1140, 1100, 1330), score=0.98))
+        boxes.append((100, 1430, 1100, 1470))
+        texts.append("END")
+
+        page = build_page(
+            "p1", Image.new("L", (1200, 1600), 255), Detections(boxes, texts, texts, set(), regions), _NoCouplets()
+        ).page
+        for a in page.assets:
+            a.cells = [["LATE" if a.box[1] > 1100 else "RIGHT_TABLE" if a.box[0] > 600 else "LEFT_TABLE"]]
+        plain = " ".join(page.text.split())
+        html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([page])[0]).split())
+        assert plain == expected, (table_x2, cell_x0, cell_x2, plain)
+        assert html == expected, (table_x2, cell_x0, cell_x2, html)
