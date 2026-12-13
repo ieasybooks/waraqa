@@ -471,6 +471,8 @@ class SynthBatchStream(IterableDataset):
         self.max_width = max_width
         self.max_pixels = max_pixels
         self.seed = seed
+        if not corpus or not any(encode_label(line, self.index) is not None for line in corpus):
+            raise ValueError("synthetic corpus contains no lines encodable in the target alphabet")
 
     def __iter__(self):
         from data.synth_lines import ArabicLineRenderer, augment_arabic_text
@@ -483,21 +485,31 @@ class SynthBatchStream(IterableDataset):
         # Render a pool of lines and bucket by width to minimize padding waste!
         pool: list[tuple[np.ndarray, list[int], str]] = []
         pool_target = 64
+        max_consecutive_failures = max(256, pool_target * 16)
         while True:
+            consecutive_failures = 0
             while len(pool) < pool_target:
+                if consecutive_failures >= max_consecutive_failures:
+                    raise RuntimeError(
+                        f"SynthBatchStream failed to produce a valid sample after {consecutive_failures} attempts"
+                    )
                 raw = rng.choice(self.corpus)
                 text = augment_arabic_text(raw, rng)
                 enc = encode_label(text, self.index)
                 if enc is None:
+                    consecutive_failures += 1
                     continue
                 target_ids, norm = enc
                 gray = renderer.render_line(norm, rng=rng, degrade=True)
                 if gray is None:
+                    consecutive_failures += 1
                     continue
                 gray = normalize_contrast(gray, gentle=True)
                 arr = scale_to_height(gray, line_height=self.line_height, max_width=self.max_width)
                 if (arr.shape[1] + 3) // 4 < len(target_ids) + 1:
+                    consecutive_failures += 1
                     continue
+                consecutive_failures = 0
                 pool.append((arr, target_ids, norm))
             pool.sort(key=lambda s: s[0].shape[1])
             emitted: list[list[tuple[np.ndarray, list[int], str]]] = []

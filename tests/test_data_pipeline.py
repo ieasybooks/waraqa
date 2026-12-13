@@ -272,3 +272,23 @@ def test_consensus_preserves_unanimous_printed_spelling_over_digital_edition():
     assert stats["kept_3way"] == 1
     assert kept[0]["label"] == printed
     assert "فى" not in kept[0]["label"]
+
+
+def test_synth_batch_stream_rejects_unencodable_corpus_and_bounds_render_failures(monkeypatch):
+    import pytest
+
+    torch = pytest.importorskip("torch")
+    assert torch is not None
+    import data.synth_lines as synth_lines
+    from train.reader import SynthBatchStream
+    from waraqa.alphabet import DEFAULT_ALPHABET
+
+    # 1. Corpus with only out-of-alphabet characters fails immediately instead of looping forever.
+    with pytest.raises(ValueError, match="no lines encodable"):
+        SynthBatchStream(["你好世界", "こんにちは"], None, list(DEFAULT_ALPHABET), 64, 2048, 64 * 1024, seed=0)
+
+    # 2. If renderer consistently returns None, __iter__ fails after bounded retries instead of hanging.
+    stream = SynthBatchStream(["بسم الله"], None, list(DEFAULT_ALPHABET), 64, 2048, 64 * 1024, seed=0)
+    monkeypatch.setattr(synth_lines.ArabicLineRenderer, "render_line", lambda *args, **kwargs: None)
+    with pytest.raises(RuntimeError, match="failed to produce a valid sample"):
+        next(iter(stream))
