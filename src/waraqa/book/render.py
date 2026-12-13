@@ -20,6 +20,7 @@ from .page import (
     Asset,
     Line,
     Page,
+    _spans_both_columns,
     _x_overlaps,
     column_continuation_end_y,
     flow_run_metadata,
@@ -325,7 +326,12 @@ class BookRenderer:
                         fb
                         for fb in future_boxes
                         if (effective_sec_end is None or fb[1] < effective_sec_end)
-                        and not (_x_overlaps(prev_span, fb) and _x_overlaps(incoming_span, fb))
+                        and not _spans_both_columns(
+                            float(fb[0]),
+                            float(fb[2]),
+                            (float(prev_span[0]), float(prev_span[2])),
+                            (float(incoming_span[0]), float(incoming_span[2])),
+                        )
                     ]
                     future_run_bounds = [(fb[0], fb[1], fb[2]) for fb in col_future_boxes]
                     for u in unanchored:

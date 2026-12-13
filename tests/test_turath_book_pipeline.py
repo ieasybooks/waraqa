@@ -10070,3 +10070,72 @@ def test_repeated_edge_digits_still_split_around_unique_interior_native_span(tmp
                     extracted,
                 )
                 assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0
+
+
+def test_minor_overhang_on_bottom_table_does_not_create_false_spanning_continuation_boundary():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+    from waraqa.book.page import column_continuation_end_y
+    from waraqa.book.render import BookRenderer
+
+    class _NoCouplets:
+        def pairs(self, *_a):
+            return []
+
+    # Direct continuation-boundary check: 1–42 px graze on M (350..550) from R table (508..870) is not spanning,
+    # whereas a genuine full-width spanning table (100..870) still caps the vertical boundary.
+    assert column_continuation_end_y((600, 125, 870), (350, 125, 550), [(549, 500, 870)], section_end_y=760) == 760
+    assert column_continuation_end_y((600, 125, 870), (350, 125, 550), [(508, 500, 870)], section_end_y=760) == 760
+    assert column_continuation_end_y((600, 125, 870), (350, 125, 550), [(100, 500, 870)], section_end_y=760) == 500
+
+    def _run_case(owner: str, side: str, span: str | None, over: int) -> None:
+        boxes: list[tuple[int, int, int, int]] = []
+        texts: list[str] = []
+        regions: list[Region] = []
+        want: list[str] = []
+
+        def _line(x0: int, x1: int, y: int, name: str, head: bool = False) -> None:
+            box = (x0, y, x1, y + 32)
+            boxes.append(box)
+            texts.append(name)
+            if head:
+                regions.append(Region("section_header", box, score=0.98))
+            want.append(name)
+
+        if span:
+            _line(100, 870 if span == "full" else 550, 30, "INTRO", head=True)
+        for tag, x0, x1 in (("R", 600, 870), ("M", 350, 550), ("L", 100, 300)):
+            times = (125, 225, 325, 425, 525)
+            if tag == owner:
+                lo = x0 - (50 + over if side == "left" else 0)
+                hi = x1 + (50 + over if side == "right" else 0)
+                regions.append(Region("table", (lo, 525 - 25, hi, 525 + 49), score=0.98))
+            for idx, y in enumerate(times):
+                if tag == owner and idx == 4:
+                    want.append("TABLE")
+                else:
+                    _line(x0, x1, y, f"{tag}{y}")
+        _line(100, 870, 760, "END", head=True)
+
+        page = build_page(
+            "p1",
+            Image.new("L", (1100, 1500), 255),
+            Detections(boxes, texts, texts, set(), regions),
+            _NoCouplets(),
+        ).page
+        for a in page.assets:
+            a.cells = [["TABLE"]]
+        plain = " ".join(page.text.split())
+        html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([page])[0]).split())
+        expected = " ".join(want)
+        assert plain == expected, (owner, side, span, over, plain)
+        assert html == expected, (owner, side, span, over, html)
+
+    for owner, side in (("R", "left"), ("M", "left")):
+        for span in ("full", "partial", None):
+            for over in (0, 1, 25, 42):
+                _run_case(owner, side, span, over)

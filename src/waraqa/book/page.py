@@ -611,6 +611,16 @@ def incoming_column_bounds(
     return x0, cy0, x2
 
 
+def _spans_both_columns(
+    ix0: float,
+    ix2: float,
+    col_a: tuple[float, float],
+    col_b: tuple[float, float],
+) -> bool:
+    """Return True when ``(ix0, ix2)`` meaningfully overlaps both disjoint columns."""
+    return len(_column_hits(ix0, ix2, (col_a, col_b))) == 2
+
+
 def column_continuation_end_y(
     prev_bounds: tuple[int, int, int],
     curr_bounds: tuple[int, int, int],
@@ -624,12 +634,13 @@ def column_continuation_end_y(
     end_y = section_end_y
     if min(prev_x2, curr_x2) <= max(prev_x0, curr_x0):
         min_y = max(prev_y0, curr_y0)
+        prev_col = (float(prev_x0), float(prev_x2))
+        curr_col = (float(curr_x0), float(curr_x2))
         for item in future_items:
             ix0, iy0, ix2 = item[0], item[1], item[2]
             if (
                 iy0 > min_y
-                and min(ix2, prev_x2) > max(ix0, prev_x0)
-                and min(ix2, curr_x2) > max(ix0, curr_x0)
+                and _spans_both_columns(float(ix0), float(ix2), prev_col, curr_col)
                 and (end_y is None or iy0 < end_y)
             ):
                 end_y = iy0
@@ -876,7 +887,12 @@ class Page:
                         fb
                         for fb in future_boxes
                         if (effective_sec_end is None or fb[1] < effective_sec_end)
-                        and not (_x_overlaps(prev_span, fb) and _x_overlaps(incoming_span, fb))
+                        and not _spans_both_columns(
+                            float(fb[0]),
+                            float(fb[2]),
+                            (float(prev_span[0]), float(prev_span[2])),
+                            (float(incoming_span[0]), float(incoming_span[2])),
+                        )
                     ]
                     future_run_bounds = [(fb[0], fb[1], fb[2]) for fb in col_future_boxes]
                     for u in unanchored:
