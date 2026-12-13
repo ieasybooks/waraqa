@@ -503,31 +503,129 @@ def flow_run_section_end_ys(
     return end_ys
 
 
+def _is_minor_column_graze(
+    box_a: tuple[int, int, int, int] | tuple[int, int, int],
+    box_b: tuple[int, int, int, int] | tuple[int, int, int],
+    primary_col: tuple[int, int] | tuple[float, float],
+) -> bool:
+    """Return True when ``box_a`` does not meaningfully overlap ``box_b`` given ``primary_col``."""
+    ax0, ax2 = box_a[0], box_a[2]
+    bx0, bx2 = box_b[0], box_b[2]
+    ov_b = min(ax2, bx2) - max(ax0, bx0)
+    if ov_b <= 0:
+        return True
+    aw = max(0, ax2 - ax0)
+    bw = max(0, bx2 - bx0)
+    px0, px2 = primary_col
+    pw = max(0.0, px2 - px0)
+    ov_p = min(ax2, px2) - max(ax0, px0)
+    return ov_p >= 0.25 * min(aw, pw) and ov_b < 0.25 * min(aw, bw) and ov_b < 0.25 * ov_p
+
+
+def _anchor_transition_box(
+    prev_bounds: tuple[int, int, int],
+    anchor_box: tuple[int, int, int, int],
+    upcoming_runs: Sequence[tuple[tuple[int, int, int], bool]],
+    *,
+    section_end_y: int | None = None,
+) -> tuple[tuple[int, int, int, int], bool]:
+    """Return ``(effective_anchor_box, is_disjoint_col)`` for an anchor relative to ``prev_bounds``."""
+    prev_x0, _, prev_x2 = prev_bounds
+    ax0, ay0, ax2, ay2 = anchor_box
+    ov_prev = min(ax2, prev_x2) - max(ax0, prev_x0)
+    disjoint_upcoming: list[tuple[int, int, int]] = []
+    side_left: bool | None = None
+    last_y0 = ay0
+    for rb, _is_heading in upcoming_runs:
+        rx0, ry0, rx2 = rb
+        if section_end_y is not None and ry0 >= section_end_y:
+            break
+        if ry0 < last_y0:
+            break
+        if rx2 <= prev_x0:
+            if side_left is False:
+                break
+            side_left = True
+            disjoint_upcoming.append(rb)
+            last_y0 = ry0
+        elif rx0 >= prev_x2:
+            if side_left is True:
+                break
+            side_left = False
+            disjoint_upcoming.append(rb)
+            last_y0 = ry0
+        else:
+            break
+    if ov_prev <= 0:
+        if disjoint_upcoming:
+            ux0 = min(rb[0] for rb in disjoint_upcoming)
+            ux2 = max(rb[2] for rb in disjoint_upcoming)
+            aw = max(0, ax2 - ax0)
+            uw = max(0, ux2 - ux0)
+            ov_u = min(ax2, ux2) - max(ax0, ux0)
+            if ov_u >= 0.25 * min(aw, uw):
+                if side_left:
+                    return (min(ax0, ux0), ay0, min(ax2, ux2), ay2), True
+                return (max(ax0, ux0), ay0, max(ax2, ux2), ay2), True
+        return anchor_box, True
+    if not disjoint_upcoming:
+        return anchor_box, False
+    ux0 = min(rb[0] for rb in disjoint_upcoming)
+    ux2 = max(rb[2] for rb in disjoint_upcoming)
+    if not _is_minor_column_graze(anchor_box, (prev_x0, 0, prev_x2), (ux0, ux2)):
+        return anchor_box, False
+    if side_left:
+        return (min(ax0, ux0), ay0, min(ax2, ux2), ay2), True
+    return (max(ax0, ux0), ay0, max(ax2, ux2), ay2), True
+
+
 def should_emit_unanchored_before_box(
     asset: Asset,
     target_box: tuple[int, int, int, int],
     remaining_boxes: Sequence[tuple[int, int, int, int]],
+    *,
+    target_col: tuple[int, int] | None = None,
 ) -> bool:
     """Return True when an unanchored asset belongs immediately before ``target_box`` in reading order."""
     if asset.box[1] >= target_box[1]:
         return False
     ax0, _, ax2, _ = asset.box
     tx0, _, tx2, _ = target_box
+    aw = max(0, ax2 - ax0)
+    tw = max(0, tx2 - tx0)
     ov_target = min(ax2, tx2) - max(ax0, tx0)
+    if target_col is not None:
+        tc0, tc2 = target_col
+        for future in remaining_boxes:
+            fx0, _, fx2, _ = future
+            if (
+                min(fx2, tc2) <= max(fx0, tc0)
+                and _is_minor_column_graze(target_box, future, target_col)
+                and _is_minor_column_graze(asset.box, (tc0, 0, tc2), (fx0, fx2))
+            ):
+                return False
     if ov_target > 0:
-        aw = max(0, ax2 - ax0)
-        tw = max(0, tx2 - tx0)
         if ov_target < 0.25 * min(aw, tw):
             for future in remaining_boxes:
-                if _x_overlaps(future, target_box):
-                    continue
                 fx0, _, fx2, _ = future
                 ov_future = min(ax2, fx2) - max(ax0, fx0)
                 fw = max(0, fx2 - fx0)
-                if ov_future >= 0.25 * min(aw, fw) and ov_target < 0.25 * ov_future:
+                if ov_future < 0.25 * min(aw, fw) or ov_target >= 0.25 * ov_future:
+                    continue
+                ov_ft = min(fx2, tx2) - max(fx0, tx0)
+                if ov_ft <= 0 or (ov_ft < 0.25 * min(fw, tw) and ov_ft < 0.25 * ov_future):
                     return False
         return True
-    return not any(_x_overlaps(asset.box, future) and not _x_overlaps(future, target_box) for future in remaining_boxes)
+    for future in remaining_boxes:
+        fx0, _, fx2, _ = future
+        ov_future = min(ax2, fx2) - max(ax0, fx0)
+        if ov_future <= 0:
+            continue
+        fw = max(0, fx2 - fx0)
+        ov_ft = min(fx2, tx2) - max(fx0, tx0)
+        if ov_ft <= 0 or (ov_ft < 0.25 * min(fw, tw) and ov_ft < 0.25 * ov_future):
+            return False
+    return True
 
 
 def should_emit_unanchored(
@@ -686,7 +784,10 @@ def should_flush_on_run_change(
             fw = max(0, fx2 - fx0)
             if ov_f >= 0.25 * min(aw, fw) and ov_prev < 0.25 * ov_f:
                 return False
-    return not any(min(ax2, fx2) > max(ax0, fx0) and fy0 <= asset.box[1] for fx0, fy0, fx2 in future_bounds)
+    return not any(
+        not _is_minor_column_graze(asset.box, (fx0, fy0, fx2), (prev_x0, prev_x2)) and fy0 <= asset.box[1]
+        for fx0, fy0, fx2 in future_bounds
+    )
 
 
 @dataclass
@@ -840,13 +941,24 @@ class Page:
             future_boxes.extend(
                 tables[m].box for m in anchored_indices if m != k and m not in emitted and table_sides[m] == side_k
             )
+            target_col: tuple[int, int] | None = None
             if prev_run is not None and run_sides[prev_run] == side_k:
-                prev_x0, _, prev_x2 = run_bounds[prev_run]
                 sec_end = run_section_end_y[prev_run]
-                is_section_end = sec_end is not None and anchor_box[1] >= sec_end
-                is_col_transition = (
-                    not _x_overlaps((prev_x0, 0, prev_x2, 0), anchor_box) and anchor_box[1] < run_y2[prev_run]
+                upcoming_runs: list[tuple[tuple[int, int, int], bool]] = []
+                seen_upcoming: set[int] = set()
+                for j in range(flow_seen, len(flow_indices)):
+                    if flow_sides[j] == side_k and flow_indices[j] not in done:
+                        nxt_r = line_to_run[flow_indices[j]]
+                        if nxt_r not in seen_upcoming:
+                            seen_upcoming.add(nxt_r)
+                            upcoming_runs.append((run_bounds[nxt_r], run_is_heading[nxt_r]))
+                effective_anchor_box, is_disjoint_col = _anchor_transition_box(
+                    run_bounds[prev_run], anchor_box, upcoming_runs, section_end_y=sec_end
                 )
+                is_section_end = sec_end is not None and anchor_box[1] >= sec_end
+                is_col_transition = is_disjoint_col and anchor_box[1] < run_y2[prev_run]
+                if not is_disjoint_col:
+                    target_col = (run_bounds[prev_run][0], run_bounds[prev_run][2])
                 if is_section_end or is_col_transition:
                     prior_runs = [
                         (run_bounds[r], run_section_end_y[r])
@@ -854,19 +966,11 @@ class Page:
                         if run_sides[r] == side_k
                     ]
                     outgoing_bounds = outgoing_column_bounds(
-                        run_bounds[prev_run], anchor_box, prior_runs, section_end_y=sec_end
+                        run_bounds[prev_run], effective_anchor_box, prior_runs, section_end_y=sec_end
                     )
                     prev_span = (outgoing_bounds[0], 0, outgoing_bounds[2], 0)
-                    upcoming_runs: list[tuple[tuple[int, int, int], bool]] = []
-                    seen_upcoming: set[int] = set()
-                    for j in range(flow_seen, len(flow_indices)):
-                        if flow_sides[j] == side_k and flow_indices[j] not in done:
-                            nxt_r = line_to_run[flow_indices[j]]
-                            if nxt_r not in seen_upcoming:
-                                seen_upcoming.add(nxt_r)
-                                upcoming_runs.append((run_bounds[nxt_r], run_is_heading[nxt_r]))
                     anchor_bounds = incoming_column_bounds(
-                        outgoing_bounds, anchor_box, upcoming_runs, section_end_y=sec_end
+                        outgoing_bounds, effective_anchor_box, upcoming_runs, section_end_y=sec_end
                     )
                     incoming_span = (anchor_bounds[0], 0, anchor_bounds[2], 0)
                     continuation_candidates: list[tuple[int, int, int] | tuple[int, int, int, int]] = list(future_boxes)
@@ -899,7 +1003,10 @@ class Page:
                         if (
                             u not in emitted
                             and table_sides[u] == side_k
-                            and not any(_x_overlaps(tables[u].box, fb) for fb in col_future_boxes)
+                            and not any(
+                                not _is_minor_column_graze(tables[u].box, fb, (outgoing_bounds[0], outgoing_bounds[2]))
+                                for fb in col_future_boxes
+                            )
                             and should_flush_on_run_change(
                                 tables[u],
                                 outgoing_bounds,
@@ -914,7 +1021,7 @@ class Page:
                 if (
                     u not in emitted
                     and table_sides[u] == side_k
-                    and should_emit_unanchored_before_box(tables[u], anchor_box, future_boxes)
+                    and should_emit_unanchored_before_box(tables[u], anchor_box, future_boxes, target_col=target_col)
                 ):
                     _emit_table(u)
 

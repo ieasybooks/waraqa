@@ -10139,3 +10139,66 @@ def test_minor_overhang_on_bottom_table_does_not_create_false_spanning_continuat
         for span in ("full", "partial", None):
             for over in (0, 1, 25, 42):
                 _run_case(owner, side, span, over)
+
+
+def test_two_column_adjacent_tables_with_minor_gutter_overhang_keep_reading_order():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, Region, build_page
+    from waraqa.book.render import BookRenderer
+
+    class _NoCouplets:
+        def pairs(self, *_args, **_kwargs):
+            return []
+
+    def _run(left_over: int, right_over: int, anchor_right: bool, anchor_left: bool, with_header: bool):
+        boxes: list[tuple[int, int, int, int]] = []
+        texts: list[str] = []
+        regions: list[Region] = []
+        want: list[str] = []
+
+        def _line(x0: int, x1: int, y: int, name: str, head: bool = False) -> None:
+            b = (x0, y, x1, y + 32)
+            boxes.append(b)
+            texts.append(name)
+            if head:
+                regions.append(Region("section_header", b, score=0.98))
+            if not name.endswith("CELL"):
+                want.append(name)
+
+        if with_header:
+            _line(100, 1100, 30, "INTRO", head=True)
+        for y in (125, 225, 325, 425, 525):
+            _line(650, 1100, y, f"R{y}")
+        regions.append(Region("table", (550 - right_over, 600, 1100, 680), score=0.98))
+        if anchor_right:
+            _line(710, 1020, 620, "RCELL")
+        want.append("RIGHT")
+        regions.append(Region("table", (100, 95, 650 + left_over, 175), score=0.98))
+        if anchor_left:
+            _line(190, 450, 125, "LCELL")
+        want.append("LEFT")
+        for y in (225, 325, 425, 525, 625, 725):
+            _line(100, 550, y, f"L{y}")
+        _line(100, 1100, 865, "END", head=True)
+
+        p = build_page(
+            "p1",
+            Image.new("L", (1200, 1600), 255),
+            Detections(boxes, texts, texts, set(), regions),
+            _NoCouplets(),
+        ).page
+        for a in p.assets:
+            a.cells = [["LEFT" if a.box[0] < 300 else "RIGHT"]]
+        plain = " ".join(p.text.split())
+        html = " ".join(re.sub(r"<[^>]+>", " ", BookRenderer().render([p])[0]).split())
+        return plain, html, " ".join(want)
+
+    for anchor_right, anchor_left in ((False, True), (True, False)):
+        for with_header in (False, True):
+            for left_over, right_over in ((-100, 1), (1, -100), (15, 0), (50, 50), (90, 90)):
+                plain, html, expected = _run(left_over, right_over, anchor_right, anchor_left, with_header)
+                assert plain == expected, (anchor_right, anchor_left, with_header, left_over, right_over, plain)
+                assert html == expected, (anchor_right, anchor_left, with_header, left_over, right_over, html)

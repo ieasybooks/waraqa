@@ -20,6 +20,8 @@ from .page import (
     Asset,
     Line,
     Page,
+    _anchor_transition_box,
+    _is_minor_column_graze,
     _spans_both_columns,
     _x_overlaps,
     column_continuation_end_y,
@@ -281,13 +283,24 @@ class BookRenderer:
                 for m in anchored_indices
                 if m != k and m not in emitted_assets and asset_sides[m] == side_k
             )
+            target_col: tuple[int, int] | None = None
             if prev_run is not None and run_sides[prev_run] == side_k:
-                prev_x0, _, prev_x2 = run_bounds[prev_run]
                 sec_end = run_section_end_y[prev_run]
-                is_section_end = sec_end is not None and anchor_box[1] >= sec_end
-                is_col_transition = (
-                    not _x_overlaps((prev_x0, 0, prev_x2, 0), anchor_box) and anchor_box[1] < run_y2[prev_run]
+                upcoming_runs: list[tuple[tuple[int, int, int], bool]] = []
+                seen_upcoming: set[int] = set()
+                for j in range(flow_seen, len(flow_indices)):
+                    if flow_sides[j] == side_k and flow_indices[j] not in done:
+                        nxt_r = line_to_run[flow_indices[j]]
+                        if nxt_r not in seen_upcoming:
+                            seen_upcoming.add(nxt_r)
+                            upcoming_runs.append((run_bounds[nxt_r], run_is_heading[nxt_r]))
+                effective_anchor_box, is_disjoint_col = _anchor_transition_box(
+                    run_bounds[prev_run], anchor_box, upcoming_runs, section_end_y=sec_end
                 )
+                is_section_end = sec_end is not None and anchor_box[1] >= sec_end
+                is_col_transition = is_disjoint_col and anchor_box[1] < run_y2[prev_run]
+                if not is_disjoint_col:
+                    target_col = (run_bounds[prev_run][0], run_bounds[prev_run][2])
                 if is_section_end or is_col_transition:
                     prior_runs = [
                         (run_bounds[r], run_section_end_y[r])
@@ -295,19 +308,11 @@ class BookRenderer:
                         if run_sides[r] == side_k
                     ]
                     outgoing_bounds = outgoing_column_bounds(
-                        run_bounds[prev_run], anchor_box, prior_runs, section_end_y=sec_end
+                        run_bounds[prev_run], effective_anchor_box, prior_runs, section_end_y=sec_end
                     )
                     prev_span = (outgoing_bounds[0], 0, outgoing_bounds[2], 0)
-                    upcoming_runs: list[tuple[tuple[int, int, int], bool]] = []
-                    seen_upcoming: set[int] = set()
-                    for j in range(flow_seen, len(flow_indices)):
-                        if flow_sides[j] == side_k and flow_indices[j] not in done:
-                            nxt_r = line_to_run[flow_indices[j]]
-                            if nxt_r not in seen_upcoming:
-                                seen_upcoming.add(nxt_r)
-                                upcoming_runs.append((run_bounds[nxt_r], run_is_heading[nxt_r]))
                     anchor_bounds = incoming_column_bounds(
-                        outgoing_bounds, anchor_box, upcoming_runs, section_end_y=sec_end
+                        outgoing_bounds, effective_anchor_box, upcoming_runs, section_end_y=sec_end
                     )
                     incoming_span = (anchor_bounds[0], 0, anchor_bounds[2], 0)
                     continuation_candidates: list[tuple[int, int, int] | tuple[int, int, int, int]] = list(future_boxes)
@@ -338,7 +343,12 @@ class BookRenderer:
                         if (
                             u not in emitted_assets
                             and asset_sides[u] == side_k
-                            and not any(_x_overlaps(p.assets[u].box, fb) for fb in col_future_boxes)
+                            and not any(
+                                not _is_minor_column_graze(
+                                    p.assets[u].box, fb, (outgoing_bounds[0], outgoing_bounds[2])
+                                )
+                                for fb in col_future_boxes
+                            )
                             and should_flush_on_run_change(
                                 p.assets[u],
                                 outgoing_bounds,
@@ -353,7 +363,7 @@ class BookRenderer:
                 if (
                     u not in emitted_assets
                     and asset_sides[u] == side_k
-                    and should_emit_unanchored_before_box(p.assets[u], anchor_box, future_boxes)
+                    and should_emit_unanchored_before_box(p.assets[u], anchor_box, future_boxes, target_col=target_col)
                 ):
                     emit_asset(u)
 
