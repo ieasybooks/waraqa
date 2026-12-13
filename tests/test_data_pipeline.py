@@ -317,3 +317,31 @@ def test_reader_split_real_lines_honors_zero_val_split_and_rejects_empty_train()
     # Normal split always retains >= 1 train line and >= 1 val line
     train_real, val_lines = split_real_lines(one * 5, 0.2)
     assert len(train_real) == 4 and len(val_lines) == 1
+
+
+def test_ctc_min_steps_counts_repeated_adjacent_labels(tmp_path: Path):
+    import numpy as np
+    import pytest
+    from PIL import Image
+
+    pytest.importorskip("torch")
+    from train.reader import augment_real_ink, ctc_min_steps, load_tsv_lines
+    from waraqa.alphabet import DEFAULT_ALPHABET
+
+    assert ctc_min_steps([5, 5, 5, 5, 5]) == 9
+    assert ctc_min_steps([1, 2, 3, 4, 5]) == 5
+    assert ctc_min_steps([1, 2, 2, 3]) == 5
+
+    # Narrow 24px image -> 6 CTC steps: impossible for "١١١١١" (needs 9), feasible for 40px -> 10 steps.
+    Image.new("L", (24, 64), 255).save(tmp_path / "narrow.png")
+    Image.new("L", (40, 64), 255).save(tmp_path / "wide.png")
+    (tmp_path / "labels.tsv").write_text("narrow.png\t١١١١١\nwide.png\t١١١١١\n", encoding="utf-8")
+    loaded = load_tsv_lines(tmp_path, list(DEFAULT_ALPHABET), line_height=64, crop=False)
+    assert len(loaded) == 1
+    assert loaded[0][0].shape[1] == 40
+
+    # Horizontal squeeze augmentation must never reduce width below ctc_min_steps=9 (min width >= 33px).
+    base_ink = np.zeros((64, 36), dtype=np.uint8)  # 9 CTC steps exactly
+    for seed in range(40):
+        aug = augment_real_ink(base_ink, ctc_min_steps([5, 5, 5, 5, 5]), random.Random(seed))
+        assert (aug.shape[1] + 3) // 4 >= 9

@@ -296,6 +296,11 @@ def load_warm_start(
 # ---- data loading, streaming synthetic DataLoader & collation
 
 
+def ctc_min_steps(target_ids: list[int] | tuple[int, ...]) -> int:
+    """Minimum CTC time steps required to emit ``target_ids`` (including mandatory blanks between repeats)."""
+    return len(target_ids) + sum(a == b for a, b in zip(target_ids, target_ids[1:]))
+
+
 def encode_label(text: str, index: dict[str, int]) -> tuple[list[int], str] | None:
     norm = normalize_label(text)
     if not norm:
@@ -329,12 +334,13 @@ def load_tsv_lines(
                 unknown[ch] = unknown.get(ch, 0) + 1
             continue
         image = preprocess(folder / name, crop=crop, line_height=line_height, max_width=max_width)
-        if (image.shape[1] + 3) // 4 < len(visual) + 1:
+        target_ids = [index[ch] for ch in visual]
+        if (image.shape[1] + 3) // 4 < ctc_min_steps(target_ids):
             too_narrow += 1
             continue
         # Store compactly as uint8 ink (0..255) so 80k+ real lines fit easily in RAM
         ink_u8 = np.clip(np.rint(image * 255.0), 0, 255).astype(np.uint8)
-        lines.append((ink_u8, [index[ch] for ch in visual], norm))
+        lines.append((ink_u8, target_ids, norm))
     if unknown:
         top = "".join(sorted(unknown))
         print(f"[data] skipped lines with OOV chars in {folder}: {top}", file=sys.stderr)
@@ -361,7 +367,7 @@ def width_batches(items: list[tuple[np.ndarray, list[int], str]], max_pixels: in
 
 def augment_real_ink(
     ink: np.ndarray,
-    n_targets: int,
+    min_ctc_steps: int,
     rng: random.Random,
     max_width: int = MAX_WIDTH,
 ) -> np.ndarray:
@@ -379,7 +385,7 @@ def augment_real_ink(
     # 1. Mild horizontal aspect-ratio stretch (0.88-1.12x), keeping CTC length safe
     if rng.random() < 0.50 and w > 16:
         new_w = max(8, min(max_width, round(w * rng.uniform(0.88, 1.12))))
-        if (new_w + 3) // 4 >= n_targets + 1:
+        if (new_w + 3) // 4 >= min_ctc_steps:
             out = cv2.resize(out, (new_w, h), interpolation=cv2.INTER_LINEAR)
             w = new_w
 
@@ -435,7 +441,7 @@ def collate_samples(
     max_width: int = MAX_WIDTH,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     imgs = [
-        augment_real_ink(img, len(ids), augment_rng, max_width=max_width)
+        augment_real_ink(img, ctc_min_steps(ids), augment_rng, max_width=max_width)
         if augment_rng is not None
         else (img.astype(np.float32) * (1.0 / 255.0) if img.dtype == np.uint8 else img)
         for img, ids, _ in samples
@@ -506,7 +512,7 @@ class SynthBatchStream(IterableDataset):
                     continue
                 gray = normalize_contrast(gray, gentle=True)
                 arr = scale_to_height(gray, line_height=self.line_height, max_width=self.max_width)
-                if (arr.shape[1] + 3) // 4 < len(target_ids) + 1:
+                if (arr.shape[1] + 3) // 4 < ctc_min_steps(target_ids):
                     consecutive_failures += 1
                     continue
                 consecutive_failures = 0
