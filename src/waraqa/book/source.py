@@ -848,10 +848,12 @@ def _filter_opaque_backdrop_span(
                 end -= 1
         kept_per_tok[t_idx] = tok_k[start:end]
 
-    # Also drop any contiguous run of >= 6 non-contributing glyphs within a single surviving token
-    # (such as a tightly spaced hidden prefix/suffix over a solid matching banner), while keeping
-    # short 1–5 glyph smudges over textured scan backdrops intact.
+    # Also drop any contiguous run of >= 6 non-contributing glyphs within a single surviving token,
+    # or any contiguous interior run of >= 3 non-contributing glyphs lying on a uniform painted-color-matching
+    # solid backdrop (e.g. 'VOL2024X' or 'THEOLDX' crossing a solid bar), while preserving isolated 1–2 glyph
+    # smudges and short textured-scan obscurations.
     min_hidden_run = 6
+    min_solid_interior_run = 3
     for t_idx, tok_k in enumerate(kept_per_tok):
         if not tok_k:
             continue
@@ -867,7 +869,21 @@ def _filter_opaque_backdrop_span(
                 while run_end < m and not flags[tok_k[run_end]]:
                     run_end += 1
                 if run_end - pos < min_hidden_run:
-                    filtered.extend(tok_k[pos:run_end])
+                    if solid_match_flags is None:
+                        filtered.extend(tok_k[pos:run_end])
+                    else:
+                        sub_pos = pos
+                        while sub_pos < run_end:
+                            if not solid_match_flags[tok_k[sub_pos]]:
+                                filtered.append(tok_k[sub_pos])
+                                sub_pos += 1
+                            else:
+                                sub_end = sub_pos + 1
+                                while sub_end < run_end and solid_match_flags[tok_k[sub_end]]:
+                                    sub_end += 1
+                                if sub_end - sub_pos < min_solid_interior_run:
+                                    filtered.extend(tok_k[sub_pos:sub_end])
+                                sub_pos = sub_end
                 pos = run_end
         kept_per_tok[t_idx] = filtered
 

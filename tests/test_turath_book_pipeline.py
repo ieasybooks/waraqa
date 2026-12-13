@@ -6285,3 +6285,80 @@ def test_dense_smaller_body_lines_do_not_restore_duplicate_ocr_on_large_thin_hea
         assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0, hidden
         assert "I I I" in extracted and "I I" in extracted and "A REAL SCANNED LINE" in extracted, (hidden, extracted)
         assert "١١١" not in extracted and "١١" not in extracted, (hidden, extracted)
+
+
+def test_interior_hidden_runs_on_matching_solid_backdrop_are_dropped_while_smudges_stay_intact(tmp_path):
+    from contextlib import closing
+
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.page import Line, Page
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import _analyze_visible_text, _visible_text_runs_view, iter_pages
+
+    scan_img = Image.new("L", (400, 300), 255)
+    ImageDraw.Draw(scan_img).text((25, 50), "REAL SCAN", 0, font=ImageFont.load_default(size=36))
+
+    # 1. Three 12pt labels with 3-5 interior hidden glyphs ('OLD', '2024', 'STALE') on a matching solid black bar
+    #    must drop the hidden interior runs (count=12 < 20, residual=True) so searchable PDF export still runs.
+    for tag, prefix, hidden_mid, bar in (
+        ("inside_2024", "VOL", "2024", "49 458 27 105"),
+        ("inside_old", "THE", "OLD", "49 458 25 105"),
+        ("inside_stale", "VOL", "STALE", "49 458 38 105"),
+    ):
+        pdf_path = tmp_path / f"{tag}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            pg = pdf.add_blank_page(page_size=(400, 600))
+            img = pdf.make_stream(
+                scan_img.tobytes(),
+                Type=Name.XObject,
+                Subtype=Name.Image,
+                ColorSpace=Name.DeviceGray,
+                BitsPerComponent=8,
+                Width=400,
+                Height=300,
+            )
+            pg.Resources = Dictionary(
+                XObject=Dictionary(Im=img),
+                Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+            )
+            ops = f"q 400 0 0 300 0 150 cm /Im Do Q q 0 g {bar} re f Q "
+            for y in (537, 507, 477):
+                ops += f"q 0 g BT /F1 12 Tf 25 {y} Td 0 Tr [({prefix}) ({hidden_mid}) (X)] TJ ET Q "
+            pg.Contents = pdf.make_stream(ops.encode())
+            pdf.save(pdf_path)
+
+        with closing(pdfium.PdfDocument(pdf_path)) as doc:
+            cnt, _, unstr = _analyze_visible_text(doc[0], need_boxes=False)
+        assert cnt == 12 and unstr is True, (tag, cnt, unstr)
+
+        item = next(iter_pages(pdf_path))
+        assert item.source is not None and item.source.has_text is False
+        ocr_box = (40, int(round(190 * item.source.scale)), 260, int(round(255 * item.source.scale)))
+        page = Page("p1", *item.image.size, [Line(ocr_box, "REAL SCAN", "REAL SCAN")], [0], [], [], source=item.source)
+        out_pdf = tmp_path / f"{tag}_out.pdf"
+        assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+        with closing(pdfium.PdfDocument(pdf_path)) as sdoc, closing(pdfium.PdfDocument(out_pdf)) as odoc:
+            src_arr = np.asarray(sdoc[0].render(scale=item.source.scale).to_pil().convert("RGB"))
+            out_arr = np.asarray(odoc[0].render(scale=item.source.scale).to_pil().convert("RGB"))
+            extracted = odoc[0].get_textpage().get_text_bounded()
+        assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0, tag
+        assert prefix in extracted and "REAL SCAN" in extracted and hidden_mid not in extracted, (tag, extracted)
+
+    # 2. Control: a narrow 1-2 glyph smudge inside a visible word over a black rectangle stays intact.
+    smudge_pdf = tmp_path / "narrow_smudge.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        pg = pdf.add_blank_page(page_size=(400, 600))
+        pg.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        pg.Contents = pdf.make_stream(b"q 0 g 44 516 9 14 re f Q\nq 0 g BT /F1 12 Tf 25 520 Td 0 Tr (HELLO) Tj ET Q\n")
+        pdf.save(smudge_pdf)
+    with closing(pdfium.PdfDocument(smudge_pdf)) as doc:
+        cnt, _, unstr = _analyze_visible_text(doc[0], need_boxes=False)
+        runs, _ = _visible_text_runs_view(doc[0])
+    assert cnt == 5 and unstr is False and [t for _, t in runs] == ["HELLO"], (cnt, unstr, runs)
