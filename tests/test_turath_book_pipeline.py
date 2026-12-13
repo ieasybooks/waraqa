@@ -3639,3 +3639,59 @@ def test_white_on_white_text_is_invisible_while_white_on_dark_stays_visible(tmp_
     # 2. White text over a dark background banner remains genuinely visible.
     dark_bg = b"q 0 g 0 510 400 50 re f Q "
     assert _run("white_on_dark", dark_bg + white_txt, height=300) == (27, False, True, 0, "")
+
+
+def test_spaced_visible_labels_in_single_text_object_do_not_suppress_middle_ocr(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book import source as src_mod
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+
+    image = Image.new("L", (400, 600), 255)
+    ImageDraw.Draw(image).text((25, 200), "REAL SCAN", 0, font=ImageFont.load_default(size=36))
+    ys, xs = np.nonzero(np.asarray(image) < 150)
+    box = (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+
+    for tag, contents in (
+        ("tj", b"q 0 g BT /F1 19 Tf 5 371 Td 0 Tr [(X) -11300 (Y)] TJ ET Q "),
+        ("spaces", b"q 0 g BT /F1 19 Tf 5 371 Td 0 Tr (X" + b" " * 40 + b"Y) Tj ET Q "),
+        (
+            "clipped_tj",
+            b"q 0 360 25 35 re 225 360 30 35 re W n 0 g BT /F1 19 Tf 5 371 Td 0 Tr [(X) -11300 (Y)] TJ ET Q ",
+        ),
+    ):
+        pdf_path = tmp_path / f"{tag}.pdf"
+        with pikepdf.Pdf.new() as doc:
+            p = doc.add_blank_page(page_size=(400, 600))
+            im_stream = doc.make_stream(
+                image.tobytes(),
+                Type=Name.XObject,
+                Subtype=Name.Image,
+                ColorSpace=Name.DeviceGray,
+                BitsPerComponent=8,
+                Width=400,
+                Height=600,
+            )
+            p.Resources = Dictionary(
+                XObject=Dictionary(Im=im_stream),
+                Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+            )
+            p.Contents = doc.make_stream(b"q 400 0 0 600 0 0 cm /Im Do Q " + contents)
+            doc.save(pdf_path)
+
+        with closing(pdfium.PdfDocument(pdf_path)) as d:
+            cnt, boxes = src_mod._visible_text_stats(d[0])
+        assert cnt == 2, tag
+        assert len(boxes) == 2, (tag, boxes)
+        item = next(src_mod.iter_pages(pdf_path))
+        line = Line(tuple(round(c * item.source.scale) for c in box), "REAL SCAN", "REAL SCAN")
+        pg = Page("p0001", *item.image.size, [line], [0], [], [], source=item.source)
+        out_pdf = tmp_path / f"{tag}_out.pdf"
+        assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+        with closing(pdfium.PdfDocument(out_pdf)) as out_doc:
+            extracted = out_doc[0].get_textpage().get_text_bounded()
+        assert "REAL SCAN" in extracted and "X" in extracted and "Y" in extracted, (tag, extracted)

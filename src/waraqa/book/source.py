@@ -480,7 +480,46 @@ def _rendered_text_diff_mask(
     return np.any(before != after, axis=-1)
 
 
-def _analyze_visible_text(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, float, float, float]], bool]:
+def _split_glyph_spans(
+    glyph_rects: Sequence[tuple[float, float, float, float]],
+    *,
+    gap_factor: float = 1.5,
+) -> list[tuple[float, float, float, float]]:
+    """Merge adjacent glyph boxes into tight spans, splitting across large empty gaps."""
+    spans: list[tuple[float, float, float, float]] = []
+    cur: tuple[float, float, float, float] | None = None
+    prev: tuple[float, float, float, float] | None = None
+    for rect in glyph_rects:
+        if rect[2] <= rect[0] or rect[3] <= rect[1]:
+            continue
+        if cur is None or prev is None:
+            cur = rect
+            prev = rect
+            continue
+        dx = max(0.0, max(prev[0], rect[0]) - min(prev[2], rect[2]))
+        dy = max(0.0, max(prev[1], rect[1]) - min(prev[3], rect[3]))
+        unit = max(prev[3] - prev[1], rect[3] - rect[1], prev[2] - prev[0], rect[2] - rect[0], 1.0)
+        if dx > gap_factor * unit or dy > gap_factor * unit:
+            spans.append(cur)
+            cur = rect
+        else:
+            cur = (
+                min(cur[0], rect[0]),
+                min(cur[1], rect[1]),
+                max(cur[2], rect[2]),
+                max(cur[3], rect[3]),
+            )
+        prev = rect
+    if cur is not None:
+        spans.append(cur)
+    return spans
+
+
+def _analyze_visible_text(
+    page: pdfium.PdfPage,
+    *,
+    need_boxes: bool = True,
+) -> tuple[int, list[tuple[float, float, float, float]], bool]:
     """Return ``(visible_nonws_chars, visible_text_boxes, has_unstripped_nonclip_invisible)``."""
     tp = page.get_textpage()
     if tp.count_chars() == 0:
@@ -555,6 +594,7 @@ def _analyze_visible_text(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, 
     boxes: list[tuple[float, float, float, float]] = []
     has_unstripped_nonclip = False
     ambiguous: list[tuple[object, tuple[float, float, float, float], bool]] = []
+    direct_objs: list[tuple[object, tuple[float, float, float, float], str]] = []
     for idx, (otype, obj, rect, in_zero_alpha_form, has_clip) in enumerate(entries):
         if otype != text_type:
             continue
@@ -567,11 +607,40 @@ def _analyze_visible_text(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, 
         if in_zero_alpha_form or has_clip or idx in covered_indices or _text_needs_render_check(obj):
             ambiguous.append((obj, rect, is_nonclip))
             continue
-        n_chars = _text_obj_nonws_count(obj, tp)
-        if n_chars > 0:
-            count += n_chars
-            if rect[2] > rect[0] and rect[3] > rect[1]:
-                boxes.append(rect)
+        obj_text = _text_obj_nonws_text(obj, tp)
+        if obj_text:
+            count += len(obj_text)
+            if need_boxes and rect[2] > rect[0] and rect[3] > rect[1]:
+                direct_objs.append((obj, rect, obj_text))
+
+    char_cache: (
+        tuple[
+            dict[int, list[tuple[float, float, float, float]]] | None,
+            list[tuple[str, tuple[float, float, float, float]]],
+        ]
+        | None
+    ) = None
+
+    def _own_char_boxes(obj, obj_text: str, obj_rect: tuple[float, float, float, float]):
+        nonlocal char_cache
+        if char_cache is None:
+            char_cache = _nonws_char_boxes(tp)
+        chars_by_obj, all_chars = char_cache
+        if chars_by_obj is not None:
+            ptr = _obj_ptr(obj)
+            return chars_by_obj.get(ptr, ()) if ptr is not None else ()
+        return _fallback_own_char_boxes(obj_text, obj_rect, all_chars)
+
+    if need_boxes and direct_objs:
+        for obj, obj_rect, obj_text in direct_objs:
+            own_chars = _own_char_boxes(obj, obj_text, obj_rect)
+            clipped_chars = [
+                hit
+                for cr in own_chars
+                if (hit := _intersect_rects(cr, obj_rect)) is not None and not _is_empty_rect(hit)
+            ]
+            spans = _split_glyph_spans(clipped_chars) if clipped_chars else [obj_rect]
+            boxes.extend(spans)
 
     if ambiguous:
         # Clipped paths (triangles, holes, disjoint rects, text clips, leading whitespace) and zero-alpha
@@ -588,15 +657,10 @@ def _analyze_visible_text(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, 
                     has_unstripped_nonclip = True
         else:
             ih, iw = batch_mask.shape
-            chars_by_obj, all_chars = _nonws_char_boxes(tp)
             for idx, (obj, obj_rect, is_nonclip) in enumerate(ambiguous):
                 obj_text = _text_obj_nonws_text(obj, tp)
                 raw_chars = len(obj_text)
-                if chars_by_obj is not None:
-                    ptr = _obj_ptr(obj)
-                    own_chars = chars_by_obj.get(ptr, ()) if ptr is not None else ()
-                else:
-                    own_chars = _fallback_own_char_boxes(obj_text, obj_rect, all_chars)
+                own_chars = _own_char_boxes(obj, obj_text, obj_rect)
                 obj_visible = 0
                 if own_chars:
                     overlaps_other = any(
@@ -609,7 +673,7 @@ def _analyze_visible_text(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, 
                         else batch_mask
                     )
                     if obj_mask.any():
-                        merged: tuple[float, float, float, float] | None = None
+                        visible_hits: list[tuple[float, float, float, float]] = []
                         for char_rect in own_chars:
                             hit = _intersect_rects(char_rect, obj_rect)
                             if hit is None or _is_empty_rect(hit):
@@ -618,20 +682,12 @@ def _analyze_visible_text(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, 
                             if dx1 <= dx0 or dy1 <= dy0 or not obj_mask[dy0:dy1, dx0:dx1].any():
                                 continue
                             obj_visible += 1
-                            merged = (
-                                hit
-                                if merged is None
-                                else (
-                                    min(merged[0], hit[0]),
-                                    min(merged[1], hit[1]),
-                                    max(merged[2], hit[2]),
-                                    max(merged[3], hit[3]),
-                                )
-                            )
+                            if need_boxes:
+                                visible_hits.append(hit)
                         obj_visible = min(obj_visible, raw_chars)
                         count += obj_visible
-                        if merged is not None and merged[2] > merged[0] and merged[3] > merged[1]:
-                            boxes.append(merged)
+                        if need_boxes and visible_hits:
+                            boxes.extend(_split_glyph_spans(visible_hits))
                 if is_nonclip and raw_chars > obj_visible:
                     has_unstripped_nonclip = True
     return count, boxes, has_unstripped_nonclip
@@ -639,19 +695,19 @@ def _analyze_visible_text(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, 
 
 def _visible_text_stats(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, float, float, float]]]:
     """Return ``(visible_nonws_chars, visible_text_boxes)`` with per-object glyph verification."""
-    count, boxes, _ = _analyze_visible_text(page)
+    count, boxes, _ = _analyze_visible_text(page, need_boxes=True)
     return count, boxes
 
 
 def _has_unstripped_invisible_text(page: pdfium.PdfPage) -> bool:
     """Return True when non-clipping text objects on ``page`` still contain clipped/invisible non-whitespace chars."""
-    _, _, has_unstripped_nonclip = _analyze_visible_text(page)
+    _, _, has_unstripped_nonclip = _analyze_visible_text(page, need_boxes=False)
     return has_unstripped_nonclip
 
 
 def _visible_text_char_count(page: pdfium.PdfPage) -> int:
     """Count non-whitespace characters belonging to visible (painted, non-zero-opacity) text objects."""
-    count, _ = _visible_text_stats(page)
+    count, _, _ = _analyze_visible_text(page, need_boxes=False)
     return count
 
 
