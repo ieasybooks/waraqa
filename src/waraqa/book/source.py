@@ -515,6 +515,104 @@ def _split_glyph_spans(
     return spans
 
 
+class _RectSpatialIndex:
+    """Fast 2D spatial index partitioning page rectangles into fine cells, 1D strips, and coarse cells."""
+
+    __slots__ = (
+        "_px0",
+        "_py0",
+        "_inv_cw",
+        "_inv_ch",
+        "_grid_n",
+        "_coarse_n",
+        "_cells",
+        "_v_strips",
+        "_h_strips",
+        "_coarse",
+    )
+
+    def __init__(self, bbox: tuple[float, float, float, float], *, grid_n: int = 32, coarse_n: int = 8) -> None:
+        bx0, by0, bx1, by1 = bbox
+        px0, px1 = min(bx0, bx1), max(bx0, bx1)
+        py0, py1 = min(by0, by1), max(by0, by1)
+        self._px0 = px0
+        self._py0 = py0
+        self._grid_n = grid_n
+        self._coarse_n = coarse_n
+        self._inv_cw = grid_n / max(1e-3, px1 - px0)
+        self._inv_ch = grid_n / max(1e-3, py1 - py0)
+        self._cells: dict[tuple[int, int], list[tuple[int, tuple[float, float, float, float]]]] = {}
+        self._v_strips: dict[int, list[tuple[int, tuple[float, float, float, float]]]] = {}
+        self._h_strips: dict[int, list[tuple[int, tuple[float, float, float, float]]]] = {}
+        self._coarse: dict[tuple[int, int], list[tuple[int, tuple[float, float, float, float]]]] = {}
+
+    def _span(self, rect: tuple[float, float, float, float]) -> tuple[int, int, int, int]:
+        n = self._grid_n - 1
+        gx0 = max(0, min(n, int((rect[0] - self._px0) * self._inv_cw)))
+        gx1 = max(0, min(n, int((rect[2] - self._px0) * self._inv_cw)))
+        gy0 = max(0, min(n, int((rect[1] - self._py0) * self._inv_ch)))
+        gy1 = max(0, min(n, int((rect[3] - self._py0) * self._inv_ch)))
+        return gx0, gx1, gy0, gy1
+
+    def add(self, rect: tuple[float, float, float, float], tag: int = -1) -> None:
+        gx0, gx1, gy0, gy1 = self._span(rect)
+        nx = gx1 - gx0 + 1
+        ny = gy1 - gy0 + 1
+        item = (tag, rect)
+        if nx * ny <= 16:
+            for gx in range(gx0, gx1 + 1):
+                for gy in range(gy0, gy1 + 1):
+                    self._cells.setdefault((gx, gy), []).append(item)
+        elif nx <= 4:
+            for gx in range(gx0, gx1 + 1):
+                self._v_strips.setdefault(gx, []).append(item)
+        elif ny <= 4:
+            for gy in range(gy0, gy1 + 1):
+                self._h_strips.setdefault(gy, []).append(item)
+        else:
+            step = max(1, self._grid_n // self._coarse_n)
+            for cx in range(gx0 // step, gx1 // step + 1):
+                for cy in range(gy0 // step, gy1 // step + 1):
+                    self._coarse.setdefault((cx, cy), []).append(item)
+
+    def has_overlap(self, rect: tuple[float, float, float, float], *, exclude_tag: int | None = None) -> bool:
+        if not (self._cells or self._v_strips or self._h_strips or self._coarse):
+            return False
+        gx0, gx1, gy0, gy1 = self._span(rect)
+        if self._coarse:
+            step = max(1, self._grid_n // self._coarse_n)
+            for cx in range(gx0 // step, gx1 // step + 1):
+                for cy in range(gy0 // step, gy1 // step + 1):
+                    bucket = self._coarse.get((cx, cy))
+                    if bucket and any(
+                        tag != exclude_tag and not _is_empty_rect(_intersect_rects(rect, cr)) for tag, cr in bucket
+                    ):
+                        return True
+        if self._v_strips:
+            for gx in range(gx0, gx1 + 1):
+                bucket = self._v_strips.get(gx)
+                if bucket and any(
+                    tag != exclude_tag and not _is_empty_rect(_intersect_rects(rect, cr)) for tag, cr in bucket
+                ):
+                    return True
+        if self._h_strips:
+            for gy in range(gy0, gy1 + 1):
+                bucket = self._h_strips.get(gy)
+                if bucket and any(
+                    tag != exclude_tag and not _is_empty_rect(_intersect_rects(rect, cr)) for tag, cr in bucket
+                ):
+                    return True
+        if self._cells:
+            for gx in range(gx0, gx1 + 1):
+                for gy in range(gy0, gy1 + 1):
+                    bucket = self._cells.get((gx, gy))
+                    if bucket and any(
+                        tag != exclude_tag and not _is_empty_rect(_intersect_rects(rect, cr)) for tag, cr in bucket
+                    ):
+                        return True
+        return False
+
+
 def _analyze_visible_text(
     page: pdfium.PdfPage,
     *,
@@ -540,55 +638,19 @@ def _analyze_visible_text(
             include_clipped_out_types=frozenset({text_type}),
         )
     )
-    # Mark text objects overlapped by any later non-text artwork in paint order using a 2D spatial grid
-    # so pages with many margin vector paths stay O(N) instead of scanning all later covers per text object.
-    bx0, by0, bx1, by1 = page.get_bbox()
-    px0, px1 = min(bx0, bx1), max(bx0, bx1)
-    py0, py1 = min(by0, by1), max(by0, by1)
-    grid_n = 32
-    inv_cw = grid_n / max(1e-3, px1 - px0)
-    inv_ch = grid_n / max(1e-3, py1 - py0)
-
-    def _grid_span(r: tuple[float, float, float, float]) -> tuple[int, int, int, int]:
-        gx0 = max(0, min(grid_n - 1, int((r[0] - px0) * inv_cw)))
-        gx1 = max(0, min(grid_n - 1, int((r[2] - px0) * inv_cw)))
-        gy0 = max(0, min(grid_n - 1, int((r[1] - py0) * inv_ch)))
-        gy1 = max(0, min(grid_n - 1, int((r[3] - py0) * inv_ch)))
-        return gx0, gx1, gy0, gy1
-
+    # Mark text objects overlapped by any later non-text artwork in paint order using a 2D spatial index
+    # (fine cells + 1D vertical/horizontal strips + coarse cells) to avoid quadratic margin-path scans.
+    page_bbox = page.get_bbox()
     covered_indices: set[int] = set()
-    cover_grid: dict[tuple[int, int], list[tuple[float, float, float, float]]] = {}
-    large_covers: list[tuple[float, float, float, float]] = []
+    cover_index = _RectSpatialIndex(page_bbox)
     for idx in range(len(entries) - 1, -1, -1):
         otype, _, rect, _, _ = entries[idx]
         if rect is None or _is_empty_rect(rect):
             continue
         if otype in cover_types:
-            gx0, gx1, gy0, gy1 = _grid_span(rect)
-            if (gx1 - gx0 + 1) * (gy1 - gy0 + 1) > 16:
-                large_covers.append(rect)
-            else:
-                for gx in range(gx0, gx1 + 1):
-                    for gy in range(gy0, gy1 + 1):
-                        cover_grid.setdefault((gx, gy), []).append(rect)
-        else:
-            if large_covers and any(not _is_empty_rect(_intersect_rects(rect, cr)) for cr in large_covers):
-                covered_indices.add(idx)
-                continue
-            if not cover_grid:
-                continue
-            gx0, gx1, gy0, gy1 = _grid_span(rect)
-            hit_cover = False
-            for gx in range(gx0, gx1 + 1):
-                for gy in range(gy0, gy1 + 1):
-                    cell = cover_grid.get((gx, gy))
-                    if cell and any(not _is_empty_rect(_intersect_rects(rect, cr)) for cr in cell):
-                        hit_cover = True
-                        break
-                if hit_cover:
-                    break
-            if hit_cover:
-                covered_indices.add(idx)
+            cover_index.add(rect, idx)
+        elif cover_index.has_overlap(rect):
+            covered_indices.add(idx)
 
     count = 0
     boxes: list[tuple[float, float, float, float]] = []
@@ -657,16 +719,16 @@ def _analyze_visible_text(
                     has_unstripped_nonclip = True
         else:
             ih, iw = batch_mask.shape
+            ambiguous_index = _RectSpatialIndex(page_bbox)
+            for other_idx, (_, other_rect, _) in enumerate(ambiguous):
+                ambiguous_index.add(other_rect, other_idx)
             for idx, (obj, obj_rect, is_nonclip) in enumerate(ambiguous):
                 obj_text = _text_obj_nonws_text(obj, tp)
                 raw_chars = len(obj_text)
                 own_chars = _own_char_boxes(obj, obj_text, obj_rect)
                 obj_visible = 0
                 if own_chars:
-                    overlaps_other = any(
-                        other_idx != idx and not _is_empty_rect(_intersect_rects(obj_rect, other_rect))
-                        for other_idx, (_, other_rect, _) in enumerate(ambiguous)
-                    )
+                    overlaps_other = ambiguous_index.has_overlap(obj_rect, exclude_tag=idx)
                     obj_mask = (
                         _rendered_text_diff_mask(page, [obj], before=before, probe_scale=probe_scale)
                         if overlaps_other

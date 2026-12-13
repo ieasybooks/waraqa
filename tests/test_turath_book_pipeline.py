@@ -3970,3 +3970,44 @@ def test_unanchored_asset_between_narrow_centered_headings_stays_in_its_section(
                 f0 = html.index("<figure>")
                 f1 = html.index("<figure>", f0 + 1)
                 assert html.index("HEAD0") < f0 < html.index("HEAD1") < f1 < html.index("R1-745")
+
+
+def test_long_margin_paths_and_nonoverlapping_white_labels_stay_linear(tmp_path: Path, monkeypatch):
+    from contextlib import closing
+
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+
+    from waraqa.book import source as src_mod
+
+    n = 600
+    for kind in ("rules", "white"):
+        pdf_path = tmp_path / f"{kind}_{n}.pdf"
+        with pikepdf.Pdf.new() as doc:
+            p = doc.add_blank_page(page_size=(612, 792))
+            p.Resources = Dictionary(
+                Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+            )
+            text = "".join(f"BT /F1 5 Tf {65 + (i % 32) * 14} {100 + 10 * (i // 32)} Td (ab) Tj ET " for i in range(n))
+            if kind == "rules":
+                art = "".join(f"{10 + (i % 80) / 2:.1f} {20 + (i % 120)} 0.05 530 re f " for i in range(n))
+                stream = text + art
+            else:
+                stream = "0 g 0 0 612 792 re f 1 g " + text
+            p.Contents = doc.make_stream(stream.encode())
+            doc.save(pdf_path)
+
+        calls = 0
+        orig = src_mod._intersect_rects
+
+        def counting(a, b, _orig=orig):
+            nonlocal calls
+            calls += 1
+            return _orig(a, b)
+
+        monkeypatch.setattr(src_mod, "_intersect_rects", counting)
+        with closing(pdfium.PdfDocument(pdf_path)) as doc:
+            assert src_mod._visible_text_char_count(doc[0]) == 2 * n
+        monkeypatch.setattr(src_mod, "_intersect_rects", orig)
+        assert calls < 40 * n, (kind, calls)
