@@ -708,6 +708,93 @@ def _group_glyph_spans(
     return groups
 
 
+def _filter_opaque_backdrop_span(
+    span_items: Sequence[_GlyphItem],
+    flags: Sequence[bool],
+    tp,
+) -> tuple[list[list[_GlyphItem]], bool]:
+    """Filter non-contributing tokens (and adjacent hidden tails) out of an opaque-backdrop span."""
+    n = len(span_items)
+    if n == 0 or not any(flags):
+        return [], False
+    if all(flags):
+        return [list(span_items)], True
+
+    tokens: list[list[int]] = [[0]]
+    for idx in range(1, n):
+        _, prev_rect, prev_ci = span_items[idx - 1]
+        _, rect, ci = span_items[idx]
+        dx = max(0.0, max(prev_rect[0], rect[0]) - min(prev_rect[2], rect[2]))
+        dy = max(0.0, max(prev_rect[1], rect[1]) - min(prev_rect[3], rect[3]))
+        unit = max(
+            prev_rect[3] - prev_rect[1],
+            rect[3] - rect[1],
+            prev_rect[2] - prev_rect[0],
+            rect[2] - rect[0],
+            1.0,
+        )
+        has_ws = False
+        if prev_ci >= 0 and ci >= 0 and 1 < abs(ci - prev_ci) <= 8:
+            lo, hi = (prev_ci, ci) if prev_ci < ci else (ci, prev_ci)
+            for k in range(lo + 1, hi):
+                uc = int(pdfium_c.FPDFText_GetUnicode(tp, k))
+                if uc != 0 and chr(uc).isspace():
+                    has_ws = True
+                    break
+        if has_ws or dx > 0.25 * unit or dy > 0.5 * unit:
+            tokens.append([idx])
+        else:
+            tokens[-1].append(idx)
+
+    # First identify tokens that have zero changed pixels.
+    tok_has_vis = [any(flags[i] for i in tok) for tok in tokens]
+    kept_per_tok: list[list[int]] = [list(tok) if vis else [] for tok, vis in zip(tokens, tok_has_vis)]
+
+    # Preserve an isolated 1-glyph smudge sandwiched strictly between two visible glyphs in adjacent tokens.
+    for t_idx, tok in enumerate(tokens):
+        if (
+            not kept_per_tok[t_idx]
+            and len(tok) == 1
+            and 0 < t_idx < len(tokens) - 1
+            and kept_per_tok[t_idx - 1]
+            and kept_per_tok[t_idx + 1]
+            and flags[kept_per_tok[t_idx - 1][-1]]
+            and flags[kept_per_tok[t_idx + 1][0]]
+        ):
+            kept_per_tok[t_idx] = list(tok)
+
+    # When a contributing token sits directly next to a dropped non-contributing token, trim any
+    # non-contributing boundary glyphs on the side facing the dropped hidden run.
+    for t_idx, tok_k in enumerate(kept_per_tok):
+        if not tok_k:
+            continue
+        start, end = 0, len(tok_k)
+        if t_idx > 0 and not kept_per_tok[t_idx - 1]:
+            while start < end and not flags[tok_k[start]]:
+                start += 1
+        if t_idx + 1 < len(kept_per_tok) and not kept_per_tok[t_idx + 1]:
+            while end > start and not flags[tok_k[end - 1]]:
+                end -= 1
+        kept_per_tok[t_idx] = tok_k[start:end]
+
+    kept_set = {i for tok_k in kept_per_tok for i in tok_k}
+    if not kept_set:
+        return [], False
+    if len(kept_set) == n:
+        return [list(span_items)], True
+    subspans: list[list[_GlyphItem]] = []
+    cur: list[_GlyphItem] = []
+    for idx, item in enumerate(span_items):
+        if idx in kept_set:
+            cur.append(item)
+        elif cur:
+            subspans.append(cur)
+            cur = []
+    if cur:
+        subspans.append(cur)
+    return subspans, False
+
+
 def _split_glyph_spans_with_ranges(
     glyphs: Sequence[_GlyphItem],
     tp,
@@ -1140,15 +1227,18 @@ def _analyze_visible_text_full(
                     all_spans = _group_glyph_spans(all_clipped_items)
                     if opaque_backdrop_only:
                         contributing_spans: list[list[_GlyphItem]] = []
+                        all_contributed = bool(all_spans)
                         for span_items in all_spans:
-                            if any(
-                                dx1 > dx0 and dy1 > dy0 and obj_mask[dy0:dy1, dx0:dx1].any()
+                            flags = [
+                                dx1 > dx0 and dy1 > dy0 and bool(obj_mask[dy0:dy1, dx0:dx1].any())
                                 for _, hit, _ in span_items
                                 for dx0, dy0, dx1, dy1 in (_page_rect_to_device_box(page, iw, ih, hit),)
-                            ):
-                                contributing_spans.append(span_items)
+                            ]
+                            kept_subspans, intact = _filter_opaque_backdrop_span(span_items, flags, tp)
+                            if not intact:
+                                all_contributed = False
+                            contributing_spans.extend(kept_subspans)
                         if contributing_spans:
-                            all_contributed = len(contributing_spans) == len(all_spans)
                             obj_visible = (
                                 raw_chars
                                 if all_contributed

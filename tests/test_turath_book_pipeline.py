@@ -4805,3 +4805,99 @@ def test_raster_fallback_native_run_merging_does_not_suppress_ocr_in_gap(tmp_pat
         assert "42" in extracted, (x_right, extracted)
         assert "A" in extracted and "Z" in extracted, (x_right, extracted)
         assert "HIDDEN OCR" not in extracted, (x_right, extracted)
+
+
+def test_single_tj_short_gap_and_boundary_hidden_runs_over_backdrop_are_rejected(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import _analyze_visible_text, _visible_text_runs_view, iter_pages
+
+    scan_img = Image.new("L", (400, 300), 255)
+    ImageDraw.Draw(scan_img).text((25, 50), "REAL SCAN", 0, font=ImageFont.load_default(size=36))
+    stale = "STALE OLD OCR OF EARLIER EDITION"
+
+    # 1. Shorter TJ shifts (-800, -1000), explicit space, and zero-gap concatenation into a black banner
+    #    must count only "VOL" (3 chars), flag residual hidden text, and reattach only "VOL".
+    variants = [
+        ("tj_800", f"[(VOL) -800 ({stale})] TJ"),
+        ("tj_1000", f"[(VOL) -1000 ({stale})] TJ"),
+        ("space", f"(VOL   {stale}) Tj"),
+        ("tight_multi", f"[(VOL) -200 ({stale})] TJ"),
+    ]
+    for tag, show_op in variants:
+        banner_x = 49 if tag == "tight_multi" else 52
+        for scan_h in (300, 600):
+            pdf_path = tmp_path / f"{tag}_{scan_h}.pdf"
+            with pikepdf.Pdf.new() as doc:
+                p = doc.add_blank_page(page_size=(400, 600))
+                im = doc.make_stream(
+                    scan_img.tobytes(),
+                    Type=Name.XObject,
+                    Subtype=Name.Image,
+                    ColorSpace=Name.DeviceGray,
+                    BitsPerComponent=8,
+                    Width=400,
+                    Height=300,
+                )
+                p.Resources = Dictionary(
+                    XObject=Dictionary(Im=im),
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                )
+                top = (600 - scan_h) // 2
+                stream = (
+                    f"q 400 0 0 {scan_h} 0 {top} cm /Im Do Q\n"
+                    f"q 0 g {banner_x} 510 {400 - banner_x} 50 re f Q\n"
+                    f"q 0 g BT /F1 12 Tf 25 520 Td 0 Tr {show_op} ET Q\n"
+                ).encode()
+                p.Contents = doc.make_stream(stream)
+                doc.save(pdf_path)
+
+            with closing(pdfium.PdfDocument(pdf_path)) as doc:
+                vis_count, _, has_unstripped = _analyze_visible_text(doc[0], need_boxes=False)
+                runs, _ = _visible_text_runs_view(doc[0])
+            assert vis_count == 3, (tag, scan_h, vis_count)
+            assert has_unstripped is True, (tag, scan_h)
+            assert [text for _, text in runs] == ["VOL"], (tag, scan_h, runs)
+
+            info = next(iter_pages(pdf_path))
+            assert info.source is not None and info.source.has_text is False, (tag, scan_h)
+            pg = Page(
+                "p0001",
+                *info.image.size,
+                [Line((40, 260, 220, 290), "REAL SCAN", "REAL SCAN")],
+                [0],
+                [],
+                [],
+                source=info.source,
+            )
+            out_pdf = tmp_path / f"{tag}_{scan_h}_out.pdf"
+            assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+            with closing(pdfium.PdfDocument(pdf_path)) as sdoc, closing(pdfium.PdfDocument(out_pdf)) as odoc:
+                s_arr = np.asarray(sdoc[0].render(scale=info.source.scale).to_pil().convert("RGB"))
+                o_arr = np.asarray(odoc[0].render(scale=info.source.scale).to_pil().convert("RGB"))
+                extracted = odoc[0].get_textpage().get_text_bounded()
+            assert int(np.any(s_arr != o_arr, axis=-1).sum()) == 0, (tag, scan_h)
+            assert "VOL" in extracted and "REAL SCAN" in extracted, (tag, scan_h, extracted)
+            assert "STALE" not in extracted, (tag, scan_h, extracted)
+
+    # 2. Textured-scan control: a visible sentence crossing a narrow dark smudge that obscures 1-2 glyphs
+    #    must stay fully visible with zero residual flag.
+    tex_pdf = tmp_path / "textured_control.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(400, 600))
+        p.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        p.Contents = doc.make_stream(
+            b"q 0 g 46 510 8 30 re f Q\nq 0 g BT /F1 12 Tf 25 520 Td 0 Tr (HELLO WORLD) Tj ET Q\n"
+        )
+        doc.save(tex_pdf)
+    with closing(pdfium.PdfDocument(tex_pdf)) as doc:
+        cnt, _, residual = _analyze_visible_text(doc[0], need_boxes=False)
+    assert cnt == len("HELLOWORLD")
+    assert residual is False
