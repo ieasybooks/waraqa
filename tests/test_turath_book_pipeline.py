@@ -8408,3 +8408,66 @@ def test_local_column_heading_after_full_width_intro_is_not_a_global_section_bre
     html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([page])[0]).split())
     assert plain == expected, plain
     assert html == expected, html
+
+
+def test_trailing_full_width_line_splits_from_column_after_leading_intro_separation():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+
+    class _NoCouplets:
+        def pairs(self, *args, **kwargs):
+            return []
+
+    expected = (
+        "INTRO R100 R225 R350 R475 R600 RIGHT_TABLE LEFT_TABLE LEFT_HEAD L310 L425 L540 L655 L770 SUMMARY LATE END"
+    )
+    for right_anchor in (True, False):
+        boxes: list[tuple[int, int, int, int]] = []
+        texts: list[str] = []
+        regions: list[Region] = []
+        boxes.append((100, 9, 1100, 49))
+        texts.append("INTRO")
+        for y in (100, 225, 350, 475, 600):
+            boxes.append((650, y, 1100, y + 40))
+            texts.append(f"R{y}")
+        regions.append(Region("table", (650, 700, 1100, 850), score=0.98))
+        if right_anchor:
+            boxes.append((650, 720, 1100, 760))
+            texts.append("RIGHT_CELL")
+        regions.append(Region("table", (100, 55, 355, 215), score=0.98))
+        boxes.append((100, 75, 355, 115))
+        texts.append("LEFT_CELL")
+        # Narrow local heading in left column, full left prose below, unanchored spanning summary table,
+        # and a trailing full-width END line that must split from the left column after INTRO separates.
+        boxes.append((100, 240, 355, 280))
+        texts.append("LEFT_HEAD")
+        regions.append(Region("section_header", (100, 240, 355, 280), score=0.98))
+        for y in (310, 425, 540, 655, 770):
+            boxes.append((100, y, 550, y + 40))
+            texts.append(f"L{y}")
+        regions.append(Region("table", (400, 930, 800, 1070), score=0.98))
+        regions.append(Region("table", (850, 1140, 1100, 1330), score=0.98))
+        boxes.append((100, 1430, 1100, 1470))
+        texts.append("END")
+
+        page = build_page(
+            "p1", Image.new("L", (1200, 1600), 255), Detections(boxes, texts, texts, set(), regions), _NoCouplets()
+        ).page
+        for a in page.assets:
+            label = (
+                "LATE"
+                if a.box[1] > 1100
+                else "SUMMARY"
+                if a.box[1] > 900
+                else "RIGHT_TABLE"
+                if a.box[0] > 600
+                else "LEFT_TABLE"
+            )
+            a.cells = [[label]]
+        plain = " ".join(page.text.split())
+        html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([page])[0]).split())
+        assert plain == expected, (right_anchor, plain)
+        assert html == expected, (right_anchor, html)

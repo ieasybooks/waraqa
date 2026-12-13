@@ -179,7 +179,40 @@ def flow_run_metadata(
             r_idx += len(replacement) - 1
             continue
         r_idx += 1
-    runs = [run for _, run in work]
+
+    # Re-split trailing full-width continuations that became distinguishable from a prior column once
+    # a leading full-width introduction was separated from that column above.
+    final_runs: list[list[int]] = []
+    final_spans: list[tuple[int, int, int]] = []
+    for side, run in work:
+        cur: list[int] = []
+        cur_x0 = 0
+        cur_x2 = 0
+        for idx in run:
+            box = lines[idx].box
+            if cur and min(box[2], cur_x2) > max(box[0], cur_x0):
+                spans_prior = any(
+                    r_side == side and min(cur_x2, rx2) <= max(cur_x0, rx0) and min(box[2], rx2) > max(box[0], rx0)
+                    for r_side, rx0, rx2 in final_spans
+                )
+                if spans_prior:
+                    final_runs.append(cur)
+                    final_spans.append((side, cur_x0, cur_x2))
+                    cur = [idx]
+                    cur_x0, cur_x2 = box[0], box[2]
+                    continue
+            if not cur:
+                cur = [idx]
+                cur_x0, cur_x2 = box[0], box[2]
+            else:
+                cur.append(idx)
+                cur_x0 = min(cur_x0, box[0])
+                cur_x2 = max(cur_x2, box[2])
+        if cur:
+            final_runs.append(cur)
+            final_spans.append((side, cur_x0, cur_x2))
+
+    runs = final_runs
     line_to_run = {idx: r_idx for r_idx, run in enumerate(runs) for idx in run}
     bounds = [
         (
