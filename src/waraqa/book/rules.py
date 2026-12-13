@@ -540,6 +540,29 @@ def _order_flow(
     return flow
 
 
+def order_page(
+    boxes: Boxes,
+    texts: Sequence[str],
+    width: float,
+    height: float,
+    roles: Mapping[int, Role] | Sequence[Role],
+    pairs: Sequence[tuple[int, int]] = (),
+    entries: Sequence[tuple[int, int]] = (),
+) -> list[int]:
+    """Compute reading order from finalized line roles, couplet pairs, and contents entries."""
+    if not boxes:
+        return []
+    role_map = roles if isinstance(roles, Mapping) else dict(enumerate(roles))
+    hm = line_height(boxes)
+    spread = split_spread(boxes, width, height)
+    order: list[int] = []
+    for ids in spread or [list(range(len(boxes)))]:
+        id_set = set(ids)
+        side_pairs = [(a, b) for a, b in (*pairs, *entries) if a in id_set and b in id_set]
+        order.extend(_order(ids, boxes, texts, role_map, side_pairs, hm))
+    return order
+
+
 def _order(ids, boxes, texts, roles, pairs, hm) -> list[int]:
     """Reading order per page:
     Header -> Matn (RTL columns) -> Sharh/Body/Headings/Poetry (with tables & figure text inline)

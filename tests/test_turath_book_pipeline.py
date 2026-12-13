@@ -1700,3 +1700,28 @@ def test_two_column_staggered_and_unhinted_gutter_headings_keep_reading_order():
     ]
     res_two = layout(two_sec_boxes, two_prose, 1000, 1400, hints={})
     assert res_two.order == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+
+def test_rejected_preliminary_couplets_reset_to_body_and_recompute_reading_order():
+    import numpy as np
+
+    from waraqa.book.analyze import structure
+
+    class _RejectCouplets:
+        def pairs(self, *args, **kwargs):
+            return []
+
+    # Two side-by-side rows (<3 pairs -> is_verse returns None, so rules.layout tentatively tags POETRY).
+    boxes = [
+        (540.0, 120.0, 880.0, 150.0),  # 0: right 1
+        (540.0, 170.0, 880.0, 200.0),  # 1: right 2
+        (120.0, 120.0, 460.0, 150.0),  # 2: left 1
+        (120.0, 170.0, 460.0, 200.0),  # 3: left 2
+    ]
+    texts = ["العمود الأيمن أولا", "العمود الأيمن ثانيا", "العمود الأيسر أولا", "العمود الأيسر ثانيا"]
+    gray = np.full((600, 1000), 255, dtype=np.uint8)
+    s = structure(boxes, texts, [], gray, _RejectCouplets())
+    assert s.pairs == []
+    assert all(r == Role.BODY for r in s.roles)
+    # Column-first reading order (right column then left column), NOT couplet pair order [0, 2, 1, 3]
+    assert s.order == [0, 1, 2, 3]

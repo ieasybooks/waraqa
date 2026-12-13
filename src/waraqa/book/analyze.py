@@ -247,11 +247,20 @@ def structure(
         roles = _drop_watermarks(roles, boxes, gray)
         _extend_code(roles, boxes, texts)
     pairs = _couplets(couplets.pairs(boxes, texts, width, height, regions, base), roles, base, texts)
+    paired_ids = {i for pair in pairs for i in pair}
+    starts = set(base.starts)
+    rejected_starts = {a for a, _ in base.pairs if a not in paired_ids}
+    starts -= rejected_starts
+    for i, role in enumerate(roles):
+        if role == Role.POETRY and i not in paired_ids:
+            roles[i] = Role.BODY
     for a, b in pairs:
         roles[a] = roles[b] = Role.POETRY
+        starts.add(a)
     if Role.MATN not in roles:
         roles = [Role.BODY if r == Role.SHARH else r for r in roles]
-    return PageStructure(roles=roles, order=base.order, starts=set(base.starts), pairs=pairs, entries=base.entries)
+    order = rules.order_page(boxes, texts, width, height, roles, pairs, base.entries)
+    return PageStructure(roles=roles, order=order, starts=starts, pairs=pairs, entries=base.entries)
 
 
 def _extend_code(roles: list[Role], boxes: list[Box], texts: list[str]) -> None:
