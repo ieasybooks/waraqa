@@ -4398,3 +4398,71 @@ def test_overlapping_ambiguous_text_objects_batch_disjoint_render_diffs(tmp_path
         cnt2, _, has_unstripped2 = src_mod._analyze_visible_text(doc[0], need_boxes=False)
     assert cnt2 == len("VISIBLE")
     assert has_unstripped2 is True
+
+
+def test_single_tj_with_visible_and_black_on_black_spans_counts_and_reattaches_only_visible_span(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import _analyze_visible_text, _visible_text_runs_view, iter_pages
+
+    scan_img = Image.new("L", (400, 300), 255)
+    ImageDraw.Draw(scan_img).text((5, 45), "REAL SCAN", 0, font=ImageFont.load_default(size=38))
+    stale = "STALE OLD OCR OF EARLIER EDITION"
+
+    for scan_h in (300, 600):
+        pdf_path = tmp_path / f"joined_{scan_h}.pdf"
+        with pikepdf.Pdf.new() as doc:
+            p = doc.add_blank_page(page_size=(400, 600))
+            im = doc.make_stream(
+                scan_img.tobytes(),
+                Type=Name.XObject,
+                Subtype=Name.Image,
+                ColorSpace=Name.DeviceGray,
+                BitsPerComponent=8,
+                Width=400,
+                Height=300,
+            )
+            p.Resources = Dictionary(
+                XObject=Dictionary(Im=im),
+                Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+            )
+            stream = (
+                f"q 400 0 0 {scan_h} 0 0 cm /Im Do Q\n"
+                "q 0 g 110 510 290 50 re f Q\n"
+                f"q 0 g BT /F1 12 Tf 25 520 Td 0 Tr [(VOL) -7000 ({stale})] TJ ET Q\n"
+            ).encode()
+            p.Contents = doc.make_stream(stream)
+            doc.save(pdf_path)
+
+        with closing(pdfium.PdfDocument(pdf_path)) as doc:
+            vis_count, _, has_unstripped = _analyze_visible_text(doc[0], need_boxes=False)
+            runs, _ = _visible_text_runs_view(doc[0])
+        assert vis_count == 3, scan_h
+        assert has_unstripped is True, scan_h
+        assert [text for _, text in runs] == ["VOL"], (scan_h, runs)
+
+        info = next(iter_pages(pdf_path))
+        assert info.source is not None and info.source.has_text is False
+        pg = Page(
+            "p0001",
+            *info.image.size,
+            [Line((40, 260, 220, 290), "REAL SCAN", "REAL SCAN")],
+            [0],
+            [],
+            [],
+            source=info.source,
+        )
+        out_pdf = tmp_path / f"joined_{scan_h}_out.pdf"
+        assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+        with closing(pdfium.PdfDocument(pdf_path)) as sdoc, closing(pdfium.PdfDocument(out_pdf)) as odoc:
+            src_arr = np.asarray(sdoc[0].render(scale=info.source.scale).to_pil().convert("RGB"))
+            out_arr = np.asarray(odoc[0].render(scale=info.source.scale).to_pil().convert("RGB"))
+            txt = odoc[0].get_textpage().get_text_bounded()
+        assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0
+        assert "VOL" in txt and "REAL SCAN" in txt
+        assert "STALE" not in txt

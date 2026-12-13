@@ -594,6 +594,36 @@ def _split_glyph_spans(
     return spans
 
 
+def _group_glyph_spans(
+    glyphs: Sequence[_GlyphItem],
+    *,
+    gap_factor: float = 1.5,
+) -> list[list[_GlyphItem]]:
+    """Partition ``(char, rect, char_index)`` glyphs into spatially contiguous spans."""
+    groups: list[list[_GlyphItem]] = []
+    cur: list[_GlyphItem] = []
+    prev_rect: tuple[float, float, float, float] | None = None
+    for ch, rect, ci in glyphs:
+        if rect[2] <= rect[0] or rect[3] <= rect[1]:
+            continue
+        if not cur or prev_rect is None:
+            cur = [(ch, rect, ci)]
+            prev_rect = rect
+            continue
+        dx = max(0.0, max(prev_rect[0], rect[0]) - min(prev_rect[2], rect[2]))
+        dy = max(0.0, max(prev_rect[1], rect[1]) - min(prev_rect[3], rect[3]))
+        unit = max(prev_rect[3] - prev_rect[1], rect[3] - rect[1], prev_rect[2] - prev_rect[0], rect[2] - rect[0], 1.0)
+        if dx > gap_factor * unit or dy > gap_factor * unit:
+            groups.append(cur)
+            cur = [(ch, rect, ci)]
+        else:
+            cur.append((ch, rect, ci))
+        prev_rect = rect
+    if cur:
+        groups.append(cur)
+    return groups
+
+
 def _split_glyph_spans_with_text(
     glyphs: Sequence[_GlyphItem],
     tp,
@@ -963,43 +993,75 @@ def _analyze_visible_text_full(
                 if own_chars:
                     obj_mask = color_masks[color_of[amb_idx]] if amb_idx in color_of else batch_mask
                     if obj_mask.any():
-                        visible_items: list[_GlyphItem] = []
-                        all_clipped_items: list[_GlyphItem] = []
-                        for ch, char_rect, ci in own_chars:
-                            hit = _intersect_rects(char_rect, obj_rect)
-                            if hit is None or _is_empty_rect(hit):
-                                continue
-                            if opaque_backdrop_only and (need_boxes or need_runs):
-                                all_clipped_items.append((ch, hit, ci))
-                            dx0, dy0, dx1, dy1 = _page_rect_to_device_box(page, iw, ih, hit)
-                            if dx1 <= dx0 or dy1 <= dy0 or not obj_mask[dy0:dy1, dx0:dx1].any():
-                                continue
-                            obj_visible += 1
-                            if need_boxes or need_runs:
-                                visible_items.append((ch, hit, ci))
-                        if opaque_backdrop_only and obj_visible > 0:
-                            obj_visible = raw_chars
-                            if need_boxes or need_runs:
-                                visible_items = all_clipped_items
+                        all_clipped_items: list[_GlyphItem] = [
+                            (ch, hit, ci)
+                            for ch, char_rect, ci in own_chars
+                            if (hit := _intersect_rects(char_rect, obj_rect)) is not None and not _is_empty_rect(hit)
+                        ]
+                        all_spans = _group_glyph_spans(all_clipped_items)
+                        if opaque_backdrop_only:
+                            contributing_spans: list[list[_GlyphItem]] = []
+                            for span_items in all_spans:
+                                if any(
+                                    dx1 > dx0 and dy1 > dy0 and obj_mask[dy0:dy1, dx0:dx1].any()
+                                    for _, hit, _ in span_items
+                                    for dx0, dy0, dx1, dy1 in (_page_rect_to_device_box(page, iw, ih, hit),)
+                                ):
+                                    contributing_spans.append(span_items)
+                            if contributing_spans:
+                                all_contributed = len(contributing_spans) == len(all_spans)
+                                obj_visible = (
+                                    raw_chars
+                                    if all_contributed
+                                    else min(raw_chars, sum(len(s) for s in contributing_spans))
+                                )
+                                count += obj_visible
+                                if need_runs:
+                                    sub_idx = 0
+                                    for span_items in contributing_spans:
+                                        full_text = (
+                                            raw_text if (all_contributed and len(contributing_spans) == 1) else None
+                                        )
+                                        for sr, st in _split_glyph_spans_with_text(
+                                            span_items, tp, full_raw_text=full_text
+                                        ):
+                                            indexed_runs.append((entry_idx, sub_idx, sr, st))
+                                            sub_idx += 1
+                                            if need_boxes:
+                                                boxes.append(sr)
+                                elif need_boxes:
+                                    for span_items in contributing_spans:
+                                        boxes.extend(_split_glyph_spans([r for _, r, _ in span_items]))
                         else:
+                            visible_items: list[_GlyphItem] = []
+                            intact_spans: list[list[_GlyphItem]] = []
+                            unclipped = sum(len(s) for s in all_spans) >= raw_chars
+                            for span_items in all_spans:
+                                span_vis: list[_GlyphItem] = []
+                                for ch, hit, ci in span_items:
+                                    dx0, dy0, dx1, dy1 = _page_rect_to_device_box(page, iw, ih, hit)
+                                    if dx1 <= dx0 or dy1 <= dy0 or not obj_mask[dy0:dy1, dx0:dx1].any():
+                                        continue
+                                    span_vis.append((ch, hit, ci))
+                                if span_vis:
+                                    obj_visible += len(span_vis)
+                                    visible_items.extend(span_vis)
+                                    if unclipped and len(span_vis) == len(span_items):
+                                        intact_spans.append(span_vis)
                             obj_visible = min(obj_visible, raw_chars)
-                        count += obj_visible
-                        if visible_items:
-                            if need_runs and obj_visible == raw_chars:
-                                span_runs = _split_glyph_spans_with_text(visible_items, tp, full_raw_text=raw_text)
-                                for sub_idx, (sr, st) in enumerate(span_runs):
-                                    indexed_runs.append((entry_idx, sub_idx, sr, st))
-                                if need_boxes:
-                                    boxes.extend(r for r, _ in span_runs)
-                            elif need_boxes:
+                            count += obj_visible
+                            if need_runs and intact_spans:
+                                all_intact = len(intact_spans) == len(all_spans) and obj_visible == raw_chars
+                                sub_idx = 0
+                                for span_items in intact_spans:
+                                    full_text = raw_text if (all_intact and len(intact_spans) == 1) else None
+                                    for sr, st in _split_glyph_spans_with_text(span_items, tp, full_raw_text=full_text):
+                                        indexed_runs.append((entry_idx, sub_idx, sr, st))
+                                        sub_idx += 1
+                                if need_boxes and visible_items:
+                                    boxes.extend(_split_glyph_spans([r for _, r, _ in visible_items]))
+                            elif need_boxes and visible_items:
                                 boxes.extend(_split_glyph_spans([r for _, r, _ in visible_items]))
-                        elif opaque_backdrop_only and obj_visible > 0:
-                            if need_runs:
-                                norm = " ".join(raw_text.split())
-                                if norm:
-                                    indexed_runs.append((entry_idx, 0, obj_rect, norm))
-                            if need_boxes:
-                                boxes.append(obj_rect)
                 if is_nonclip and raw_chars > obj_visible:
                     has_unstripped_nonclip = True
     indexed_runs.sort(key=lambda item: (item[0], item[1]))
