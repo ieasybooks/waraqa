@@ -8877,3 +8877,27 @@ def test_stretched_captions_and_ellipses_preserve_word_order_and_spacing(tmp_pat
             after = np.array(pg.render(scale=2).to_pil().convert("RGB"))
         assert int(np.any(before != after, axis=-1).sum()) == 0
         assert out_text == orig_text, (label, angle, tz, orig_text, out_text)
+
+
+def test_varwidth_ttf_hhea_summary_metrics_match_actual_glyph_outlines_and_notdef():
+    import struct
+
+    from waraqa.book.searchable_pdf import _build_varwidth_ttf, _ttf_checksum
+
+    # Narrow glyphs whose advances are all smaller than GID 0's 500-unit advance, plus an empty space glyph.
+    metrics = [(144, 364, 0, 800), (144, 145, 0, 800), (0, 250, 0, 0)]
+    ttf = _build_varwidth_ttf(metrics)
+    assert _ttf_checksum(ttf) == 0xB1B0AFBA
+
+    num_tables = struct.unpack_from(">H", ttf, 4)[0]
+    tables: dict[bytes, bytes] = {}
+    for i in range(num_tables):
+        tag, _, offset, length = struct.unpack_from(">4sIII", ttf, 12 + i * 16)
+        tables[tag] = ttf[offset : offset + length]
+
+    adv_max, min_lsb, min_rsb, x_max_extent = struct.unpack_from(">Hhhh", tables[b"hhea"], 10)
+    # GID 0 (.notdef) has advance 500; non-empty GIDs have inset=2 -> x_lo=2, x_hi=142, rsb=min(364-142, 145-142)=3.
+    assert (adv_max, min_lsb, min_rsb, x_max_extent) == (500, 2, 3, 142)
+
+    head_xmin, head_ymin, head_xmax, head_ymax = struct.unpack_from(">hhhh", tables[b"head"], 36)
+    assert (head_xmin, head_ymin, head_xmax, head_ymax) == (2, 0, 142, 800)

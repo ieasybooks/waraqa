@@ -1506,8 +1506,11 @@ def _build_varwidth_ttf(metrics: Sequence[tuple[int, int] | tuple[int, int, int,
     offsets = [0, 0]
     cur = 0
     hmtx_parts = [struct.pack(">Hh", 500, 0)]
+    x_mins: list[int] = []
+    x_maxs: list[int] = []
     y_mins: list[int] = []
     y_maxs: list[int] = []
+    rsbs: list[int] = []
     for entry in metrics:
         gw, aw = entry[0], entry[1]
         y_lo, y_hi = (entry[2], entry[3]) if len(entry) >= 4 else (0, 800)
@@ -1520,8 +1523,11 @@ def _build_varwidth_ttf(metrics: Sequence[tuple[int, int] | tuple[int, int, int,
         dx = x_hi - x_lo
         dy = max(1, y_hi - y_lo)
         y_hi = y_lo + dy
+        x_mins.append(x_lo)
+        x_maxs.append(x_hi)
         y_mins.append(y_lo)
         y_maxs.append(y_hi)
+        rsbs.append(aw - x_hi)
         glyph = (
             struct.pack(">hhhhhHH", 1, x_lo, y_lo, x_hi, y_hi, 3, 0)
             + bytes([0x01, 0x21, 0x11, 0x21])
@@ -1535,10 +1541,14 @@ def _build_varwidth_ttf(metrics: Sequence[tuple[int, int] | tuple[int, int, int,
         hmtx_parts.append(struct.pack(">Hh", aw, x_lo))
     glyf = b"".join(glyf_parts) or b"\x00\x00\x00\x00"
     loca = struct.pack(f">{len(offsets)}I", *offsets)
-    max_gw = max((entry[0] for entry in metrics if entry[0] > 0), default=500)
-    max_adv = max((entry[1] for entry in metrics), default=500)
+    max_adv = max((500, *(entry[1] for entry in metrics)))
+    head_x_min = min(x_mins, default=0)
+    head_x_max = max(x_maxs, default=0)
     head_y_min = min(y_mins, default=0)
-    head_y_max = max(y_maxs, default=800)
+    head_y_max = max(y_maxs, default=0)
+    min_lsb = min(x_mins, default=0)
+    min_rsb = min(rsbs, default=0)
+    x_max_extent = max(x_maxs, default=0)
     ascent = max(800, head_y_max)
     descent = min(-200, head_y_min)
     head = struct.pack(
@@ -1551,9 +1561,9 @@ def _build_varwidth_ttf(metrics: Sequence[tuple[int, int] | tuple[int, int, int,
         1000,
         0,
         0,
-        0,
+        head_x_min,
         head_y_min,
-        max_gw,
+        head_x_max,
         head_y_max,
         0,
         8,
@@ -1568,9 +1578,9 @@ def _build_varwidth_ttf(metrics: Sequence[tuple[int, int] | tuple[int, int, int,
         descent,
         0,
         max_adv,
-        0,
-        0,
-        max_gw,
+        min_lsb,
+        min_rsb,
+        x_max_extent,
         1,
         0,
         0,
