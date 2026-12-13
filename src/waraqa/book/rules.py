@@ -418,6 +418,21 @@ def _order_flow(
 
     def _detect_columns(candidates: list[int]) -> list[tuple[float, float, float, float]]:
         cols = [c for c in columns(candidates, boxes, hm) if len(c) >= 2]
+        if len(cols) >= 3:
+            # Drop stacks of vertically isolated gutter headings that never share a y-band with another column.
+            filtered = [
+                c
+                for c in cols
+                if any(
+                    eff[i][1] < eff[j][3] and eff[i][3] > eff[j][1]
+                    for i in c
+                    for other in cols
+                    if other is not c
+                    for j in other
+                )
+            ]
+            if len(filtered) >= 2:
+                cols = filtered
         if len(cols) < 2:
             return []
         bounds = [
@@ -434,18 +449,58 @@ def _order_flow(
             return []
         return bounds
 
+    def _gutter_valley_columns(candidates: list[int]) -> list[tuple[float, float, float, float]]:
+        """Fallback for staggered two-column layouts bridged by unhinted centered lines."""
+        if len(candidates) < 4:
+            return []
+        lo = x_min + 0.25 * span_w
+        hi = x_max - 0.25 * span_w
+        if hi <= lo:
+            return []
+        steps = max(40, min(400, int(hi - lo)))
+        xs = [lo + (hi - lo) * k / steps for k in range(steps + 1)]
+        counts = [sum(1 for i in candidates if eff[i][0] < gx < eff[i][2]) for gx in xs]
+        min_cross = min(counts)
+        best_len, best_mid, run_start = 0, xs[0], None
+        for idx, cnt in enumerate(counts):
+            if cnt == min_cross:
+                if run_start is None:
+                    run_start = idx
+            elif run_start is not None:
+                run_len = idx - run_start
+                if run_len > best_len:
+                    best_len = run_len
+                    best_mid = 0.5 * (xs[run_start] + xs[idx - 1])
+                run_start = None
+        if run_start is not None:
+            run_len = len(counts) - run_start
+            if run_len > best_len:
+                best_mid = 0.5 * (xs[run_start] + xs[-1])
+
+        gx = best_mid
+        left_side = [i for i in candidates if eff[i][2] <= gx]
+        right_side = [i for i in candidates if eff[i][0] >= gx]
+        crossers = [i for i in candidates if eff[i][0] < gx < eff[i][2]]
+        if len(left_side) < 2 or len(right_side) < 2 or len(crossers) >= min(len(left_side), len(right_side)):
+            return []
+        if min(eff[i][0] for i in right_side) - max(eff[i][2] for i in left_side) <= 0.4 * hm:
+            return []
+        return _detect_columns(left_side + right_side)
+
     narrow = [i for i in main if i not in left_of and (eff[i][2] - eff[i][0]) < 0.58 * span_w]
     # Infer prose columns without headings/headers/captions so short centered headings cannot bridge columns.
     body_narrow = [i for i in narrow if roles.get(i) not in (Role.HEADING, Role.HEADER, Role.CAPTION)]
     col_bounds = _detect_columns(body_narrow)
-    # Fallback when an unhinted bridging line has Role.BODY: use lines from multi-column rows only.
+    # Fallback when an unhinted bridging line has Role.BODY: try multi-column rows, then gutter valley.
     if not col_bounds:
         paired = [i for row in rows(narrow, boxes, hm) if len(row) >= 2 for i in row]
         col_bounds = _detect_columns(paired)
     if not col_bounds:
+        col_bounds = _gutter_valley_columns(narrow)
+    if not col_bounds:
         return _emit_band(main)
 
-    # A line divides sections if it overlaps >= 2 columns, or is a standalone heading centered in a gutter.
+    # A line divides sections if it overlaps >= 2 columns, or is a vertically isolated line centered in a gutter.
     row_size = {i: len(row) for row in rows(main, boxes, hm) for i in row}
     sorted_cols = sorted(col_bounds, key=lambda b: b[0])
     gutters = [(a[2], b[0]) for a, b in zip(sorted_cols, sorted_cols[1:]) if b[0] > a[2]]
@@ -455,8 +510,10 @@ def _order_flow(
         eb = eff[i]
         overlaps = sum(1 for cx0, _, cx1, _ in col_bounds if min(eb[2], cx1) - max(eb[0], cx0) > 0.2 * hm)
         cx = 0.5 * (eb[0] + eb[2])
+        in_gutter = any(gx0 <= cx <= gx1 for gx0, gx1 in gutters)
+        isolated = row_size.get(i, 1) == 1 and not any(j != i and eff[j][1] < eb[3] and eff[j][3] > eb[1] for j in main)
         gutter_heading = (
-            roles.get(i) == Role.HEADING and row_size.get(i, 1) == 1 and any(gx0 <= cx <= gx1 for gx0, gx1 in gutters)
+            in_gutter and isolated and (roles.get(i) == Role.HEADING or (overlaps == 0 and (eb[2] - eb[0]) >= 1.2 * hm))
         )
         if overlaps >= 2 or gutter_heading:
             spanning.append(i)

@@ -1631,3 +1631,72 @@ def test_split_spread_rejects_landscape_single_column_wide_lines():
     ]
     spread = split_spread(spread_boxes, 1000, 600)
     assert spread == ([0, 1, 2], [3, 4, 5])
+
+
+def test_two_column_staggered_and_unhinted_gutter_headings_keep_reading_order():
+    from waraqa.book.rules import layout
+
+    # 1. Staggered two-column layout (zero same-y rows!) with an unhinted narrow centered heading (300..700).
+    staggered_boxes = [
+        (300, 40, 700, 72),  # 0: unhinted bridging centered heading
+        (540, 100, 900, 130),  # 1: right 1
+        (540, 170, 900, 200),  # 2: right 2
+        (540, 240, 900, 270),  # 3: right 3
+        (100, 135, 460, 165),  # 4: left 1 (staggered)
+        (100, 205, 460, 235),  # 5: left 2 (staggered)
+        (100, 275, 460, 305),  # 6: left 3 (staggered)
+    ]
+    staggered_texts = [f"السطر {i}" for i in range(7)]
+    # Pass empty hints dict so rules_only=False and every line defaults to Role.BODY (unhinted).
+    res_stag = layout(staggered_boxes, staggered_texts, 1000, 1400, hints={})
+    assert res_stag.order == [0, 1, 2, 3, 4, 5, 6]
+
+    # 2. Unhinted narrow gutter-centered heading (470..530) above two columns.
+    gutter_boxes = [
+        (470, 40, 530, 72),  # 0: narrow unhinted heading strictly inside gutter (width 60 >= 1.2 * 30)
+        (540, 110, 900, 140),  # 1: right 1
+        (540, 155, 900, 185),  # 2: right 2
+        (540, 200, 900, 230),  # 3: right 3
+        (100, 110, 460, 140),  # 4: left 1
+        (100, 155, 460, 185),  # 5: left 2
+        (100, 200, 460, 230),  # 6: left 3
+    ]
+    prose = [
+        "الباب الأول",
+        "يبدأ الكلام عن تاريخ المدن",
+        "وكيف نشأت المدارس في الشرق",
+        "وتنوعت علوم اللغة والأدب",
+        "ثم انتقلت المعرفة عبر البحر",
+        "وأسس الباحثون مكتبات كبرى",
+        "وحفظت المخطوطات عبر القرون",
+    ]
+    res_gut = layout(gutter_boxes, prose, 1000, 1400, hints={})
+    assert res_gut.order == [0, 1, 2, 3, 4, 5, 6]
+
+    # 3. Two unhinted narrow gutter headings separating two 2-column sections.
+    two_sec_boxes = [
+        (470, 40, 530, 72),  # 0: section 1 gutter heading
+        (540, 110, 900, 140),  # 1: s1 right 1
+        (540, 155, 900, 185),  # 2: s1 right 2
+        (100, 110, 460, 140),  # 3: s1 left 1
+        (100, 155, 460, 185),  # 4: s1 left 2
+        (470, 250, 530, 282),  # 5: section 2 gutter heading
+        (540, 320, 900, 350),  # 6: s2 right 1
+        (540, 365, 900, 395),  # 7: s2 right 2
+        (100, 320, 460, 350),  # 8: s2 left 1
+        (100, 365, 460, 395),  # 9: s2 left 2
+    ]
+    two_prose = [
+        "الفصل الأول",
+        "يبدأ الكلام عن تاريخ المدن",
+        "وكيف نشأت المدارس في الشرق",
+        "ثم انتقلت المعرفة عبر البحر",
+        "وأسس الباحثون مكتبات كبرى",
+        "الفصل الثاني",
+        "تطورت صناعة الورق في بغداد",
+        "وانتشرت الوراقة في الأندلس",
+        "فازدهرت الترجمة في كل مجال",
+        "وبقي أثرها واضحا حتى اليوم",
+    ]
+    res_two = layout(two_sec_boxes, two_prose, 1000, 1400, hints={})
+    assert res_two.order == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
