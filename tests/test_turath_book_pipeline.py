@@ -1812,3 +1812,31 @@ def test_plain_text_and_jsonl_emit_tables_inline_in_reading_order(tmp_path: Path
     assert txt_path.read_text(encoding="utf-8").index("قيمة أ | قيمة ب") < txt_path.read_text(encoding="utf-8").index(
         "الفقرة بعد الجدول"
     )
+
+
+def test_numeric_table_cells_near_content_edges_are_not_classified_as_page_numbers():
+    from waraqa.book.rules import layout
+
+    # Table sitting in the upper-middle of a 1200px page with numeric cells at its bottom edge.
+    boxes = [
+        (100, 140, 700, 175),  # 0: heading
+        (500, 220, 700, 250),  # 1: table header col 1
+        (200, 220, 400, 250),  # 2: table header col 2
+        (500, 270, 700, 300),  # 3: table row label
+        (200, 270, 400, 300),  # 4: numeric table cell at content bottom!
+    ]
+    texts = ["بيان المصروفات", "البند", "القيمة", "الإجمالي", "2024"]
+    hints = {0: Role.HEADING, 1: Role.TABLE, 2: Role.TABLE, 3: Role.TABLE, 4: Role.TABLE}
+    res = layout(boxes, texts, 1000, 1200, hints=hints)
+    assert res.roles[4] == Role.TABLE
+
+    # Even without layout hints, a numeric cell at y=300 on a 1200px page is NOT a bottom page number.
+    res_unhinted = layout(boxes, texts, 1000, 1200, hints=None)
+    assert res_unhinted.roles[4] != Role.PAGE_NUMBER
+
+    # Real bottom-margin page number at y=1110..1140 IS still classified as PAGE_NUMBER.
+    boxes_with_pn = [*boxes, (470, 1110, 530, 1140)]
+    texts_with_pn = [*texts, "١٢"]
+    res_pn = layout(boxes_with_pn, texts_with_pn, 1000, 1200, hints=hints)
+    assert res_pn.roles[4] == Role.TABLE
+    assert res_pn.roles[5] == Role.PAGE_NUMBER

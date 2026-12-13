@@ -68,7 +68,7 @@ def layout(
     spread = split_spread(boxes, width, height)
     out.spread = spread is not None
     for ids in spread or [list(range(len(boxes)))]:
-        part = _page(ids, boxes, texts, hm, hints, figures)
+        part = _page(ids, boxes, texts, hm, hints, figures, page_height=height)
         out.order += part.order
         out.roles.update(part.roles)
         out.starts |= part.starts
@@ -185,7 +185,14 @@ def contents_rows(ids: Sequence[int], boxes: Boxes, texts: Sequence[str], hm: fl
 
 
 def _page(
-    ids: list[int], boxes: Boxes, texts: Sequence[str], hm: float, hints: Mapping[int, Role] | None, figures: Boxes
+    ids: list[int],
+    boxes: Boxes,
+    texts: Sequence[str],
+    hm: float,
+    hints: Mapping[int, Role] | None,
+    figures: Boxes,
+    *,
+    page_height: float = 0.0,
 ) -> Layout:
     out = Layout()
     if not ids:
@@ -203,14 +210,26 @@ def _page(
         roles[title] = roles[number] = Role.BODY
         starts.add(title)
 
+    row_peers = {i: row for row in rows(ids, boxes, hm) for i in row}
+    non_page_num_hints = HINTED - {Role.HEADER}
     for i in ids:
         if i in roles:
             continue
+        hint = hints.get(i) if hints else None
+        if hint in non_page_num_hints:
+            continue
         t = (texts[i] or "").strip()
-        at_edge = boxes[i][1] - top < 0.06 * span or bottom - boxes[i][3] < 0.06 * span
-        if at_edge and (
-            (t and DIGITS_ONLY.match(t) and len(t) <= 6) or (not t and boxes[i][2] - boxes[i][0] < 2.5 * hm)
+        near_top = boxes[i][1] - top < 0.06 * span and (page_height <= 0 or boxes[i][1] < 0.22 * page_height)
+        near_bottom = bottom - boxes[i][3] < 0.06 * span and (page_height <= 0 or boxes[i][3] > 0.72 * page_height)
+        at_edge = near_top or near_bottom or hint == Role.PAGE_NUMBER
+        if not at_edge:
+            continue
+        peers = row_peers.get(i, [i])
+        if len(peers) >= 3 or any(
+            j != i and (texts[j] or "").strip() and DIGITS_ONLY.match((texts[j] or "").strip()) for j in peers
         ):
+            continue
+        if (t and DIGITS_ONLY.match(t) and len(t) <= 6) or (not t and boxes[i][2] - boxes[i][0] < 2.5 * hm):
             roles[i] = Role.PAGE_NUMBER
 
     toc_band = (
