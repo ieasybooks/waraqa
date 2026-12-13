@@ -5924,3 +5924,63 @@ def test_raster_fallback_preserves_multiple_hyphenated_persian_and_chained_rtl_r
             out_arr = np.asarray(odoc[0].render(scale=1.0).to_pil().convert("RGB"))
         assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0, name
         assert out_line == orig_line, (name, orig_line, out_line)
+
+
+def test_raster_fallback_preserves_words_and_centers_in_horizontally_stretched_headings(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import _page_rect_to_view_box, pdfium_c
+
+    def _inspect(pdf_path: Path):
+        with closing(pdfium.PdfDocument(pdf_path)) as doc:
+            pg = doc[0]
+            tp = pg.get_textpage()
+            pos: dict[str, list[tuple[float, float]]] = {}
+            for idx in range(tp.count_chars()):
+                ch = chr(int(pdfium_c.FPDFText_GetUnicode(tp, idx)))
+                if ch.isspace():
+                    continue
+                vb = _page_rect_to_view_box(pg, tp.get_charbox(idx))
+                pos.setdefault(ch, []).append((0.5 * (vb[0] + vb[2]), 0.5 * (vb[1] + vb[3])))
+            arr = np.asarray(pg.render(scale=2.0).to_pil().convert("RGB"))
+            return " ".join(tp.get_text_bounded().splitlines()[0].split()), pos, arr
+
+    for label, probe_ch in (("INDEX", "D"), ("HISTORY", "O"), ("INFORMATION", "M"), ("PART II", "I")):
+        for tz in (175, 200, 250):
+            src_pdf = tmp_path / f"stretch_{label.replace(' ', '_')}_{tz}.pdf"
+            with pikepdf.Pdf.new() as doc:
+                p = doc.add_blank_page(page_size=(400, 600))
+                p.Resources = Dictionary(
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+                )
+                p.Contents = doc.make_stream(
+                    f"q BT /F1 17 Tf {tz} Tz 25 520 Td ({label}) Tj ET Q\n"
+                    "q 1 g BT /F1 14 Tf 25 350 Td 0 Tr (HIDDEN OCR) Tj ET Q\n".encode()
+                )
+                doc.save(src_pdf)
+
+            src_line, src_pos, src_arr = _inspect(src_pdf)
+            assert src_line == label, (label, tz, src_line)
+            pg = Page(
+                "p0001",
+                src_arr.shape[1],
+                src_arr.shape[0],
+                [],
+                [],
+                [],
+                [],
+                source=Source(str(src_pdf), 0, 2.0, has_text=False, scan=False),
+            )
+            out_pdf = tmp_path / f"stretch_{label.replace(' ', '_')}_{tz}_out.pdf"
+            assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+            out_line, out_pos, out_arr = _inspect(out_pdf)
+            assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0, (label, tz)
+            assert out_line == label, (label, tz, out_line)
+            sx, sy = src_pos[probe_ch][0]
+            ox, oy = out_pos[probe_ch][0]
+            assert abs(sx - ox) <= 2.0 and abs(sy - oy) <= 4.0, (label, tz, (sx, sy), (ox, oy))
