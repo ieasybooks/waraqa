@@ -814,7 +814,30 @@ def _overlaps_visible_text(
             clipped.append((ix0, iy0, ix1, iy1))
     if not clipped:
         return False
-    return _rect_union_area(clipped) >= 0.4 * run_area
+    if _rect_union_area(clipped) >= 0.4 * run_area:
+        return True
+    # Thin or wide-tracked native labels (e.g. "I I I", "111", "I I") split into narrow tight boxes whose
+    # summed area can fall below 40% of the OCR strip even though aligned native glyphs span the full line.
+    horizontal = ((rotation + pdf_rotation) % 180) == 0
+    line_len = (rx1 - rx0) if horizontal else (ry1 - ry0)
+    line_ht = (ry1 - ry0) if horizontal else (rx1 - rx0)
+    aligned: list[tuple[float, float]] = []
+    for ix0, iy0, ix1, iy1 in clipped:
+        cross = (iy1 - iy0) if horizontal else (ix1 - ix0)
+        if cross >= 0.4 * line_ht:
+            aligned.append((ix0, ix1) if horizontal else (iy0, iy1))
+    if len(aligned) >= 2:
+        aligned.sort()
+        span = max(b for _, b in aligned) - aligned[0][0]
+        max_gap = 0.0
+        cur_end = aligned[0][1]
+        for a, b in aligned[1:]:
+            if a > cur_end:
+                max_gap = max(max_gap, a - cur_end)
+            cur_end = max(cur_end, b)
+        if span >= 0.65 * line_len and max_gap <= 1.2 * line_ht:
+            return True
+    return False
 
 
 def _run_oriented(

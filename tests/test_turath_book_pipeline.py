@@ -5684,3 +5684,51 @@ def test_full_width_heading_below_two_columns_does_not_delay_right_column_table_
             for label, out in (("plain", plain), ("html", html)):
                 pos = [out.index(tok) for tok in expected]
                 assert pos == sorted(pos), (heading, anchored, label, out)
+
+
+def test_thin_and_wide_tracked_native_labels_do_not_duplicate_ocr_on_either_export_path(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+
+    from waraqa.book import source as src_mod
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+
+    cases = [
+        ("I I I", 48, 0),
+        ("I I", 60, 0),
+        ("III", 48, 3),
+        ("1111", 36, 6),
+    ]
+    for idx, (label, size, spacing) in enumerate(cases):
+        for hidden in (False, True):
+            src_pdf = tmp_path / f"thin_{idx}_{hidden}.pdf"
+            with pikepdf.Pdf.new() as pdf:
+                pg = pdf.add_blank_page(page_size=(400, 600))
+                pg.Resources = Dictionary(
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+                )
+                ops = f"q BT /F1 {size} Tf 25 520 Td {spacing} Tc ({label}) Tj ET Q "
+                if hidden:
+                    ops += "q 1 g BT /F1 12 Tf 25 300 Td (HIDDEN OCR) Tj ET Q "
+                pg.Contents = pdf.make_stream(ops.encode())
+                pdf.save(src_pdf)
+
+            with closing(pdfium.PdfDocument(src_pdf)) as doc:
+                p0 = doc[0]
+                src_arr = np.asarray(p0.render(scale=200 / 72).to_pil().convert("L"))
+                ys, xs = np.nonzero(src_arr < 200)
+                ocr_box = (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+                inp_line = p0.get_textpage().get_text_bounded().splitlines()[0]
+
+            info = next(src_mod.iter_pages(src_pdf))
+            assert info.source is not None and info.source.has_text is False
+            page = Page("p0001", *info.image.size, [Line(ocr_box, label, label)], [0], [], [], source=info.source)
+            out_pdf = tmp_path / f"thin_{idx}_{hidden}_out.pdf"
+            assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+            with closing(pdfium.PdfDocument(out_pdf)) as odoc:
+                out_text = odoc[0].get_textpage().get_text_bounded()
+                out_arr = np.asarray(odoc[0].render(scale=200 / 72).to_pil().convert("L"))
+            assert int(np.any(src_arr != out_arr).sum()) == 0, (label, size, spacing, hidden)
+            assert "".join(out_text.split()) == "".join(inp_line.split()), (label, size, spacing, hidden, out_text)
