@@ -9505,3 +9505,76 @@ def test_outer_margin_rescue_trims_covered_native_prefix_without_duplicating_nat
             assert d in full_text, (tag, hidden, full_text)
             assert native_text.strip() == label, (tag, hidden, native_text)
             assert digit_text.strip() == d, (tag, hidden, digit_text)
+
+
+def test_shorter_straight_vertical_and_slanted_dividers_do_not_duplicate_native_heading(tmp_path: Path):
+    from contextlib import closing
+
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    for hidden in (False, True):
+        for offset in (0, 2):
+            for pad in (4, 5, 6, 8):
+                pdf_path = tmp_path / f"short_rule_{pad}_{offset}_{int(hidden)}.pdf"
+                im = Image.new("L", (400, 600), 255)
+                ImageDraw.Draw(im).text((25, 200), "REAL SCAN", 0, font=ImageFont.load_default(size=36))
+                ops = (
+                    "q 400 0 0 600 0 0 cm /Im Do Q "
+                    f"q 0.5 g 154 {545 - pad} m {154 + offset} {580 + pad} l 2 w S Q "
+                    "q 0 g BT /F1 48 Tf 20 545 Td (PART TWO) Tj ET Q "
+                )
+                if hidden:
+                    ops += "q 1 g BT /F1 12 Tf 25 350 Td (HIDDEN OCR) Tj ET Q"
+                with pikepdf.Pdf.new() as pdf:
+                    pg = pdf.add_blank_page(page_size=(400, 600))
+                    img = pdf.make_stream(
+                        im.tobytes(),
+                        Type=Name.XObject,
+                        Subtype=Name.Image,
+                        ColorSpace=Name.DeviceGray,
+                        BitsPerComponent=8,
+                        Width=400,
+                        Height=600,
+                    )
+                    pg.Resources = Dictionary(
+                        XObject=Dictionary(Im=img),
+                        Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                    )
+                    pg.Contents = pdf.make_stream(ops.encode())
+                    pdf.save(pdf_path)
+
+                it = next(iter_pages(pdf_path))
+                assert it.source is not None and it.source.scan
+                s = it.source.scale
+                page = Page(
+                    "p0001",
+                    *it.image.size,
+                    [
+                        Line(
+                            (round(18 * s), round(17 * s), round(242 * s), round(60 * s)),
+                            "PART TWO",
+                            "PART TWO",
+                        ),
+                        Line(
+                            (round(20 * s), round(193 * s), round(270 * s), round(243 * s)),
+                            "REAL SCAN",
+                            "REAL SCAN",
+                        ),
+                    ],
+                    [0, 1],
+                    [],
+                    [],
+                    source=it.source,
+                )
+                out_pdf = tmp_path / f"out_{pdf_path.name}"
+                assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+                with closing(pdfium.PdfDocument(out_pdf)) as doc:
+                    extracted = doc[0].get_textpage().get_text_bounded()
+                assert extracted.count("PART TWO") == 1, (pad, offset, hidden, extracted)
+                assert "REAL SCAN" in extracted, (pad, offset, hidden, extracted)
