@@ -2430,3 +2430,22 @@ def test_numeric_table_is_not_duplicated_as_contents_entries():
     assert [line.role for line in page.lines] == [Role.TABLE] * 6
     assert page.text.splitlines() == ["الطعام | 123", "الشراب | 234", "الكساء | 345"]
     assert page.to_record()["text"] == page.text
+
+
+def test_staggered_two_column_layout_with_multiple_narrow_gutter_headings():
+    from waraqa.book.rules import layout
+
+    staggered = [
+        (470, 40, 530, 72),
+        (540, 110, 900, 140),
+        (540, 180, 900, 210),
+        (100, 145, 460, 175),
+        (100, 215, 460, 245),
+        (470, 280, 530, 312),
+        (540, 345, 900, 375),
+        (540, 415, 900, 445),
+        (100, 380, 460, 410),
+        (100, 450, 460, 480),
+    ]
+    res = layout(staggered, ["نص"] * len(staggered), 1000, 1400, hints={})
+    assert res.order == list(range(10))

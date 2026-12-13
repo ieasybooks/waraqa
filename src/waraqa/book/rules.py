@@ -440,6 +440,29 @@ def _order_flow(
                     for j in other
                 )
             ]
+            if len(filtered) < 2:
+                # Staggered multi-column pages may have no strict line-to-line y overlap; accept
+                # columns whose lines interleave closely between consecutive lines of another column.
+                sorted_cols = [sorted(c, key=lambda idx: eff[idx][1]) for c in cols]
+
+                def _interleaves_with(col_idx: int) -> bool:
+                    for i in sorted_cols[col_idx]:
+                        y0, y1 = eff[i][1], eff[i][3]
+                        for other_idx, other in enumerate(sorted_cols):
+                            if other_idx == col_idx:
+                                continue
+                            for j1, j2 in zip(other, other[1:]):
+                                gap = eff[j2][1] - eff[j1][3]
+                                if (
+                                    eff[j1][3] <= y0
+                                    and y1 <= eff[j2][1]
+                                    and gap <= 2.4 * hm
+                                    and min(y0 - eff[j1][3], eff[j2][1] - y1) <= 0.7 * hm
+                                ):
+                                    return True
+                    return False
+
+                filtered = [cols[idx] for idx in range(len(cols)) if _interleaves_with(idx)]
             if len(filtered) >= 2:
                 cols = filtered
         if len(cols) < 2:
