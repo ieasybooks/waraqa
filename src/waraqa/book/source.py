@@ -929,9 +929,31 @@ def _analyze_visible_text_full(
                     has_unstripped_nonclip = True
         else:
             ih, iw = batch_mask.shape
+            pad = 0.5 / max(probe_scale, 1e-6)
+            padded_rects = [(r[0] - pad, r[1] - pad, r[2] + pad, r[3] + pad) for _, _, r, _, _ in ambiguous]
             ambiguous_index = _RectSpatialIndex(page_bbox)
-            for other_idx, (_, _, other_rect, _, _) in enumerate(ambiguous):
-                ambiguous_index.add(other_rect, other_idx)
+            for other_idx, padded in enumerate(padded_rects):
+                ambiguous_index.add(padded, other_idx)
+            # Greedy graph coloring over overlapping ambiguous objects: each color class holds mutually
+            # disjoint (padded) objects so one render pass isolates every member's pixel diff exactly.
+            color_of: dict[int, int] = {}
+            color_batches: list[list[int]] = []
+            for amb_idx, padded in enumerate(padded_rects):
+                neighbors = [n for n in ambiguous_index.query(padded) if n != amb_idx]
+                if not neighbors:
+                    continue
+                used = {color_of[n] for n in neighbors if n in color_of}
+                c = 0
+                while c in used:
+                    c += 1
+                color_of[amb_idx] = c
+                if c == len(color_batches):
+                    color_batches.append([])
+                color_batches[c].append(amb_idx)
+            color_masks = [
+                _rendered_text_diff_mask(page, [ambiguous[i][1] for i in batch], before=before, probe_scale=probe_scale)
+                for batch in color_batches
+            ]
             for amb_idx, (entry_idx, obj, obj_rect, is_nonclip, opaque_backdrop_only) in enumerate(ambiguous):
                 raw_text = _text_obj_raw_text(obj, tp)
                 obj_text = "".join(ch for ch in raw_text if not ch.isspace())
@@ -939,12 +961,7 @@ def _analyze_visible_text_full(
                 own_chars = _own_char_boxes(obj, obj_text, obj_rect)
                 obj_visible = 0
                 if own_chars:
-                    overlaps_other = ambiguous_index.has_overlap(obj_rect, exclude_tag=amb_idx)
-                    obj_mask = (
-                        _rendered_text_diff_mask(page, [obj], before=before, probe_scale=probe_scale)
-                        if overlaps_other
-                        else batch_mask
-                    )
+                    obj_mask = color_masks[color_of[amb_idx]] if amb_idx in color_of else batch_mask
                     if obj_mask.any():
                         visible_items: list[_GlyphItem] = []
                         all_clipped_items: list[_GlyphItem] = []

@@ -4337,3 +4337,64 @@ def test_raster_fallback_preserves_native_label_order_across_direct_and_verified
     assert "FIRST" in txt and "LAST" in txt and "REAL SCAN" in txt
     assert "HIDDEN OCR" not in txt
     assert txt.index("FIRST") < txt.index("LAST")
+
+
+def test_overlapping_ambiguous_text_objects_batch_disjoint_render_diffs(tmp_path: Path, monkeypatch):
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+
+    from waraqa.book import source as src_mod
+
+    # 1. Many locally overlapping pairs (like base glyphs + combining diacritics) over a painted backdrop
+    # must resolve in O(chromatic number) render passes rather than one full-page render per object.
+    many_pdf = tmp_path / "many_overlap.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(400, 600))
+        p.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        ops = [b"q 1 g 0 0 400 600 re f Q"]
+        for row in range(12):
+            y = 540 - row * 40
+            for col in range(5):
+                x = 20 + col * 72
+                ops.append(f"q 0 g BT /F1 12 Tf {x} {y} Td 0 Tr (AB) Tj ET Q".encode())
+                # Second text object slightly overlapping the first, like an adjacent mark/diacritic.
+                ops.append(f"q 0 g BT /F1 12 Tf {x + 8} {y + 2} Td 0 Tr (') Tj ET Q".encode())
+        p.Contents = doc.make_stream(b"\n".join(ops))
+        doc.save(many_pdf)
+
+    calls: list[int] = []
+    orig_mask = src_mod._rendered_text_diff_mask
+
+    def counting_mask(page, objs, **kwargs):
+        calls.append(len(objs))
+        return orig_mask(page, objs, **kwargs)
+
+    monkeypatch.setattr(src_mod, "_rendered_text_diff_mask", counting_mask)
+    with closing(pdfium.PdfDocument(many_pdf)) as doc:
+        count, _, has_unstripped = src_mod._analyze_visible_text(doc[0], need_boxes=False)
+    assert count == 12 * 5 * 3
+    assert has_unstripped is False
+    # 120 overlapping ambiguous objects must finish in just a handful of batched render passes.
+    assert len(calls) <= 6, calls
+
+    # 2. Overlapping invisible (white-on-white) text underneath visible black text must still be caught.
+    overlap_hidden_pdf = tmp_path / "overlap_hidden.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(400, 600))
+        p.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        p.Contents = doc.make_stream(
+            b"q 1 g 0 0 400 600 re f Q\n"
+            b"q 1 g BT /F1 14 Tf 30 500 Td 0 Tr (WHITEHIDDEN) Tj ET Q\n"
+            b"q 0 g BT /F1 14 Tf 30 500 Td 0 Tr (VISIBLE) Tj ET Q\n"
+        )
+        doc.save(overlap_hidden_pdf)
+
+    with closing(pdfium.PdfDocument(overlap_hidden_pdf)) as doc:
+        cnt2, _, has_unstripped2 = src_mod._analyze_visible_text(doc[0], need_boxes=False)
+    assert cnt2 == len("VISIBLE")
+    assert has_unstripped2 is True
