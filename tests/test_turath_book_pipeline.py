@@ -7229,3 +7229,113 @@ def test_rtl_line_visual_non_rtl_brackets_are_not_double_mirrored(tmp_path):
             out_arr = np.asarray(doc[0].render(scale=2.0).to_pil().convert("RGB"))
         assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0
         assert got == expected, (tag, expected, got)
+
+
+def test_wide_internal_tj_steps_preserve_inter_run_space_at_narrow_boundaries(tmp_path):
+    from contextlib import closing
+
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Array, Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import _build_minimal_ttf, write_searchable_pdf
+    from waraqa.book.source import _page_rect_to_view_box
+
+    ttf = _build_minimal_ttf()
+    tounicode = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        b"/CMapName /SadPad def /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        b"1 beginbfchar\n<0001> <0635>\nendbfchar\n"
+        b"endcmap CMapName currentdict /CMap defineresource pop end end\n"
+    )
+
+    def _last_char_center(pdf_path, target_char):
+        with closing(pdfium.PdfDocument(pdf_path)) as doc:
+            pg = doc[0]
+            tp = pg.get_textpage()
+            found = None
+            for ci in range(tp.count_chars()):
+                if chr(pdfium.raw.FPDFText_GetUnicode(tp, ci)) == target_char:
+                    vb = _page_rect_to_view_box(pg, tp.get_charbox(ci))
+                    if vb[1] < 150:
+                        found = 0.5 * (vb[0] + vb[2])
+            assert found is not None, (target_char, pdf_path)
+            return found
+
+    cases = [
+        ("part_ii", "PART II", 94, "I"),
+        ("www_appendix", "WWW Appendix", 162, "x"),
+        ("book_i", "BOOK I", 92, "I"),
+    ]
+    for tag, latin, rtl_x, probe_ch in cases:
+        src_pdf = tmp_path / f"tight_{tag}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            pg = pdf.add_blank_page(page_size=(400, 600))
+            ff = pdf.make_stream(ttf, Length1=len(ttf))
+            desc = pdf.make_indirect(
+                Dictionary(
+                    Type=Name.FontDescriptor,
+                    FontName=Name("/SadPadFont"),
+                    Flags=4,
+                    FontBBox=Array([0, -200, 500, 800]),
+                    ItalicAngle=0,
+                    Ascent=800,
+                    Descent=-200,
+                    CapHeight=800,
+                    StemV=80,
+                    FontFile2=ff,
+                )
+            )
+            cid_font = pdf.make_indirect(
+                Dictionary(
+                    Type=Name.Font,
+                    Subtype=Name.CIDFontType2,
+                    BaseFont=Name("/SadPadFont"),
+                    CIDSystemInfo=Dictionary(Registry="Adobe", Ordering="Identity", Supplement=0),
+                    FontDescriptor=desc,
+                    CIDToGIDMap=pdf.make_stream(b"\x00\x00\x00\x01"),
+                    DW=500,
+                )
+            )
+            t0 = pdf.make_indirect(
+                Dictionary(
+                    Type=Name.Font,
+                    Subtype=Name.Type0,
+                    BaseFont=Name("/SadPadFont"),
+                    Encoding=Name("/Identity-H"),
+                    DescendantFonts=Array([cid_font]),
+                    ToUnicode=pdf.make_stream(tounicode),
+                )
+            )
+            pg.Resources = Dictionary(
+                Font=Dictionary(
+                    FH=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica),
+                    FA=t0,
+                )
+            )
+            ops = (
+                f"q 0 g BT /FH 18 Tf 25 520 Td ({latin}) Tj ET Q "
+                f"q 0 g BT /FA 18 Tf {rtl_x} 520 Td <0001> Tj ET Q "
+                "q 1 g BT /FH 14 Tf 25 300 Td (HIDDEN OCR) Tj ET Q"
+            )
+            pg.Contents = pdf.make_stream(ops.encode())
+            pdf.save(src_pdf)
+
+        with closing(pdfium.PdfDocument(src_pdf)) as doc:
+            expected = doc[0].get_textpage().get_text_bounded().splitlines()[0].strip()
+            src_arr = np.asarray(doc[0].render(scale=2.0).to_pil().convert("RGB"))
+        exp_center = _last_char_center(src_pdf, probe_ch)
+
+        page = Page("p1", 800, 1200, [], [], [], [], source=Source(str(src_pdf), 0, 2.0, False, False))
+        out_pdf = tmp_path / f"tight_{tag}_out.pdf"
+        assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+        with closing(pdfium.PdfDocument(out_pdf)) as doc:
+            got = doc[0].get_textpage().get_text_bounded().strip()
+            out_arr = np.asarray(doc[0].render(scale=2.0).to_pil().convert("RGB"))
+        got_center = _last_char_center(out_pdf, probe_ch)
+        assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0
+        assert got == expected, (tag, expected, got)
+        assert abs(got_center - exp_center) <= 0.5, (tag, probe_ch, exp_center, got_center)

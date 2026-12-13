@@ -690,12 +690,22 @@ def _add_text_layer(
     prepend_q, append_Q = _q_stack_balance(page)
     page.contents_add(Stream(pdf, (b"q\n" * prepend_q)), prepend=True)
     header = ("Q\n" * append_Q) + "q\n0 Tc 0 Tw 0 Ts 100 Tz\n"
+    leading_pads, trailing_pads = _boundary_space_pads(prefix_runs, visible_box)
     prefix_parts: list[str] = []
-    for item in prefix_runs:
+    for idx, item in enumerate(prefix_runs):
         if len(item) == 4:
             box, text, basis, glyph_slots = item
             prefix_parts.append(
-                _run_oriented(box, text, visible_box, basis, font_key=font_key, glyph_slots=glyph_slots)
+                _run_oriented(
+                    box,
+                    text,
+                    visible_box,
+                    basis,
+                    font_key=font_key,
+                    glyph_slots=glyph_slots,
+                    leading_space=leading_pads.get(idx),
+                    trailing_space=trailing_pads.get(idx),
+                )
             )
         elif len(item) == 3:
             box, text, basis = item
@@ -981,6 +991,147 @@ def _overlaps_visible_text(
     return False
 
 
+def _oriented_glyph_width(
+    glyph_slots: Sequence[tuple[str, float, float]],
+    centers: Sequence[float],
+    size: float,
+) -> float:
+    """Choose the uniform single-TJ glyph width preserving internal non-space adjacency."""
+    max_adj = 0.0
+    for k in range(len(glyph_slots) - 1):
+        if not glyph_slots[k][0].isspace() and not glyph_slots[k + 1][0].isspace():
+            max_adj = max(max_adj, centers[k + 1] - centers[k])
+    if max_adj > 0.0:
+        return max(0.5 * size, max_adj)
+    min_w = min((gt1 - gt0 for ch, gt0, gt1 in glyph_slots if not ch.isspace()), default=0.5 * size)
+    return max(1.0, min(0.5 * size, min_w))
+
+
+def _boundary_space_pads(
+    prefix_runs: Sequence[
+        tuple[list[float], str]
+        | tuple[list[float], str, tuple[float, float, float, float]]
+        | tuple[
+            list[float],
+            str,
+            tuple[float, float, float, float],
+            tuple[tuple[str, float, float], ...] | None,
+        ]
+    ],
+    visible_box: list[float],
+) -> tuple[dict[int, tuple[float, float]], dict[int, tuple[float, float]]]:
+    """Return ``(leading_pads, trailing_pads)`` in view-t coords when a wide-step TJ bleeds into an inter-run space."""
+    leading: dict[int, tuple[float, float]] = {}
+    trailing: dict[int, tuple[float, float]] = {}
+    by_basis: dict[
+        tuple[float, float, float, float],
+        list[
+            tuple[
+                int,
+                float,
+                float,
+                float,
+                float,
+                float,
+                float,
+                tuple[tuple[str, float, float], ...] | None,
+            ]
+        ],
+    ] = {}
+    vx0, vy0 = visible_box[0], visible_box[1]
+    for idx, item in enumerate(prefix_runs):
+        if len(item) < 3:
+            continue
+        box = item[0]
+        basis = item[2]
+        slots = item[3] if len(item) == 4 else None
+        x0, y0, x1, y1 = box
+        dbx, dby, dux, duy = basis
+        perp_sign = 1.0 if (-dby * dux + dbx * duy) >= 0.0 else -1.0
+        pux, puy = -dby * perp_sign, dbx * perp_sign
+        corners = (
+            _view_to_user_point(x0, y0, visible_box, 0),
+            _view_to_user_point(x1, y0, visible_box, 0),
+            _view_to_user_point(x1, y1, visible_box, 0),
+            _view_to_user_point(x0, y1, visible_box, 0),
+        )
+        t_vals = [px * dbx + py * dby for px, py in corners]
+        s_vals = [px * pux + py * puy for px, py in corners]
+        t_shift = vx0 * dbx + vy0 * dby
+        key = (round(dbx, 3), round(dby, 3), round(dux, 3), round(duy, 3))
+        by_basis.setdefault(key, []).append(
+            (
+                idx,
+                min(t_vals),
+                max(t_vals),
+                min(s_vals),
+                max(s_vals),
+                max(1.0, max(s_vals) - min(s_vals)),
+                t_shift,
+                slots,
+            )
+        )
+
+    for group in by_basis.values():
+        if len(group) < 2:
+            continue
+        padded_pairs: set[tuple[int, int]] = set()
+        # First pass: attach trailing spaces to runs whose last glyph bleeds right into a same-line gap.
+        for idx, _t0, _t1, s0, s1, ht, t_shift, slots in group:
+            if not slots or len(slots) < 2:
+                continue
+            size = max(1.0, ht * 0.85)
+            centers = [0.5 * (gt0 + gt1) + t_shift for _, gt0, gt1 in slots]
+            glyph_w = _oriented_glyph_width(slots, centers, size)
+            exact_right = slots[-1][2] + t_shift
+            emitted_right = centers[-1] + 0.5 * glyph_w
+            if emitted_right <= exact_right + 0.25:
+                continue
+            mid_s = 0.5 * (s0 + s1)
+            best_j: tuple[float, int, float, float] | None = None
+            for j_idx, j_t0, _j_t1, j_s0, j_s1, j_ht, _, _ in group:
+                if j_idx == idx or j_t0 <= exact_right:
+                    continue
+                ref_h = max(ht, j_ht, 1.0)
+                if min(s1, j_s1) < max(s0, j_s0) - 0.35 * ref_h or abs(mid_s - 0.5 * (j_s0 + j_s1)) > 0.75 * ref_h:
+                    continue
+                gap = j_t0 - exact_right
+                if best_j is None or gap < best_j[0]:
+                    best_j = (gap, j_idx, j_t0, ref_h)
+            if best_j is not None:
+                gap, j_idx, j_t0, ref_h = best_j
+                if 0.15 * size <= gap <= 1.5 * ref_h:
+                    trailing[idx] = (exact_right - t_shift, j_t0 - t_shift)
+                    padded_pairs.add((idx, j_idx))
+        # Second pass: attach leading spaces when a first glyph bleeds left and the left neighbor did not pad the gap.
+        for idx, _t0, _t1, s0, s1, ht, t_shift, slots in group:
+            if not slots or len(slots) < 2:
+                continue
+            size = max(1.0, ht * 0.85)
+            centers = [0.5 * (gt0 + gt1) + t_shift for _, gt0, gt1 in slots]
+            glyph_w = _oriented_glyph_width(slots, centers, size)
+            exact_left = slots[0][1] + t_shift
+            emitted_left = centers[0] - 0.5 * glyph_w
+            if emitted_left >= exact_left - 0.25:
+                continue
+            mid_s = 0.5 * (s0 + s1)
+            best_j = None
+            for j_idx, _j_t0, j_t1, j_s0, j_s1, j_ht, _, _ in group:
+                if j_idx == idx or j_t1 >= exact_left:
+                    continue
+                ref_h = max(ht, j_ht, 1.0)
+                if min(s1, j_s1) < max(s0, j_s0) - 0.35 * ref_h or abs(mid_s - 0.5 * (j_s0 + j_s1)) > 0.75 * ref_h:
+                    continue
+                gap = exact_left - j_t1
+                if best_j is None or gap < best_j[0]:
+                    best_j = (gap, j_idx, j_t1, ref_h)
+            if best_j is not None:
+                gap, j_idx, j_t1, ref_h = best_j
+                if (j_idx, idx) not in padded_pairs and 0.15 * size <= gap <= 1.5 * ref_h:
+                    leading[idx] = (j_t1 - t_shift, exact_left - t_shift)
+    return leading, trailing
+
+
 def _run_oriented(
     box: list[float],
     text: str,
@@ -989,6 +1140,8 @@ def _run_oriented(
     *,
     font_key: str = FONT_KEY,
     glyph_slots: Sequence[tuple[str, float, float]] | None = None,
+    leading_space: tuple[float, float] | None = None,
+    trailing_space: tuple[float, float] | None = None,
 ) -> str:
     """Emit an invisible native text run on an unrotated raster page using its destination ``(dbx, dby, dux, duy)``."""
     x0, y0, x1, y1 = box
@@ -1016,25 +1169,22 @@ def _run_oriented(
     if glyph_slots and len(glyph_slots) >= 2:
         vx0, vy0 = visible_box[0], visible_box[1]
         t_shift = vx0 * dbx + vy0 * dby
-        centers = [0.5 * (gt0 + gt1) + t_shift for _, gt0, gt1 in glyph_slots]
-        max_adj = 0.0
-        for k in range(len(glyph_slots) - 1):
-            if not glyph_slots[k][0].isspace() and not glyph_slots[k + 1][0].isspace():
-                max_adj = max(max_adj, centers[k + 1] - centers[k])
-        if max_adj > 0.0:
-            glyph_w = max(0.5 * size, max_adj)
-        else:
-            min_w = min((gt1 - gt0 for ch, gt0, gt1 in glyph_slots if not ch.isspace()), default=0.5 * size)
-            glyph_w = max(1.0, min(0.5 * size, min_w))
+        emit_slots = list(glyph_slots)
+        if leading_space is not None:
+            emit_slots.insert(0, (" ", leading_space[0], leading_space[1]))
+        if trailing_space is not None:
+            emit_slots.append((" ", trailing_space[0], trailing_space[1]))
+        centers = [0.5 * (gt0 + gt1) + t_shift for _, gt0, gt1 in emit_slots]
+        glyph_w = _oriented_glyph_width(emit_slots, centers, size)
         tz = 100.0 * glyph_w / (0.5 * size)
         starts = [center - 0.5 * glyph_w for center in centers]
         ox = starts[0] * dbx + s_base * pux
         oy = starts[0] * dby + s_base * puy
         arr_parts: list[str] = []
-        for k, (ch, _, _) in enumerate(glyph_slots):
+        for k, (ch, _, _) in enumerate(emit_slots):
             hx = ch.encode("utf-16-be").hex().upper()
             arr_parts.append(f"<{hx}>")
-            if k + 1 < len(glyph_slots):
+            if k + 1 < len(emit_slots):
                 desired_step = starts[k + 1] - starts[k]
                 adj = 500.0 * (1.0 - desired_step / glyph_w)
                 arr_parts.append(f"{adj:.1f}")
