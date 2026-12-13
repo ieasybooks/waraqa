@@ -3490,3 +3490,19 @@ def test_unanchored_asset_below_next_heading_stays_in_owning_section():
             f1 = html.index("<figure>", f0 + 1)
             assert html.index("R0-380") < f0 < html.index("L0-145")
             assert html.index("HEAD1") < f1 < html.index("R1-145")
+
+
+def test_staggered_middle_column_tolerates_isolated_blank_row():
+    from waraqa.book.rules import order_page
+
+    for gap in (None, 1, 2, 3, 4, 5):
+        boxes: list[tuple[int, int, int, int]] = []
+        texts: list[str] = []
+        for x, offset, col in ((700, 0, "R"), (380, 40, "M"), (60, 0, "L")):
+            for i, y in enumerate((40, 160, 280, 400, 520), 1):
+                if col == "M" and i == gap:
+                    continue
+                boxes.append((x, y + offset, x + 250, y + offset + 30))
+                texts.append(f"{col}{i}")
+        order = order_page(boxes, texts, 1000, 1400, [Role.BODY] * len(boxes))
+        assert [texts[i] for i in order] == texts, (gap, [texts[i] for i in order])

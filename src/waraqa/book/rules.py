@@ -443,17 +443,20 @@ def _order_flow(
                 )
 
             def _one_to_one_interleave(sc_a: list[int], sc_b: list[int]) -> bool:
-                matched = False
+                one_gaps = 0
+                multi_gaps = 0
                 for a1, a2 in zip(sc_a, sc_a[1:]):
                     y_lo, y_hi = eff[a1][3], eff[a2][1]
                     if y_hi <= y_lo:
                         continue
                     inside = sum(1 for b in sc_b if y_lo <= eff[b][1] and eff[b][3] <= y_hi)
-                    if inside > 1:
+                    if inside > 2:
                         return False
-                    if inside == 1:
-                        matched = True
-                return matched
+                    if inside == 2:
+                        multi_gaps += 1
+                    elif inside == 1:
+                        one_gaps += 1
+                return one_gaps > multi_gaps
 
             def _mutually_staggered(col_idx: int) -> bool:
                 sc = sorted_cols[col_idx]
