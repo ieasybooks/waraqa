@@ -197,6 +197,7 @@ class Page:
                 if joined:
                     out.append(joined)
 
+        flow_seen = 0
         for i in order:
             if i in anchored:
                 for k in anchored[i]:
@@ -207,8 +208,15 @@ class Page:
             if line.role in skip or not line.text.strip():
                 continue
             if line.role in (Role.MARGINALIA, Role.FOOTNOTE, Role.PAGE_NUMBER):
-                for k in sorted(range(len(tables)), key=lambda idx: tables[idx].box[1]):
-                    _emit_table(k)
+                # Never flush anchored tables prematurely (e.g., a right-page footnote before a left-page table).
+                future_boxes = flow_boxes[flow_seen:]
+                if not future_boxes:
+                    for k in unanchored:
+                        _emit_table(k)
+                else:
+                    for k in unanchored:
+                        if k not in emitted and not any(_x_overlaps(tables[k].box, fb) for fb in future_boxes):
+                            _emit_table(k)
             elif line.role not in (Role.HEADER, Role.MATN):
                 curr_run = line_to_run[i]
                 if prev_run is not None and curr_run != prev_run:
@@ -218,7 +226,8 @@ class Page:
                         ):
                             _emit_table(k)
                 prev_run = curr_run
-                future_boxes = flow_boxes[flow_pos[i] + 1 :]
+                flow_seen = flow_pos[i] + 1
+                future_boxes = flow_boxes[flow_seen:]
                 for k in unanchored:
                     if k not in emitted and should_emit_unanchored(tables[k], line, future_boxes):
                         _emit_table(k)

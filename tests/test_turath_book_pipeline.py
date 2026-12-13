@@ -2634,3 +2634,56 @@ def test_transparent_group_and_clipped_text_do_not_suppress_ocr(tmp_path: Path):
             source=item.source,
         )
         assert write_searchable_pdf([pg], tmp_path, tmp_path / f"{mode}-out.pdf") == 1
+
+
+def test_portrait_multicolumn_table_figure_and_spread_footnote_preserve_order():
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+    from waraqa.book.render import BookRenderer
+
+    class _NoCouplets:
+        def pairs(self, *_args):
+            return []
+
+    boxes = [
+        (650, 100, 1100, 140),
+        (650, 300, 1100, 340),
+        (650, 500, 1100, 540),
+        (40, 100, 500, 140),
+        (40, 200, 500, 240),
+        (40, 290, 500, 320),
+        (40, 480, 500, 520),
+    ]
+    texts = ["R1", "R2", "R3", "L1", "L2", "CELL", "L3"]
+
+    # Portrait (1200x1600) two-column page with table or picture in the left column.
+    for dims in ((1200, 800), (1200, 1600)):
+        for label in ("table", "picture"):
+            pg = build_page(
+                "p1",
+                Image.new("L", dims, 255),
+                Detections(boxes, texts, texts, set(), [Region(label, (30, 260, 510, 340), score=0.9)]),
+                _NoCouplets(),
+            ).page
+            assert pg.order == [0, 1, 2, 3, 4, 5, 6], f"{dims} {label}: {pg.order}"
+            if label == "table":
+                assert pg.text.splitlines() == ["R1", "R2", "R3", "L1", "L2", "CELL", "L3"]
+                html = BookRenderer().render([pg])[0]
+                assert html.index("R3") < html.index("L2") < html.index("<td>CELL</td>") < html.index("L3")
+
+    # Right-page footnote on a landscape spread must not flush the left-page table early.
+    spread_fn = build_page(
+        "p2",
+        Image.new("L", (1200, 800), 255),
+        Detections(
+            [*boxes, (660, 665, 970, 685)],
+            [*texts, "NOTE"],
+            [*texts, "NOTE"],
+            set(),
+            [Region("table", (30, 260, 510, 340), score=0.9), Region("footnote", (650, 600, 1100, 700), score=0.9)],
+        ),
+        _NoCouplets(),
+    ).page
+    assert spread_fn.text.splitlines() == ["R1", "R2", "R3", "NOTE", "L1", "L2", "CELL", "L3"]

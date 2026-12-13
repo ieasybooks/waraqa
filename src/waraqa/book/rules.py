@@ -595,6 +595,72 @@ def order_page(
     return order
 
 
+def _flow_runs(flow: list[int], boxes: Boxes) -> list[tuple[list[int], float, float]]:
+    """Split ``flow`` into monotonic-y column runs returning ``(positions, min_x0, max_x2)``."""
+    runs: list[list[int]] = []
+    prev_y0: float | None = None
+    prev_h = 0.0
+    for pos, idx in enumerate(flow):
+        b = boxes[idx]
+        if not runs or (prev_y0 is not None and b[1] < prev_y0 - 0.5 * max(prev_h, 1.0)):
+            runs.append([pos])
+        else:
+            runs[-1].append(pos)
+        prev_y0 = b[1]
+        prev_h = max(b[3] - b[1], 1.0)
+    return [(run, min(boxes[flow[p]][0] for p in run), max(boxes[flow[p]][2] for p in run)) for run in runs]
+
+
+def _insert_out_of_flow_blocks(
+    flow: list[int],
+    kind_ids: list[int],
+    boxes: Boxes,
+    roles: Mapping[int, Role],
+    hm: float,
+) -> None:
+    """Insert table/figure-text blocks into ``flow`` within their owning column/run."""
+    if not kind_ids:
+        return
+    # Group side-by-side tables/figures by column when flow has horizontally disjoint columns.
+    runs = _flow_runs(flow, boxes)
+    disjoint_cols: list[tuple[float, float]] = []
+    for _, rx0, rx2 in runs:
+        if not any(min(rx2, cx2) > max(rx0, cx0) for cx0, cx2 in disjoint_cols):
+            disjoint_cols.append((rx0, rx2))
+    if len(disjoint_cols) >= 2:
+        col_buckets: dict[int, list[int]] = {}
+        for i in kind_ids:
+            bx0, bx2 = boxes[i][0], boxes[i][2]
+            hits = [idx for idx, (cx0, cx2) in enumerate(disjoint_cols) if min(bx2, cx2) > max(bx0, cx0)]
+            key = hits[0] if len(hits) == 1 else -1
+            col_buckets.setdefault(key, []).append(i)
+        ordered_groups = [col_buckets[k] for k in sorted(col_buckets, key=lambda k: (k < 0, k))]
+    else:
+        ordered_groups = [kind_ids]
+
+    for group in ordered_groups:
+        for block in _split_vertical_blocks(group, boxes, hm):
+            seq = [i for row in rows(block, boxes, hm) for i in sorted(row, key=lambda i: -boxes[i][2])]
+            y0 = min(boxes[i][1] for i in block)
+            bx0 = min(boxes[i][0] for i in block)
+            bx2 = max(boxes[i][2] for i in block)
+            cur_runs = _flow_runs(flow, boxes)
+            matching_runs = [run for run, rx0, rx2 in cur_runs if min(bx2, rx2) > max(bx0, rx0)]
+            if matching_runs:
+                at = next(
+                    (
+                        pos
+                        for run in matching_runs
+                        for pos in run
+                        if boxes[flow[pos]][1] > y0 and roles[flow[pos]] != Role.CAPTION
+                    ),
+                    matching_runs[-1][-1] + 1,
+                )
+            else:
+                at = next((k for k, i in enumerate(flow) if boxes[i][1] > y0 and roles[i] != Role.CAPTION), len(flow))
+            flow[at:at] = seq
+
+
 def _order(ids, boxes, texts, roles, pairs, hm) -> list[int]:
     """Reading order per page:
     Header -> Matn (RTL columns) -> Sharh/Body/Headings/Poetry (with tables & figure text inline)
@@ -638,12 +704,7 @@ def _order(ids, boxes, texts, roles, pairs, hm) -> list[int]:
     ]
     flow = _order_flow(main, boxes, roles, hm, left_of)
     for kind in (Role.TABLE, Role.FIGURE_TEXT):
-        all_kind = [i for i in ids if roles[i] == kind]
-        for block in _split_vertical_blocks(all_kind, boxes, hm):
-            seq = [i for row in rows(block, boxes, hm) for i in sorted(row, key=lambda i: -boxes[i][2])]
-            y0 = min(boxes[i][1] for i in block)
-            at = next((k for k, i in enumerate(flow) if boxes[i][1] > y0 and roles[i] != Role.CAPTION), len(flow))
-            flow[at:at] = seq
+        _insert_out_of_flow_blocks(flow, [i for i in ids if roles[i] == kind], boxes, roles, hm)
     marginalia = [
         i
         for col in columns([i for i in ids if roles[i] == Role.MARGINALIA], boxes, hm)
