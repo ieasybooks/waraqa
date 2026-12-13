@@ -8901,3 +8901,46 @@ def test_varwidth_ttf_hhea_summary_metrics_match_actual_glyph_outlines_and_notde
 
     head_xmin, head_ymin, head_xmax, head_ymax = struct.unpack_from(">hhhh", tables[b"head"], 36)
     assert (head_xmin, head_ymin, head_xmax, head_ymax) == (2, 0, 142, 800)
+
+
+def test_unanchored_left_table_waits_for_left_column_when_right_column_starts_with_heading_below_intro():
+    import re
+
+    from waraqa.book.page import Asset, Page
+    from waraqa.book.render import BookRenderer
+    from waraqa.book.rules import order_page
+
+    boxes: list[tuple[int, int, int, int]] = []
+    texts: list[str] = []
+    roles: dict[int, Role] = {}
+
+    def _add(x0: int, x1: int, y0: int, text: str, heading: bool = False) -> None:
+        idx = len(boxes)
+        boxes.append((x0, y0, x1, y0 + 28))
+        texts.append(text)
+        roles[idx] = Role.HEADING if heading else Role.BODY
+
+    _add(100, 1100, 9, "INTRO")
+    for y in (100, 240, 360, 480, 600):
+        _add(650, 1100, y, f"R{y}", heading=(y == 100))
+    _add(100, 550, 240, "LEFT_HEAD", heading=True)
+    for y in (310, 425, 540, 655, 770):
+        _add(100, 550, y, f"L{y}")
+
+    # Anchored right table (below right column) and unanchored left table at y=55..215 above LEFT_HEAD.
+    rt_idx = len(boxes)
+    boxes.append((700, 680, 1050, 708))
+    texts.append("RIGHT_TABLE")
+    roles[rt_idx] = Role.TABLE
+
+    order = order_page(boxes, texts, 1200, 1600, roles)
+    lines = [Line(b, t, t, role=roles[i]) for i, (b, t) in enumerate(zip(boxes, texts))]
+    right_asset = Asset("table", (650, 660, 1100, 820), "rt.png", 1.0, cells=[["RIGHT_TABLE"]])
+    left_asset = Asset("table", (100, 55, 550, 215), "lt.png", 1.0, cells=[["LEFT_TABLE"]])
+    page = Page("p0001", 1200, 1600, lines, order, [], [right_asset, left_asset])
+
+    expected = "INTRO R100 R240 R360 R480 R600 RIGHT_TABLE LEFT_TABLE LEFT_HEAD L310 L425 L540 L655 L770"
+    plain = " ".join(page.text.split())
+    html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([page])[0]).split())
+    assert plain == expected, plain
+    assert html == expected, html

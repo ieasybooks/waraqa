@@ -226,6 +226,30 @@ def flow_run_metadata(
     return line_to_run, bounds, is_heading_run
 
 
+def _disjoint_column_clusters(spans: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Build maximal horizontally disjoint column clusters without letting multi-column spans merge them."""
+    picked: list[tuple[int, float, float]] = []
+    for idx, (x0, x2) in sorted(enumerate(spans), key=lambda item: (item[1][1] - item[1][0], item[0])):
+        if not any(min(x2, cx2) > max(x0, cx0) for _, cx0, cx2 in picked):
+            picked.append((idx, x0, x2))
+    clusters: list[list[float]] = [[cx0, cx2] for _, cx0, cx2 in sorted(picked)]
+    if len(clusters) >= 2:
+        changed = True
+        while changed:
+            changed = False
+            for x0, x2 in spans:
+                hits = [k for k, (cx0, cx2) in enumerate(clusters) if min(x2, cx2) > max(x0, cx0)]
+                if len(hits) == 1:
+                    k = hits[0]
+                    nx0, nx2 = min(clusters[k][0], x0), max(clusters[k][1], x2)
+                    if (nx0, nx2) != (clusters[k][0], clusters[k][1]) and not any(
+                        min(nx2, clusters[j][1]) > max(nx0, clusters[j][0]) for j in range(len(clusters)) if j != k
+                    ):
+                        clusters[k][0], clusters[k][1] = nx0, nx2
+                        changed = True
+    return [(c[0], c[1]) for c in clusters]
+
+
 def flow_run_section_end_ys(
     lines: Sequence[Line],
     flow_indices: Sequence[int],
@@ -269,6 +293,9 @@ def flow_run_section_end_ys(
     end_ys: list[int | None] = [None] * n_runs
     for side, group in run_groups:
         side_asset_boxes = [box for a_side, box in unanchored_assets if a_side == side]
+        prose_spans = [(float(run_bounds[r][0]), float(run_bounds[r][2])) for r in group if not run_is_heading[r]]
+        col_spans = prose_spans or [(float(run_bounds[r][0]), float(run_bounds[r][2])) for r in group]
+        disjoint_cols = _disjoint_column_clusters(col_spans)
         section_starts = [0]
         for pos in range(1, len(group)):
             r_idx = group[pos]
@@ -279,6 +306,19 @@ def flow_run_section_end_ys(
             if run_is_heading[prev_r] and section_starts[-1] == pos - 1:
                 has_intervening_asset = any(run_y2[prev_r] <= 0.5 * (ab[1] + ab[3]) <= hy for ab in side_asset_boxes)
                 if not has_intervening_asset:
+                    continue
+            if len(disjoint_cols) >= 2:
+                rx0, _, rx2 = run_bounds[r_idx]
+                r_hits = sum(1 for cx0, cx2 in disjoint_cols if min(rx2, cx2) > max(rx0, cx0))
+                if r_hits == 1 and all(
+                    sum(
+                        1
+                        for cx0, cx2 in disjoint_cols
+                        if min(run_bounds[group[j]][2], cx2) > max(run_bounds[group[j]][0], cx0)
+                    )
+                    >= 2
+                    for j in range(pos)
+                ):
                     continue
             if all(run_y2[group[j]] <= hy for j in range(pos)) and all(
                 run_bounds[group[j]][1] >= hy for j in range(pos + 1, len(group))
