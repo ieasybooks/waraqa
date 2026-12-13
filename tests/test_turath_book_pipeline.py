@@ -3829,3 +3829,20 @@ def test_narrow_gutter_headings_rejected_across_mixed_section_lengths():
                     texts.append(f"{col}{n}-{j}")
         order = rules.layout(boxes, texts, 1000, 1480, hints={}).order
         assert order == list(range(len(boxes))), (lens, [texts[i] for i in order])
+
+
+def test_short_equal_width_staggered_middle_column_survives_isolated_blank_row():
+    from waraqa.book.rules import order_page
+
+    for n in (3, 4, 5, 6):
+        for gap in (None, *range(1, n + 1)):
+            boxes: list[tuple[int, int, int, int]] = []
+            texts: list[str] = []
+            for x, offset, col in ((700, 0, "R"), (380, 40, "M"), (60, 0, "L")):
+                for i, y in enumerate(range(40, 40 + 120 * n, 120), 1):
+                    if col == "M" and i == gap:
+                        continue
+                    boxes.append((x, y + offset, x + 250, y + offset + 30))
+                    texts.append(f"{col}{i}")
+            order = order_page(boxes, texts, 1000, 1400, [Role.BODY] * len(boxes))
+            assert [texts[i] for i in order] == texts, (n, gap, [texts[i] for i in order])

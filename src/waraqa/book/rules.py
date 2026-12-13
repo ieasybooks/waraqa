@@ -453,7 +453,7 @@ def _order_flow(
                     return False
                 return col_w[col_idx] < 0.55 * min(max(left_w), max(right_w))
 
-            def _one_to_one_interleave(sc_a: list[int], sc_b: list[int]) -> bool:
+            def _interleave_counts(sc_a: list[int], sc_b: list[int]) -> tuple[int, int, bool]:
                 one_gaps = 0
                 multi_gaps = 0
                 for a1, a2 in zip(sc_a, sc_a[1:]):
@@ -462,23 +462,35 @@ def _order_flow(
                         continue
                     inside = sum(1 for b in sc_b if y_lo <= eff[b][1] and eff[b][3] <= y_hi)
                     if inside > 2:
-                        return False
+                        return 0, 0, False
                     if inside == 2:
                         multi_gaps += 1
                     elif inside == 1:
                         one_gaps += 1
-                return one_gaps > multi_gaps
+                return one_gaps, multi_gaps, True
+
+            def _staggered_pair(idx_a: int, idx_b: int) -> bool:
+                sc_a, sc_b = sorted_cols[idx_a], sorted_cols[idx_b]
+                if abs(len(sc_a) - len(sc_b)) > 1:
+                    return False
+                one_ab, multi_ab, ok_ab = _interleave_counts(sc_a, sc_b)
+                one_ba, multi_ba, ok_ba = _interleave_counts(sc_b, sc_a)
+                if not (ok_ab and ok_ba):
+                    return False
+                if one_ab > multi_ab and one_ba > multi_ba:
+                    return True
+                w_a, w_b = col_w[idx_a], col_w[idx_b]
+                if min(w_a, w_b) < 0.65 * max(w_a, w_b, 1.0):
+                    return False
+                return (multi_ba == 0 and one_ba >= 1 and multi_ab <= 1 and (one_ab >= multi_ab or len(sc_a) == 2)) or (
+                    multi_ab == 0 and one_ab >= 1 and multi_ba <= 1 and (one_ba >= multi_ba or len(sc_b) == 2)
+                )
 
             def _mutually_staggered(col_idx: int) -> bool:
                 if _is_narrow_gutter_stack(col_idx):
                     return False
-                sc = sorted_cols[col_idx]
                 return any(
-                    abs(len(sc) - len(other)) <= 1
-                    and _one_to_one_interleave(sc, other)
-                    and _one_to_one_interleave(other, sc)
-                    for other_idx, other in enumerate(sorted_cols)
-                    if other_idx != col_idx
+                    _staggered_pair(col_idx, other_idx) for other_idx in range(len(sorted_cols)) if other_idx != col_idx
                 )
 
             filtered = [cols[idx] for idx in range(len(cols)) if _has_y_overlap(idx) or _mutually_staggered(idx)]
