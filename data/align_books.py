@@ -550,8 +550,11 @@ def filter_consensus_lines(
                 v_match, digital_words, digital_base_words, word_index
             )
             if epub_span is not None and epub_base_cer <= config.max_base_cer:
-                # Two independent sources (Gemini + digital book) agree on the base words -> trust strictly-printed ink
-                label = normalize_label(epub_span) if _cer(epub_span, v_match) <= 0.02 else normalize_label(v_match)
+                v_norm = normalize_label(v_match)
+                epub_norm = normalize_label(epub_span)
+                # Preserve unanimous printed ink when Stage-1 and Verifier agree identically; only borrow
+                # digital-edition spelling when the two visual readers disagree and the EPUB is a near-exact match.
+                label = epub_norm if s1_text != v_norm and _cer(epub_norm, v_norm) <= 0.02 else v_norm
                 source = "3way_printed"
                 stats["kept_3way"] += 1
 

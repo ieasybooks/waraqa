@@ -252,3 +252,23 @@ def test_build_real_lines_indexes_custom_blind_out_across_repeat_runs(tmp_path: 
     # Even when manifest.json already exists on a repeat run, custom blind_out 5-grams must be indexed.
     ng = brl.build_eval_5grams(extra_roots=[blind_out])
     assert brl.overlaps_eval(blind_passage, ng) is True
+
+
+def test_consensus_preserves_unanimous_printed_spelling_over_digital_edition():
+    # Both Stage-1 and Verifier see dotted printed 'في', whereas digital EPUB has Egyptian dotless 'فى' (<2% diff).
+    printed = "قال المؤلف في كتابه المشهور في تاريخ اللغة العربية وآدابها"
+    digital = "قال المؤلف فى كتابه المشهور في تاريخ اللغة العربية وآدابها"
+    stage1 = [
+        {
+            "book_id": "b1",
+            "page_name": "p0001",
+            "crop_rel": "c1.png",
+            "stage1_text": printed,
+            "confidence": 0.96,
+        }
+    ]
+    kept, stats = filter_consensus_lines(stage1, {"p0001": [printed]}, digital_text=digital, config=ConsensusConfig())
+    assert len(kept) == 1
+    assert stats["kept_3way"] == 1
+    assert kept[0]["label"] == printed
+    assert "فى" not in kept[0]["label"]
