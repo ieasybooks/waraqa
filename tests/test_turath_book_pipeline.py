@@ -3695,3 +3695,69 @@ def test_spaced_visible_labels_in_single_text_object_do_not_suppress_middle_ocr(
         with closing(pdfium.PdfDocument(out_pdf)) as out_doc:
             extracted = out_doc[0].get_textpage().get_text_bounded()
         assert "REAL SCAN" in extracted and "X" in extracted and "Y" in extracted, (tag, extracted)
+
+
+def test_table_only_sections_and_unhinted_separators_keep_blocks_in_owning_section():
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+
+    class _NoCouplets:
+        def pairs(self, *_a):
+            return []
+
+    def _run(label: str, *, only_table: bool, heads: bool):
+        boxes: list[tuple[int, int, int, int]] = []
+        texts: list[str] = []
+        regions: list[Region] = []
+        for k, t in enumerate((0, 600)):
+            y_off = 430 if only_table and k == 0 else 0
+            boxes.append((100, 25 + t + y_off, 1100, 70 + t + y_off))
+            texts.append(f"HEAD{k}")
+            if heads:
+                regions.append(Region("section_header", boxes[-1], score=0.9))
+            if only_table and k == 0:
+                continue
+            for x, tag in ((680, "R"), (40, "L")):
+                for y in (145, 240, 380):
+                    boxes.append((x, t + y, x + 450, t + y + 40))
+                    texts.append(f"{tag}{k}-{y}")
+        for j, y in enumerate((535, 685)):
+            boxes.append((680, y, 1080, y + 40))
+            texts.append(f"CELL{j}")
+            regions.append(Region(label, (678, y - 3, 1100, y + 43), score=0.9))
+        pg = build_page(
+            "p1",
+            Image.new("L", (1200, 1600), 255),
+            Detections(boxes, texts, texts, set(), regions),
+            _NoCouplets(),
+        ).page
+        if label == "table":
+            for i, a in enumerate(pg.assets):
+                if not a.cells:
+                    a.cells = [[f"CELL{i}"]]
+        html = BookRenderer().render([pg])[0]
+        return pg.text.split(), html
+
+    for label in ("table", "picture"):
+        # 1. Table/picture-only first section between two headings.
+        tokens, html = _run(label, only_table=True, heads=True)
+        if label == "table":
+            assert tokens.index("HEAD0") < tokens.index("CELL0") < tokens.index("HEAD1") < tokens.index("CELL1")
+            assert html.index("HEAD0") < html.index("CELL0") < html.index("HEAD1") < html.index("CELL1")
+        else:
+            f0 = html.index("<figure>")
+            f1 = html.index("<figure>", f0 + 1)
+            assert html.index("HEAD0") < f0 < html.index("HEAD1") < f1
+
+        # 2. Unhinted full-width spanning separators with prose columns.
+        tokens, html = _run(label, only_table=False, heads=False)
+        if label == "table":
+            assert tokens.index("R0-380") < tokens.index("CELL0") < tokens.index("L0-145") < tokens.index("HEAD1")
+            assert tokens.index("HEAD1") < tokens.index("CELL1") < tokens.index("R1-145")
+        else:
+            f0 = html.index("<figure>")
+            f1 = html.index("<figure>", f0 + 1)
+            assert html.index("R0-380") < f0 < html.index("L0-145") < html.index("HEAD1")
+            assert html.index("HEAD1") < f1 < html.index("R1-145")

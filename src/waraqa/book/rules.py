@@ -398,8 +398,8 @@ def _order_flow(
     roles: Mapping[int, Role],
     hm: float,
     left_of: dict[int, int],
-) -> list[int]:
-    """Order flowing lines in RTL columns while keeping spanning/centered headings from merging columns."""
+) -> tuple[list[int], set[int]]:
+    """Order flowing lines in RTL columns, returning ``(ordered_ids, section_separator_ids)``."""
 
     def _emit_band(band: list[int]) -> list[int]:
         out: list[int] = []
@@ -411,7 +411,7 @@ def _order_flow(
         return out
 
     if len(main) < 3:
-        return _emit_band(main)
+        return _emit_band(main), set()
 
     def _eff_box(i: int) -> tuple[float, float, float, float]:
         b = boxes[i]
@@ -534,7 +534,7 @@ def _order_flow(
     if not col_bounds:
         col_bounds = _gutter_valley_columns(narrow)
     if not col_bounds:
-        return _emit_band(main)
+        return _emit_band(main), set()
 
     # A line divides sections if it overlaps >= 2 columns, or is a vertically isolated line centered in a gutter.
     row_size = {i: len(row) for row in rows(main, boxes, hm) for i in row}
@@ -554,7 +554,7 @@ def _order_flow(
         if overlaps >= 2 or gutter_heading:
             spanning.append(i)
     if not spanning:
-        return _emit_band(main)
+        return _emit_band(main), set()
 
     spanning.sort(key=lambda i: ((eff[i][1] + eff[i][3]) / 2, -eff[i][2]))
     span_set = set(spanning)
@@ -573,7 +573,7 @@ def _order_flow(
             flow.append(left_of[s])
     if remaining:
         flow.extend(_emit_band(remaining))
-    return flow
+    return flow, span_set
 
 
 def order_page(
@@ -603,26 +603,27 @@ def _flow_runs(
     flow: list[int],
     boxes: Boxes,
     roles: Mapping[int, Role] | None = None,
+    separators: set[int] | frozenset[int] = frozenset(),
 ) -> list[tuple[list[int], float, float]]:
     """Split ``flow`` into monotonic-y column runs returning ``(positions, min_x0, max_x2)``.
 
-    Section headings start/end their own runs so centered or full-width headings above a
-    multi-column section cannot widen a single column's horizontal bounds into another column.
+    Section headings and spanning separators start/end their own runs so centered or full-width
+    dividers above a multi-column section cannot widen a column's horizontal bounds.
     """
     runs: list[list[int]] = []
     prev_y0: float | None = None
     prev_h = 0.0
-    prev_heading = False
+    prev_sep = False
     for pos, idx in enumerate(flow):
         b = boxes[idx]
-        is_heading = roles is not None and roles.get(idx) == Role.HEADING
-        if not runs or is_heading or prev_heading or (prev_y0 is not None and b[1] < prev_y0 - 0.5 * max(prev_h, 1.0)):
+        is_sep = (roles is not None and roles.get(idx) == Role.HEADING) or idx in separators
+        if not runs or is_sep or prev_sep or (prev_y0 is not None and b[1] < prev_y0 - 0.5 * max(prev_h, 1.0)):
             runs.append([pos])
         else:
             runs[-1].append(pos)
         prev_y0 = b[1]
         prev_h = max(b[3] - b[1], 1.0)
-        prev_heading = is_heading
+        prev_sep = is_sep
     return [(run, min(boxes[flow[p]][0] for p in run), max(boxes[flow[p]][2] for p in run)) for run in runs]
 
 
@@ -631,20 +632,30 @@ def _section_starts(
     flow: Sequence[int],
     boxes: Boxes,
     roles: Mapping[int, Role],
+    *,
+    separators: set[int] | frozenset[int] = frozenset(),
+    intervening_ys: Sequence[float] = (),
+    hm: float = 0.0,
 ) -> tuple[list[int], list[float], list[bool]]:
-    """Partition flow runs into vertical sections at full-page section headings."""
+    """Partition flow runs into vertical sections at full-page headings and spanning separators."""
     run_y0 = [min(boxes[flow[p]][1] for p in run) for run, _, _ in cur_runs]
-    run_is_heading = [all(roles.get(flow[p]) == Role.HEADING for p in run) for run, _, _ in cur_runs]
+    run_y2 = [max(boxes[flow[p]][3] for p in run) for run, _, _ in cur_runs]
+    run_is_sep = [
+        all(roles.get(flow[p]) == Role.HEADING or flow[p] in separators for p in run) for run, _, _ in cur_runs
+    ]
     section_starts = [0]
     for r_idx in range(1, len(cur_runs)):
-        if not run_is_heading[r_idx]:
-            continue
-        if run_is_heading[r_idx - 1] and section_starts[-1] == r_idx - 1:
+        if not run_is_sep[r_idx]:
             continue
         hy = run_y0[r_idx]
+        if run_is_sep[r_idx - 1] and section_starts[-1] == r_idx - 1:
+            prev_y2 = run_y2[r_idx - 1]
+            has_between = any(prev_y2 <= y < hy for y in intervening_ys)
+            if not has_between and (hm <= 0.0 or hy - prev_y2 <= 2.5 * hm):
+                continue
         if all(run_y0[j] < hy for j in range(r_idx)) and all(run_y0[j] >= hy for j in range(r_idx + 1, len(cur_runs))):
             section_starts.append(r_idx)
-    return section_starts, run_y0, run_is_heading
+    return section_starts, run_y0, run_is_sep
 
 
 def _insert_out_of_flow_blocks(
@@ -653,13 +664,19 @@ def _insert_out_of_flow_blocks(
     boxes: Boxes,
     roles: Mapping[int, Role],
     hm: float,
+    *,
+    separators: set[int] | frozenset[int] = frozenset(),
 ) -> None:
     """Insert table/figure-text blocks into ``flow`` within their owning column/run."""
     if not kind_ids:
         return
     # Group side-by-side tables/figures by column when flow has horizontally disjoint prose columns.
-    runs = _flow_runs(flow, boxes, roles)
-    prose_runs = [(run, rx0, rx2) for run, rx0, rx2 in runs if not all(roles.get(flow[p]) == Role.HEADING for p in run)]
+    runs = _flow_runs(flow, boxes, roles, separators)
+    prose_runs = [
+        (run, rx0, rx2)
+        for run, rx0, rx2 in runs
+        if not all(roles.get(flow[p]) == Role.HEADING or flow[p] in separators for p in run)
+    ]
     disjoint_cols: list[tuple[float, float]] = []
     for _, rx0, rx2 in prose_runs or runs:
         if not any(min(rx2, cx2) > max(rx0, cx0) for cx0, cx2 in disjoint_cols):
@@ -675,9 +692,12 @@ def _insert_out_of_flow_blocks(
     else:
         ordered_groups = [kind_ids]
 
-    init_starts, init_run_y0, init_is_heading = _section_starts(runs, flow, boxes, roles)
+    intervening_ys = [boxes[i][1] for i in kind_ids]
+    init_starts, init_run_y0, init_is_sep = _section_starts(
+        runs, flow, boxes, roles, separators=separators, intervening_ys=intervening_ys, hm=hm
+    )
     section_breaks = [init_run_y0[s] for s in init_starts[1:]]
-    if runs and init_is_heading[0] and all(init_run_y0[j] >= init_run_y0[0] for j in range(1, len(runs))):
+    if runs and init_is_sep[0] and all(init_run_y0[j] >= init_run_y0[0] for j in range(1, len(runs))):
         section_breaks.insert(0, init_run_y0[0])
 
     for group in ordered_groups:
@@ -691,9 +711,11 @@ def _insert_out_of_flow_blocks(
                 y0 = min(boxes[i][1] for i in block)
                 bx0 = min(boxes[i][0] for i in block)
                 bx2 = max(boxes[i][2] for i in block)
-                cur_runs = _flow_runs(flow, boxes, roles)
-                section_starts, run_y0, run_is_heading = _section_starts(cur_runs, flow, boxes, roles)
-                if cur_runs and run_is_heading[0] and y0 < run_y0[0]:
+                cur_runs = _flow_runs(flow, boxes, roles, separators)
+                section_starts, run_y0, run_is_sep = _section_starts(
+                    cur_runs, flow, boxes, roles, separators=separators, intervening_ys=intervening_ys, hm=hm
+                )
+                if cur_runs and run_is_sep[0] and y0 < run_y0[0]:
                     flow[0:0] = seq
                     continue
                 sec_idx = 0
@@ -709,7 +731,7 @@ def _insert_out_of_flow_blocks(
                 non_heading_matching = [
                     run
                     for offset, (run, rx0, rx2) in enumerate(sec_runs)
-                    if min(bx2, rx2) > max(bx0, rx0) and not run_is_heading[sec_lo + offset]
+                    if min(bx2, rx2) > max(bx0, rx0) and not run_is_sep[sec_lo + offset]
                 ]
                 matching_runs = non_heading_matching or [
                     run for run, rx0, rx2 in sec_runs if min(bx2, rx2) > max(bx0, rx0)
@@ -786,9 +808,9 @@ def _order(ids, boxes, texts, roles, pairs, hm) -> list[int]:
     main = [
         i for i in ids if (roles[i] in FLOWING or i in late_headers) and i not in left_of.values() and i not in pre_set
     ]
-    flow = _order_flow(main, boxes, roles, hm, left_of)
+    flow, separators = _order_flow(main, boxes, roles, hm, left_of)
     for kind in (Role.TABLE, Role.FIGURE_TEXT):
-        _insert_out_of_flow_blocks(flow, [i for i in ids if roles[i] == kind], boxes, roles, hm)
+        _insert_out_of_flow_blocks(flow, [i for i in ids if roles[i] == kind], boxes, roles, hm, separators=separators)
     marginalia = [
         i
         for col in columns([i for i in ids if roles[i] == Role.MARGINALIA], boxes, hm)
