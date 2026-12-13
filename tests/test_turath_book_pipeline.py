@@ -4529,3 +4529,71 @@ def test_raster_fallback_preserves_native_text_orientation_and_glyph_centers_acr
             sx, sy = src_centers[letter]
             ox, oy = out_centers[letter]
             assert abs(sx - ox) <= 5.0 and abs(sy - oy) <= 5.0, (angle, letter, src_centers, out_centers)
+
+
+def test_raster_fallback_preserves_isolated_and_split_arabic_and_indic_labels(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import _glyphless_font, write_searchable_pdf
+
+    def _u16(text: str) -> bytes:
+        return f"<{text.encode('utf-16-be').hex().upper()}>".encode()
+
+    cases = [
+        # Separate single-glyph Arabic objects on one line (mirroring Cairo/Pango emission of "أ ب ج").
+        ("spaced_arabic", [(60, 535, "أ"), (42, 535, "ب"), (25, 535, "ج")], "أ ب ج", "أبج"),
+        # Separate single-char Arabic-Indic decimal objects ("١.٢").
+        ("indic_decimal", [(28, 535, "١"), (35, 535, "."), (40, 535, "٢")], "١.٢", None),
+        # Split hyphenated Arabic-Indic digits ("٥٦٧٨-١٢٣٤").
+        ("indic_range", [(26, 535, "٥٦٧٨"), (55, 535, "-"), (63, 535, "١٢٣٤")], "٥٦٧٨-١٢٣٤", None),
+        # Isolated single Arabic letter ("أ") and single Arabic-Indic digit ("١").
+        ("single_arabic", [(30, 535, "أ")], "أ", None),
+        ("single_indic", [(30, 535, "١")], "١", None),
+    ]
+    for name, spans, expected, dup_ocr in cases:
+        src_pdf = tmp_path / f"{name}.pdf"
+        with pikepdf.Pdf.new() as doc:
+            p = doc.add_blank_page(page_size=(400, 600))
+            gl_font = _glyphless_font(doc)
+            p.Resources = Dictionary(
+                Font=Dictionary(
+                    FAr=gl_font,
+                    FLat=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica),
+                )
+            )
+            ops: list[bytes] = []
+            for x, y, txt in spans:
+                ops.append(b"q 0 g BT /FAr 14 Tf " + f"{x} {y} Td 0 Tr ".encode() + _u16(txt) + b" Tj ET Q")
+            ops.append(b"q 1 g BT /FLat 12 Tf 25 300 Td 0 Tr (HIDDEN OCR) Tj ET Q")
+            p.Contents = doc.make_stream(b"\n".join(ops))
+            doc.save(src_pdf)
+
+        lines = [Line((40, 380, 240, 410), "REAL SCAN", "REAL SCAN")]
+        if dup_ocr is not None:
+            lines.insert(0, Line((24, 50, 70, 70), dup_ocr, dup_ocr))
+        pg = Page(
+            "p0001",
+            400,
+            600,
+            lines,
+            list(range(len(lines))),
+            [],
+            [],
+            source=Source(str(src_pdf), 0, 1.0, has_text=False, scan=False),
+        )
+        out_pdf = tmp_path / f"{name}_out.pdf"
+        assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+        with closing(pdfium.PdfDocument(src_pdf)) as sdoc, closing(pdfium.PdfDocument(out_pdf)) as odoc:
+            src_arr = np.asarray(sdoc[0].render(scale=1.0).to_pil().convert("RGB"))
+            out_arr = np.asarray(odoc[0].render(scale=1.0).to_pil().convert("RGB"))
+            extracted = odoc[0].get_textpage().get_text_bounded()
+        assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0, name
+        assert expected in extracted, (name, expected, extracted)
+        assert "REAL SCAN" in extracted, (name, extracted)
+        assert "HIDDEN OCR" not in extracted, (name, extracted)
+        if dup_ocr is not None:
+            assert dup_ocr not in extracted, (name, extracted)

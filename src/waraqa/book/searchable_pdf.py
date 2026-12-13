@@ -868,18 +868,137 @@ def _run(
     return f"BT 3 Tr /{font_key} {size:.2f} Tf {stretch:.2f} Tz {tm} Tm <{hex_text}> Tj ET\n"
 
 
+def _ttf_checksum(data: bytes) -> int:
+    padded = data + b"\x00" * ((4 - len(data) % 4) % 4)
+    return sum(struct.unpack(f">{len(padded) // 4}I", padded)) & 0xFFFFFFFF
+
+
+def _build_minimal_ttf() -> bytes:
+    """Build a minimal 2-glyph TrueType font (GID 0 .notdef, GID 1 500x800 box) for invisible PDF text."""
+    # GID 0: empty .notdef; GID 1: single 4-point contour box (0,0)-(500,800) with 500-unit advance.
+    glyf = (
+        struct.pack(">hhhhhHH", 1, 0, 0, 500, 800, 3, 0)
+        + bytes([0x31, 0x21, 0x11, 0x21])
+        + struct.pack(">hhh", 500, -500, 800)
+    )
+    loca = struct.pack(">HHH", 0, 0, len(glyf) // 2)
+    head = struct.pack(
+        ">IIIIHHqqhhhhHHhhh",
+        0x00010000,  # version 1.0
+        0x00010000,  # fontRevision 1.0
+        0,  # checkSumAdjustment (patched below)
+        0x5F0F3CF5,  # magicNumber
+        0x000B,  # flags
+        1000,  # unitsPerEm
+        0,  # created
+        0,  # modified
+        0,  # xMin
+        0,  # yMin
+        500,  # xMax
+        800,  # yMax
+        0,  # macStyle
+        8,  # lowestRecPPEM
+        2,  # fontDirectionHint
+        0,  # indexToLocFormat (short)
+        0,  # glyphDataFormat
+    )
+    hhea = struct.pack(
+        ">IhhhHhhhhhhhhhhhH",
+        0x00010000,  # version 1.0
+        800,  # ascent
+        -200,  # descent
+        0,  # lineGap
+        500,  # advanceWidthMax
+        0,  # minLeftSideBearing
+        0,  # minRightSideBearing
+        500,  # xMaxExtent
+        1,  # caretSlopeRise
+        0,  # caretSlopeRun
+        0,  # caretOffset
+        0,
+        0,
+        0,
+        0,
+        0,  # metricDataFormat
+        2,  # numberOfHMetrics
+    )
+    hmtx = struct.pack(">HhHh", 500, 0, 500, 0)
+    maxp = struct.pack(">IH13H", 0x00010000, 2, 4, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0)
+    # Format 4 cmap with one BMP segment (U+0020 -> GID 1) plus required 0xFFFF sentinel.
+    cmap_sub = struct.pack(
+        ">HHHHHHHHHHHHHH",
+        4,  # format
+        28,  # length
+        0,  # language
+        4,  # segCountX2 (2 segments)
+        4,  # searchRange
+        1,  # entrySelector
+        0,  # rangeShift
+        0x0020,
+        0xFFFF,  # endCode
+        0,  # reservedPad
+        0x0020,
+        0xFFFF,  # startCode
+        (-0x001F) & 0xFFFF,
+        1,  # idDelta
+    ) + struct.pack(">HH", 0, 0)  # idRangeOffset
+    cmap = struct.pack(">HHHHI", 0, 1, 3, 1, 12) + cmap_sub
+    post = struct.pack(">IiiHIIII", 0x00030000, 0, -100, 50, 0, 0, 0, 0)
+
+    tables = sorted(
+        (
+            (b"cmap", cmap),
+            (b"glyf", glyf),
+            (b"head", head),
+            (b"hhea", hhea),
+            (b"hmtx", hmtx),
+            (b"loca", loca),
+            (b"maxp", maxp),
+            (b"post", post),
+        ),
+        key=lambda item: item[0],
+    )
+    num = len(tables)
+    entry_sel = num.bit_length() - 1
+    search_range = (1 << entry_sel) * 16
+    range_shift = num * 16 - search_range
+    header = struct.pack(">IHHHH", 0x00010000, num, search_range, entry_sel, range_shift)
+
+    offset = 12 + num * 16
+    records: list[bytes] = []
+    chunks: list[bytes] = []
+    head_offset = 0
+    for tag, data in tables:
+        if tag == b"head":
+            head_offset = offset
+        records.append(struct.pack(">4sIII", tag, _ttf_checksum(data), offset, len(data)))
+        padded = data + b"\x00" * ((4 - len(data) % 4) % 4)
+        chunks.append(padded)
+        offset += len(padded)
+    font_bytes = bytearray(header + b"".join(records) + b"".join(chunks))
+    adj = (0xB1B0AFBA - _ttf_checksum(bytes(font_bytes))) & 0xFFFFFFFF
+    struct.pack_into(">I", font_bytes, head_offset + 8, adj)
+    return bytes(font_bytes)
+
+
+_GLYPHLESS_TTF = _build_minimal_ttf()
+_GLYPHLESS_CID_TO_GID = b"\x00\x00" + b"\x00\x01" * 65535
+
+
 def _glyphless_font(pdf: pikepdf.Pdf):
+    font_file = pdf.make_stream(_GLYPHLESS_TTF, Length1=len(_GLYPHLESS_TTF))
     descriptor = pdf.make_indirect(
         Dictionary(
             Type=Name.FontDescriptor,
             FontName=Name("/GlyphLessFont"),
             Flags=4,
-            FontBBox=Array([0, 0, 1000, 1000]),
+            FontBBox=Array([0, -200, 500, 800]),
             ItalicAngle=0,
-            Ascent=1000,
+            Ascent=800,
             Descent=-200,
-            CapHeight=1000,
+            CapHeight=800,
             StemV=80,
+            FontFile2=font_file,
         )
     )
     descendant = pdf.make_indirect(
@@ -889,6 +1008,7 @@ def _glyphless_font(pdf: pikepdf.Pdf):
             BaseFont=Name("/GlyphLessFont"),
             CIDSystemInfo=Dictionary(Registry="Adobe", Ordering="Identity", Supplement=0),
             FontDescriptor=descriptor,
+            CIDToGIDMap=pdf.make_stream(_GLYPHLESS_CID_TO_GID),
             DW=500,
         )
     )
