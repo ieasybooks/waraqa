@@ -251,11 +251,17 @@ def test_build_corpus_excludes_all_sibling_volumes_and_editions_of_shamela_work(
     assert bc._normalize_shamela_work_title("المصنف - ابن أبي شيبة - ت الحوت - جـ ١") == "المصنف - ابن أبي شيبة"
     assert bc._normalize_shamela_work_title("المصنف - ابن أبي شيبة - ت الشثري - جـ ٤") == "المصنف - ابن أبي شيبة"
     assert bc._normalize_shamela_work_title("المصنف - عبد الرزاق - ت الأعظمي - جـ ١") == "المصنف - عبد الرزاق"
+    assert bc._normalize_shamela_work_title("المجروحين لابن حبان ت زايد - جـ ٢") == "المجروحين لابن حبان"
+    assert bc._normalize_shamela_work_title("المجروحين لابن حبان ت حمدي - جـ ١") == "المجروحين لابن حبان"
+    assert bc._normalize_shamela_work_title("القسم الثاني من المعجم الأوسط للطبراني - جـ ١") == "المعجم الأوسط للطبراني"
+    assert bc._normalize_shamela_work_title("القسم الثالث من المعجم الأوسط للطبراني - جـ ٢") == "المعجم الأوسط للطبراني"
 
     ev = tmp_path / "eval"
     ev.mkdir()
     held = "هذه مسألة فقهية فريدة من كتاب المبدع في شرح المقنع يجب حظرها"
-    (ev / "held.txt").write_text(held, encoding="utf-8")
+    held_ed = "قال أبو حاتم وهو الذي روى عن محمد بن يونس الحارثي عن قتادة"
+    held_sec = "حدثنا أحمد بن عبد الرحمن بن عقال الحراني قال نا أبو جعفر النفيلي"
+    (ev / "held.txt").write_text(f"{held}\n{held_ed}\n{held_sec}\n", encoding="utf-8")
 
     p_shamela = tmp_path / "sh.parquet"
     pq.write_table(
@@ -264,12 +270,22 @@ def test_build_corpus_excludes_all_sibling_volumes_and_editions_of_shamela_work(
                 "title": [
                     "المبدع في شرح المقنع - جـ ٢",
                     "المبدع في شرح المقنع - جـ ٥",
+                    "المجروحين لابن حبان ت زايد - جـ ٢",
+                    "المجروحين لابن حبان ت حمدي - جـ ١",
+                    "المعجم الأوسط للطبراني - جـ ٤",
+                    "القسم الثاني من المعجم الأوسط للطبراني - جـ ١",
+                    "القسم الثالث من المعجم الأوسط للطبراني - جـ ٢",
                     "المصنف - عبد الرزاق - ت الأعظمي - جـ ١",
                 ],
-                "page": [1, 2, 1],
+                "page": [1, 2, 1, 2, 1, 2, 3, 1],
                 "text": [
                     held,
                     "وهذا نص من المجلد الخامس للكتاب نفسه يجب استبعاده مع سائر المجلدات",
+                    held_ed,
+                    "نص من طبعة حمدي لكتاب المجروحين يجب استبعاده مع سائر طبعاته",
+                    held_sec,
+                    "نص من القسم الثاني للمعجم الأوسط يجب استبعاده مع الكتاب الأصلي",
+                    "نص من القسم الثالث للمعجم الأوسط يجب استبعاده كذلك دون استثناء",
                     "هذا كتاب مستقل تماما عن المصنفات المحظورة ويبقى في مجموعة التدريب بنجاح",
                 ],
             }
@@ -291,11 +307,18 @@ def test_build_corpus_excludes_all_sibling_volumes_and_editions_of_shamela_work(
     bc.build_corpus(out, max_lines=30, seed=7, exclude_eval_dirs=[ev])
     body = out.read_text(encoding="utf-8")
     assert "المجلد الخامس" not in body
+    assert "طبعة حمدي" not in body
+    assert "القسم الثاني" not in body
+    assert "القسم الثالث" not in body
     assert "كتاب مستقل تماما" in body
     manifest = json.loads(out.with_suffix(".exclusions.json").read_text(encoding="utf-8"))
-    assert manifest["sources"]["shamela"]["excluded_works"] == 1
-    assert manifest["sources"]["shamela"]["excluded_work_names"] == ["المبدع في شرح المقنع"]
-    assert manifest["sources"]["shamela"]["excluded_volumes"] == 2
+    assert manifest["sources"]["shamela"]["excluded_works"] == 3
+    assert manifest["sources"]["shamela"]["excluded_work_names"] == [
+        "المبدع في شرح المقنع",
+        "المجروحين لابن حبان",
+        "المعجم الأوسط للطبراني",
+    ]
+    assert manifest["sources"]["shamela"]["excluded_volumes"] == 7
 
 
 def test_build_real_lines_indexes_custom_blind_out_across_repeat_runs(tmp_path: Path):

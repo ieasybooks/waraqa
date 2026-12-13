@@ -47,19 +47,25 @@ _DIGEST_BYTES = 8
 ALLOWED = set(DEFAULT_ALPHABET)
 ARABIC_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
 MULTI_SPACE = re.compile(r"\s+")
+_SHAMELA_SECTION_PREFIX_RE = re.compile(
+    r"^(?:القسم|الجزء|المجلد)\s+"
+    r"(?:الأول|الاول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر|[0-9٠-٩۰-۹]+)\s+من\s+"
+)
 _SHAMELA_VOLUME_RE = re.compile(
     r"\s*(?:[-–—]\s*)?(?:(?:\(\s*)?(?:جـ?|الجزء|مجلد|المجلد|القسم)\s*[0-9٠-٩۰-۹]+(?:\s*\))?|المقدمة)\s*$"
 )
 _SHAMELA_EDITION_RE = re.compile(
-    r"\s*[-–—]\s*(?:(?:ط|ت)\s+[^-–—]+|مخطوط|محذوف الأسانيد|وحاشية\s+[^-–—]+|بهامش\s+[^-–—]+)\s*$"
+    r"(?:\s*[-–—]\s*(?:(?:ط|ت)\s+[^-–—]+|مخطوط|محذوف الأسانيد|وحاشية\s+[^-–—]+|بهامش\s+[^-–—]+)"
+    r"|\s+(?:ط|ت)\s+[^-–—]+)\s*$"
 )
 
 
 def _normalize_shamela_work_title(title: str) -> str:
-    """Strip terminal volume, introduction, and edition suffixes to identify a Shamela work across sibling volumes."""
+    """Strip ordinal section prefixes and terminal volume/edition suffixes to identify a Shamela work."""
     cur = title.strip()
     while True:
-        nxt = _SHAMELA_VOLUME_RE.sub("", cur).strip()
+        nxt = _SHAMELA_SECTION_PREFIX_RE.sub("", cur).strip()
+        nxt = _SHAMELA_VOLUME_RE.sub("", nxt).strip()
         nxt = _SHAMELA_EDITION_RE.sub("", nxt).strip()
         if nxt == cur:
             break
