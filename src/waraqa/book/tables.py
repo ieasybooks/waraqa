@@ -136,6 +136,8 @@ def grid_table(cells: Sequence[Cell], boxes: Sequence[Sequence[float]], texts: S
         ks = sorted((k for k, c in enumerate(cells) if c.row == r), key=lambda k: -cells[k].col)
         rows.append([_join(got.get(k, []), boxes, texts) for k in ks])
         spans.append([(cells[k].rowspan, cells[k].colspan) for k in ks])
+    if not any(cell.strip() for row in rows for cell in row):
+        return None
     if all(s == (1, 1) for row in spans for s in row):
         spans = []
     return Table(rows, spans)

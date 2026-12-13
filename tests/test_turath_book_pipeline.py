@@ -1725,3 +1725,43 @@ def test_rejected_preliminary_couplets_reset_to_body_and_recompute_reading_order
     assert all(r == Role.BODY for r in s.roles)
     # Column-first reading order (right column then left column), NOT couplet pair order [0, 2, 1, 3]
     assert s.order == [0, 1, 2, 3]
+
+
+def test_empty_predicted_table_grid_falls_back_to_image_crop(tmp_path: Path):
+    from PIL import Image
+
+    from waraqa.book.export import write_docx, write_markdown
+    from waraqa.book.page import Asset
+    from waraqa.book.render import BookRenderer
+    from waraqa.book.tables import Cell, grid_table
+
+    # 1. grid_table returns None when no cell has non-whitespace text.
+    cells = [Cell((0, 0, 100, 40), 0, 0), Cell((100, 0, 200, 40), 0, 1)]
+    assert grid_table(cells, [], []) is None
+    assert grid_table(cells, [(10, 10, 80, 30)], ["   "]) is None
+
+    # 2. Even if an Asset carries an all-empty cells grid, HTML/Markdown/DOCX fall back to its image crop.
+    assets_dir = tmp_path / "assets"
+    assets_dir.mkdir()
+    Image.new("RGB", (80, 40), (220, 220, 220)).save(assets_dir / "tbl.jpg")
+    page = Page(
+        "p0001",
+        400,
+        600,
+        [Line((40, 40, 360, 70), "مقدمة قبل الجدول", "لودجلا لبق ةمدقم", Role.BODY, start=True)],
+        [0],
+        [],
+        [Asset("table", (40, 120, 360, 300), "tbl.jpg", 0.9, cells=[["", "  "], ["", ""]])],
+    )
+    chunks = BookRenderer().render([page])
+    assert "<table" not in chunks[0]
+    assert '<figure><img src="assets/tbl.jpg"' in chunks[0]
+    assert page.parts()["tables"] == []
+
+    md_path = tmp_path / "book.md"
+    write_markdown(md_path, chunks, [], "كتاب")
+    assert "assets/tbl.jpg" in md_path.read_text(encoding="utf-8")
+
+    docx_path = tmp_path / "book.docx"
+    write_docx(docx_path, chunks, [], "كتاب", tmp_path)
+    assert docx_path.exists() and docx_path.stat().st_size > 0

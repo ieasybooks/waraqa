@@ -117,7 +117,11 @@ class Page:
             "poetry": [],
             "marginalia": [],
             "footnotes": [],
-            "tables": [asset.cells for asset in self.assets if asset.label == "table" and asset.cells],
+            "tables": [
+                asset.cells
+                for asset in self.assets
+                if asset.label == "table" and any(c.strip() for row in asset.cells for c in row)
+            ],
         }
         for i in order:
             if i in done:

@@ -240,7 +240,7 @@ def _asset_href(file: str) -> str:
 
 def _asset_html(a: Asset, lines: list[Line]) -> str:
     caption = " ".join(lines[i].text for i in a.caption_lines)
-    if a.label == "table" and a.cells:
+    if a.label == "table" and any(c.strip() for row in a.cells for c in row):
         rows = "".join(
             "<tr>" + "".join(f"<td{_span(a.spans, r, k)}>{escape(c)}</td>" for k, c in enumerate(row)) + "</tr>"
             for r, row in enumerate(a.cells)
