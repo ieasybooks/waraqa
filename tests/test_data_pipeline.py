@@ -398,3 +398,26 @@ def test_extract_digital_text_uses_epub_opf_spine_and_separates_table_cells(tmp_
     assert text.index("الفصل الثاني") < text.index("الفصل العاشر")
     assert "لغة عربية" in text
     assert "لغةعربية" not in text
+
+
+def test_synth_batch_stream_is_deterministic_for_fixed_seed():
+    import pytest
+
+    torch = pytest.importorskip("torch")
+    from train.reader import SynthBatchStream
+    from waraqa.alphabet import DEFAULT_ALPHABET
+
+    corpus = [
+        "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ",
+        "الحمد لله رب العالمين في كل وقت وحين",
+        "العلم نور يهدي إلى الحق والرشاد",
+    ]
+    fonts_dir = Path("data/fonts") if Path("data/fonts").exists() else None
+    s1 = SynthBatchStream(corpus, fonts_dir, list(DEFAULT_ALPHABET), 64, 2048, 64 * 1024, seed=12345)
+    s2 = SynthBatchStream(corpus, fonts_dir, list(DEFAULT_ALPHABET), 64, 2048, 64 * 1024, seed=12345)
+    x1, w1, t1, tl1 = next(iter(s1))
+    x2, w2, t2, tl2 = next(iter(s2))
+    assert torch.equal(w1, w2)
+    assert torch.equal(t1, t2)
+    assert torch.equal(tl1, tl2)
+    assert torch.equal(x1, x2)

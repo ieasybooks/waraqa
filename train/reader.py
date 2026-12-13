@@ -477,6 +477,7 @@ class SynthBatchStream(IterableDataset):
         self.max_width = max_width
         self.max_pixels = max_pixels
         self.seed = seed
+        self._iter_count = 0
         if not corpus or not any(encode_label(line, self.index) is not None for line in corpus):
             raise ValueError("synthetic corpus contains no lines encodable in the target alphabet")
 
@@ -485,7 +486,9 @@ class SynthBatchStream(IterableDataset):
 
         info = get_worker_info()
         wid = info.id if info is not None else 0
-        rng = random.Random(self.seed + 10007 * wid + int(time.time_ns() % 100000))
+        iter_idx = self._iter_count
+        self._iter_count += 1
+        rng = random.Random(self.seed + 10007 * wid + 1_000_003 * iter_idx)
         renderer = ArabicLineRenderer(fonts_dir=self.fonts_dir, alphabet=self.alphabet)
 
         # Render a pool of lines and bucket by width to minimize padding waste!
