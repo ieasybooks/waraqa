@@ -1568,45 +1568,54 @@ _PDFIUM_NUM_BIDI_CLASSES = frozenset(("EN", "AN", "ES", "CS", "ET"))
 _PDFIUM_MIRROR_TABLE = str.maketrans("()[]{}<>«»‹›﴿﴾", ")(][}{><»«›‹﴾﴿")
 
 
-def _encode_rtl_for_pdfium(logical: str) -> str:
-    """Invert PDFium's ``CFX_BidiString`` segment reversal so a single ``Tj`` re-extracts ``logical`` identically."""
-    if not any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in logical):
-        return logical
+def _bidi_tokens(text: str) -> list[tuple[str, str]]:
+    """Split ``text`` into PDFium ``CFX_BidiString`` directional tokens."""
     tokens: list[tuple[str, str]] = []
-    n = len(logical)
+    n = len(text)
     i = 0
     while i < n:
-        bc = unicodedata.bidirectional(logical[i])
+        bc = unicodedata.bidirectional(text[i])
         if bc in _PDFIUM_NUM_BIDI_CLASSES:
             j = i
             has_digit = False
-            while j < n and unicodedata.bidirectional(logical[j]) in _PDFIUM_NUM_BIDI_CLASSES:
-                if unicodedata.bidirectional(logical[j]) in ("EN", "AN"):
+            while j < n and unicodedata.bidirectional(text[j]) in _PDFIUM_NUM_BIDI_CLASSES:
+                if unicodedata.bidirectional(text[j]) in ("EN", "AN"):
                     has_digit = True
                 j += 1
             if has_digit:
-                tokens.append(("N", logical[i:j]))
+                tokens.append(("N", text[i:j]))
                 i = j
                 continue
         if bc == "L":
             j = i + 1
-            while j < n and unicodedata.bidirectional(logical[j]) in ("L", "NSM"):
+            while j < n and unicodedata.bidirectional(text[j]) in ("L", "NSM"):
                 j += 1
-            tokens.append(("L", logical[i:j]))
+            tokens.append(("L", text[i:j]))
             i = j
         elif bc in ("R", "AL"):
             j = i + 1
-            while j < n and unicodedata.bidirectional(logical[j]) in ("R", "AL", "NSM"):
+            while j < n and unicodedata.bidirectional(text[j]) in ("R", "AL", "NSM"):
                 j += 1
-            tokens.append(("R", logical[i:j]))
+            tokens.append(("R", text[i:j]))
             i = j
         else:
-            tokens.append(("O", logical[i]))
+            tokens.append(("O", text[i]))
             i += 1
-    r_count = sum(1 for kind, _ in tokens if kind == "R")
-    l_count = sum(1 for kind, _ in tokens if kind == "L")
-    # PDFium 5.x picks overall RTL strictly when r_count > l_count; PDFium 4.x picks RTL when r_count >= l_count.
-    is_rtl = (r_count > l_count) if hasattr(pdfium_c, "FPDFText_GetTextObject") else (r_count >= l_count)
+    return tokens
+
+
+def _encode_rtl_for_pdfium(logical: str, *, overall_rtl: bool | None = None) -> str:
+    """Invert PDFium's ``CFX_BidiString`` segment reversal so a single ``Tj`` re-extracts ``logical`` identically."""
+    if not any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in logical):
+        return logical
+    tokens = _bidi_tokens(logical)
+    if overall_rtl is None:
+        r_count = sum(1 for kind, _ in tokens if kind == "R")
+        l_count = sum(1 for kind, _ in tokens if kind == "L")
+        # PDFium 5.x picks overall RTL strictly when r_count > l_count; PDFium 4.x picks RTL when r_count >= l_count.
+        is_rtl = (r_count > l_count) if hasattr(pdfium_c, "FPDFText_GetTextObject") else (r_count >= l_count)
+    else:
+        is_rtl = overall_rtl
     if is_rtl:
         out: list[str] = []
         for kind, tok in reversed(tokens):
@@ -1738,6 +1747,86 @@ def _build_non_rtl_glyph_slots(
     return tuple(slots) if len(slots) >= 2 else None
 
 
+def _reconstruct_non_rtl_visual_ltr(
+    page: pdfium.PdfPage,
+    seg_entries: Sequence[tuple],
+    tp,
+    basis: tuple[float, float, float, float],
+    page_height: float,
+) -> tuple[str, tuple[_GlyphSlot, ...] | None] | None:
+    """Order an ``rtl_visual`` non-RTL segment's glyphs visually along ``basis`` and return ``(text, slots)``."""
+    dbx, dby, _, _ = basis
+    groups: list[tuple[float, float, float, list[tuple[str, float, float, int]]]] = []
+    for entry in seg_entries:
+        glyphs: tuple[_GlyphItem, ...] = entry[12]
+        if not glyphs:
+            return None
+        for ch, rect, ci in glyphs:
+            gvb = _page_rect_to_view_box(page, rect)
+            if gvb[2] <= gvb[0] or gvb[3] <= gvb[1]:
+                return None
+            corners = (
+                (gvb[0], page_height - gvb[1]),
+                (gvb[2], page_height - gvb[1]),
+                (gvb[2], page_height - gvb[3]),
+                (gvb[0], page_height - gvb[3]),
+            )
+            ts = [px * dbx + py * dby for px, py in corners]
+            gt0, gt1 = min(ts), max(ts)
+            if unicodedata.category(ch) == "Mn" and groups:
+                groups[-1][3].append((ch, gt0, gt1, ci))
+            else:
+                groups.append((0.5 * (gt0 + gt1), gt0, gt1, [(ch, gt0, gt1, ci)]))
+    if not groups:
+        return None
+    groups.sort(key=lambda g: (g[0], g[1], g[2]))
+    ordered = [item for _, _, _, items in groups for item in items]
+    seg_h = max(max(e[9] for e in seg_entries) - min(e[8] for e in seg_entries), 1.0)
+    parts: list[str] = []
+    slots: list[_GlyphSlot] = []
+    prev_gt1: float | None = None
+    prev_ci = -1
+    for ch, gt0, gt1, ci in ordered:
+        if prev_gt1 is not None:
+            need_space = False
+            if prev_ci >= 0 and ci >= 0:
+                lo, hi = (prev_ci, ci) if prev_ci < ci else (ci, prev_ci)
+                if hi > lo + 1:
+                    if hi - lo <= 8:
+                        all_ws = True
+                        any_ws = False
+                        for k in range(lo + 1, hi):
+                            uc = int(pdfium_c.FPDFText_GetUnicode(tp, k))
+                            if uc != 0 and chr(uc).isspace():
+                                any_ws = True
+                            elif uc != 0:
+                                all_ws = False
+                                break
+                        if all_ws and any_ws:
+                            need_space = True
+                        elif not all_ws:
+                            need_space = (gt0 - prev_gt1) > 0.35 * seg_h
+                    else:
+                        need_space = (gt0 - prev_gt1) > 0.35 * seg_h
+            else:
+                need_space = (gt0 - prev_gt1) > 0.35 * seg_h
+            if need_space:
+                parts.append(" ")
+                if gt0 > prev_gt1 + 0.1:
+                    slots.append((" ", prev_gt1, gt0))
+                else:
+                    mid = 0.5 * (prev_gt1 + gt0)
+                    slots.append((" ", mid, mid))
+        parts.append(ch)
+        slots.append((ch, gt0, gt1))
+        prev_gt1 = gt1
+        prev_ci = ci
+    text = "".join(parts)
+    if not text:
+        return None
+    return text, (tuple(slots) if len(slots) >= 2 else None)
+
+
 def _merge_oriented_line_runs_positioned(
     items: Sequence[
         tuple[int, list[float], str, tuple[float, float, float, float], int, int, bool, float, tuple[_GlyphItem, ...]]
@@ -1843,7 +1932,23 @@ def _merge_oriented_line_runs_positioned(
                     gap_groups.append([pi])
             segments: list[list[int]] = []
             for grp in gap_groups:
-                grp_has_rtl_or_an = any(_has_rtl_or_indic(projected[k][2]) for k in grp)
+                # Restrict RTL/numeric lookahead to contiguous non-LTR sub-runs so separately positioned
+                # Latin words (e.g. 'W', 'Appendix' followed by 'ص') stay separate with exact per-glyph slots.
+                non_ltr_rtl_run = [False] * len(grp)
+                sub_start = 0
+                while sub_start < len(grp):
+                    if any(unicodedata.bidirectional(ch) == "L" for ch in projected[grp[sub_start]][2]):
+                        sub_start += 1
+                        continue
+                    sub_end = sub_start + 1
+                    while sub_end < len(grp) and not any(
+                        unicodedata.bidirectional(ch) == "L" for ch in projected[grp[sub_end]][2]
+                    ):
+                        sub_end += 1
+                    if any(_has_rtl_or_indic(projected[grp[idx]][2]) for idx in range(sub_start, sub_end)):
+                        for idx in range(sub_start, sub_end):
+                            non_ltr_rtl_run[idx] = True
+                    sub_start = sub_end
                 segments.append([grp[0]])
                 first0 = projected[grp[0]]
                 seg_punct0 = _is_punct_or_mark_text(first0[2])
@@ -1853,12 +1958,14 @@ def _merge_oriented_line_runs_positioned(
                 seg_max_h: float | None = None if seg_punct0 else h0
                 seg_min_adv: float | None = None if (seg_punct0 or len(first0[2]) < 2) else adv0
                 seg_max_adv: float | None = None if (seg_punct0 or len(first0[2]) < 2) else adv0
-                for pi in grp[1:]:
+                for pos in range(1, len(grp)):
+                    pi = grp[pos]
                     prev = projected[segments[-1][-1]]
                     cur = projected[pi]
                     sep = _span_separator(prev, cur, tp, unit)
                     prev_punct = _is_punct_or_mark_text(prev[2])
                     cur_punct = _is_punct_or_mark_text(cur[2])
+                    both_rtl_frag = non_ltr_rtl_run[pos - 1] and non_ltr_rtl_run[pos]
                     h_cur = cur[11] if cur[11] > 0.0 else max(cur[9] - cur[8], 1.0)
                     adv_cur = max(cur[7] - cur[6], 1.0) / max(len(cur[2]), 1)
 
@@ -1873,14 +1980,14 @@ def _merge_oriented_line_runs_positioned(
                     if (
                         can_merge
                         and not cur_punct
-                        and not grp_has_rtl_or_an
+                        and not both_rtl_frag
                         and len(cur[2]) >= 2
                         and seg_min_adv is not None
                         and seg_max_adv is not None
                         and max(seg_max_adv, adv_cur) > 1.5 * min(seg_min_adv, adv_cur)
                     ):
                         can_merge = False
-                    if can_merge and sep and not (grp_has_rtl_or_an or prev_punct or cur_punct):
+                    if can_merge and sep and not (both_rtl_frag or prev_punct or cur_punct):
                         can_merge = False
 
                     if can_merge:
@@ -1898,6 +2005,16 @@ def _merge_oriented_line_runs_positioned(
                         seg_min_adv = None if (cur_punct or len(cur[2]) < 2) else adv_cur
                         seg_max_adv = None if (cur_punct or len(cur[2]) < 2) else adv_cur
 
+            line_prepared: list[
+                tuple[
+                    int,
+                    list[float],
+                    tuple[float, float, float, float],
+                    str | None,
+                    str,
+                    tuple[_GlyphSlot, ...] | None,
+                ]
+            ] = []
             for seg in segments:
                 seg_entries = [projected[pi] for pi in seg]
                 seg_has_rtl = any(
@@ -1915,33 +2032,71 @@ def _merge_oriented_line_runs_positioned(
                     min_order = min(min_order, cur[0])
 
                 logical_seg = _reconstruct_segment_logical(seg_entries, tp, unit) if seg_has_rtl else None
-                if logical_seg:
-                    merged_text = _encode_rtl_for_pdfium(logical_seg)
-                else:
+                visual_ltr_slots: tuple[_GlyphSlot, ...] | None = None
+                plain_text = ""
+                if not logical_seg:
+                    if not seg_has_rtl and any(entry[10] for entry in seg_entries):
+                        vis_result = _reconstruct_non_rtl_visual_ltr(page, seg_entries, tp, basis, page_height)
+                        if vis_result is not None:
+                            plain_text, visual_ltr_slots = vis_result
+                        else:
+                            parts = [visual_label(first[2], 1) if first[10] else first[2]]
+                            prev = first
+                            for cur in seg_entries[1:]:
+                                sep = _span_separator(prev, cur, tp, unit)
+                                if sep:
+                                    parts.append(sep)
+                                parts.append(visual_label(cur[2], 1) if cur[10] else cur[2])
+                                prev = cur
+                            plain_text = "".join(parts)
+                    else:
 
-                    def _seg_text(entry, use_rtl: bool) -> str:
-                        txt = entry[2]
-                        if (
-                            use_rtl
-                            and entry[10]
-                            and not any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in txt)
-                        ):
-                            return visual_label(txt, 1)
-                        return txt
+                        def _seg_text(entry, use_rtl: bool) -> str:
+                            txt = entry[2]
+                            if (
+                                use_rtl
+                                and entry[10]
+                                and not any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in txt)
+                            ):
+                                return visual_label(txt, 1)
+                            return txt
 
-                    parts = [_seg_text(first, seg_has_rtl)]
-                    prev = first
-                    for cur in seg_entries[1:]:
-                        sep = _span_separator(prev, cur, tp, unit)
-                        if sep:
-                            parts.append(sep)
-                        parts.append(_seg_text(cur, seg_has_rtl))
-                        prev = cur
-                    merged_text = "".join(parts)
+                        parts = [_seg_text(first, seg_has_rtl)]
+                        prev = first
+                        for cur in seg_entries[1:]:
+                            sep = _span_separator(prev, cur, tp, unit)
+                            if sep:
+                                parts.append(sep)
+                            parts.append(_seg_text(cur, seg_has_rtl))
+                            prev = cur
+                        plain_text = "".join(parts)
                 glyph_slots = (
                     None
                     if seg_has_rtl
-                    else _build_non_rtl_glyph_slots(page, seg_entries, merged_text, basis, page_height)
+                    else (
+                        visual_ltr_slots
+                        if visual_ltr_slots is not None
+                        else _build_non_rtl_glyph_slots(page, seg_entries, plain_text, basis, page_height)
+                    )
+                )
+                line_prepared.append((min_order, vb, basis, logical_seg, plain_text, glyph_slots))
+
+            line_r_count = 0
+            line_l_count = 0
+            for _, _, _, logical_seg, plain_text, _ in line_prepared:
+                for kind, _ in _bidi_tokens(logical_seg or plain_text):
+                    if kind == "R":
+                        line_r_count += 1
+                    elif kind == "L":
+                        line_l_count += 1
+            line_is_rtl = (
+                (line_r_count > line_l_count)
+                if hasattr(pdfium_c, "FPDFText_GetTextObject")
+                else (line_r_count >= line_l_count)
+            )
+            for min_order, vb, basis, logical_seg, plain_text, glyph_slots in line_prepared:
+                merged_text = (
+                    _encode_rtl_for_pdfium(logical_seg, overall_rtl=line_is_rtl) if logical_seg else plain_text
                 )
                 merged_ordered.append((min_order, vb, merged_text, basis, glyph_slots))
 

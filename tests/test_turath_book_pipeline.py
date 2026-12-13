@@ -6468,3 +6468,187 @@ def test_raster_fallback_preserves_rtl_ellipsis_comma_and_mixed_alphanumeric_ran
             out_arr = np.asarray(doc[0].render(scale=2.0).to_pil().convert("RGB"))
         assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0, tag
         assert got == expected, (tag, expected, got)
+
+
+def test_separately_positioned_latin_words_before_arabic_keep_separate_runs_and_highlight_centers(tmp_path):
+    from contextlib import closing
+
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Array, Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import _build_minimal_ttf, write_searchable_pdf
+    from waraqa.book.source import _page_rect_to_view_box, _visible_text_runs_view
+
+    ttf = _build_minimal_ttf()
+    tounicode = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        b"/CMapName /SadOnly def /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        b"1 beginbfchar\n<0001> <0635>\nendbfchar\n"
+        b"endcmap CMapName currentdict /CMap defineresource pop end end\n"
+    )
+
+    def _char_center(pdf_path, target_char):
+        with closing(pdfium.PdfDocument(pdf_path)) as doc:
+            pg = doc[0]
+            tp = pg.get_textpage()
+            for ci in range(tp.count_chars()):
+                if chr(pdfium.raw.FPDFText_GetUnicode(tp, ci)) == target_char:
+                    vb = _page_rect_to_view_box(pg, tp.get_charbox(ci))
+                    return 0.5 * (vb[0] + vb[2])
+        raise AssertionError(f"character {target_char!r} not found in {pdf_path}")
+
+    cases = [
+        ("W", 77, "Appendix", 205, "A"),
+        ("1", 62, "Introduction", 222, "I"),
+        ("III", 74, "WORD", 174, "W"),
+    ]
+    for prefix, word_x, word, rtl_x, probe_ch in cases:
+        src_pdf = tmp_path / f"spaced_{prefix}_{word}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            pg = pdf.add_blank_page(page_size=(400, 600))
+            ff = pdf.make_stream(ttf, Length1=len(ttf))
+            desc = pdf.make_indirect(
+                Dictionary(
+                    Type=Name.FontDescriptor,
+                    FontName=Name("/SadFont"),
+                    Flags=4,
+                    FontBBox=Array([0, -200, 500, 800]),
+                    ItalicAngle=0,
+                    Ascent=800,
+                    Descent=-200,
+                    CapHeight=800,
+                    StemV=80,
+                    FontFile2=ff,
+                )
+            )
+            cid_font = pdf.make_indirect(
+                Dictionary(
+                    Type=Name.Font,
+                    Subtype=Name.CIDFontType2,
+                    BaseFont=Name("/SadFont"),
+                    CIDSystemInfo=Dictionary(Registry="Adobe", Ordering="Identity", Supplement=0),
+                    FontDescriptor=desc,
+                    CIDToGIDMap=pdf.make_stream(b"\x00\x00\x00\x01"),
+                    DW=500,
+                )
+            )
+            t0 = pdf.make_indirect(
+                Dictionary(
+                    Type=Name.Font,
+                    Subtype=Name.Type0,
+                    BaseFont=Name("/SadFont"),
+                    Encoding=Name("/Identity-H"),
+                    DescendantFonts=Array([cid_font]),
+                    ToUnicode=pdf.make_stream(tounicode),
+                )
+            )
+            pg.Resources = Dictionary(
+                Font=Dictionary(
+                    FH=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica),
+                    FA=t0,
+                )
+            )
+            ops = (
+                f"q 0 g BT /FH 28 Tf 25 520 Td ({prefix}) Tj ET Q "
+                f"q 0 g BT /FH 28 Tf {word_x} 520 Td ({word}) Tj ET Q "
+                f"q 0 g BT /FA 28 Tf {rtl_x} 520 Td <0001> Tj ET Q "
+                f"q 1 g BT /FH 14 Tf 25 300 Td (HIDDEN OCR) Tj ET Q"
+            )
+            pg.Contents = pdf.make_stream(ops.encode())
+            pdf.save(src_pdf)
+
+        with closing(pdfium.PdfDocument(src_pdf)) as doc:
+            expected_text = doc[0].get_textpage().get_text_bounded().splitlines()[0].strip()
+            runs, _ = _visible_text_runs_view(doc[0])
+            src_arr = np.asarray(doc[0].render(scale=2.0).to_pil().convert("RGB"))
+        expected_x = _char_center(src_pdf, probe_ch)
+
+        assert [t for _, t in runs] == [prefix, word, "ص"], (prefix, word, [t for _, t in runs])
+
+        page = Page("p1", 800, 1200, [], [], [], [], source=Source(str(src_pdf), 0, 2.0, False, False))
+        out_pdf = tmp_path / f"spaced_{prefix}_{word}_out.pdf"
+        assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+        with closing(pdfium.PdfDocument(out_pdf)) as doc:
+            got_text = doc[0].get_textpage().get_text_bounded().strip()
+            out_arr = np.asarray(doc[0].render(scale=2.0).to_pil().convert("RGB"))
+        got_x = _char_center(out_pdf, probe_ch)
+        assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0
+        assert got_text == expected_text, (prefix, word, expected_text, got_text)
+        assert abs(got_x - expected_x) <= 0.5, (prefix, word, probe_ch, expected_x, got_x)
+
+    # Also verify non-RTL spans that PDFium extracts in RTL visual order (e.g. 'Vol. 1' before 'ص' on PDFium 4.x)
+    # are reconstructed in on-page visual-LTR order rather than emitted backwards.
+    rtl_vis_pdf = tmp_path / "rtl_visual_vol1.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        pg = pdf.add_blank_page(page_size=(400, 600))
+        ff = pdf.make_stream(ttf, Length1=len(ttf))
+        desc = pdf.make_indirect(
+            Dictionary(
+                Type=Name.FontDescriptor,
+                FontName=Name("/SadFont"),
+                Flags=4,
+                FontBBox=Array([0, -200, 500, 800]),
+                ItalicAngle=0,
+                Ascent=800,
+                Descent=-200,
+                CapHeight=800,
+                StemV=80,
+                FontFile2=ff,
+            )
+        )
+        cid_font = pdf.make_indirect(
+            Dictionary(
+                Type=Name.Font,
+                Subtype=Name.CIDFontType2,
+                BaseFont=Name("/SadFont"),
+                CIDSystemInfo=Dictionary(Registry="Adobe", Ordering="Identity", Supplement=0),
+                FontDescriptor=desc,
+                CIDToGIDMap=pdf.make_stream(b"\x00\x00\x00\x01"),
+                DW=500,
+            )
+        )
+        t0 = pdf.make_indirect(
+            Dictionary(
+                Type=Name.Font,
+                Subtype=Name.Type0,
+                BaseFont=Name("/SadFont"),
+                Encoding=Name("/Identity-H"),
+                DescendantFonts=Array([cid_font]),
+                ToUnicode=pdf.make_stream(tounicode),
+            )
+        )
+        pg.Resources = Dictionary(
+            Font=Dictionary(
+                FH=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica),
+                FA=t0,
+            )
+        )
+        # Emit 'ص' first in stream on the right, then 'Vol. 1' on the left so PDFium 4.x marks '1 .Vol' rtl_visual.
+        ops = (
+            "q 0 g BT /FA 20 Tf 165 520 Td <0001> Tj ET Q "
+            "q 0 g BT /FH 20 Tf 102 520 Td (56-78) Tj ET Q "
+            "q 0 g BT /FH 20 Tf 25 520 Td (Vol. 1) Tj ET Q "
+            "q 1 g BT /FH 14 Tf 25 300 Td (HIDDEN OCR) Tj ET Q"
+        )
+        pg.Contents = pdf.make_stream(ops.encode())
+        pdf.save(rtl_vis_pdf)
+
+    with closing(pdfium.PdfDocument(rtl_vis_pdf)) as doc:
+        exp_rtl = doc[0].get_textpage().get_text_bounded().splitlines()[0].strip()
+        src_arr = np.asarray(doc[0].render(scale=2.0).to_pil().convert("RGB"))
+    exp_v_x = _char_center(rtl_vis_pdf, "V")
+    exp_1_x = _char_center(rtl_vis_pdf, "1")
+    out_rtl_pdf = tmp_path / "rtl_visual_vol1_out.pdf"
+    page = Page("p1", 800, 1200, [], [], [], [], source=Source(str(rtl_vis_pdf), 0, 2.0, False, False))
+    assert write_searchable_pdf([page], tmp_path, out_rtl_pdf) == 1
+    with closing(pdfium.PdfDocument(out_rtl_pdf)) as doc:
+        got_rtl = doc[0].get_textpage().get_text_bounded().strip()
+        out_arr = np.asarray(doc[0].render(scale=2.0).to_pil().convert("RGB"))
+    assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0
+    assert got_rtl == exp_rtl, (exp_rtl, got_rtl)
+    assert abs(_char_center(out_rtl_pdf, "V") - exp_v_x) <= 0.5
+    assert abs(_char_center(out_rtl_pdf, "1") - exp_1_x) <= 0.5
