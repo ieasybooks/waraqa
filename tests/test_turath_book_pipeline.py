@@ -4901,3 +4901,86 @@ def test_single_tj_short_gap_and_boundary_hidden_runs_over_backdrop_are_rejected
         cnt, _, residual = _analyze_visible_text(doc[0], need_boxes=False)
     assert cnt == len("HELLOWORLD")
     assert residual is False
+
+
+def test_raster_fallback_preserves_consecutive_digits_and_rtl_ranges_after_arabic_labels(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import _glyphless_font, write_searchable_pdf
+    from waraqa.book.source import _analyze_visible_text_full
+
+    # 1. Consecutive PDFium character indices with wide sidebearing gaps (e.g. Courier '111' or narrow
+    #    Arabic-Indic digits in FreeSerif) must NOT have synthetic spaces injected between them.
+    courier_pdf = tmp_path / "courier_digits.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(400, 600))
+        p.Resources = Dictionary(
+            Font=Dictionary(
+                FC=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Courier),
+                FH=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica),
+            )
+        )
+        p.Contents = doc.make_stream(
+            b"q 0 g BT /FC 14 Tf 25 535 Td [(111) -3000 (X)] TJ ET Q\n"
+            b"q 1 g BT /FH 12 Tf 25 300 Td (HIDDEN OCR) Tj ET Q\n"
+        )
+        doc.save(courier_pdf)
+    with closing(pdfium.PdfDocument(courier_pdf)) as doc:
+        raw_texts = [t for _, t, *_ in _analyze_visible_text_full(doc[0], need_runs=True)[3]]
+    assert raw_texts == ["111", "X"], raw_texts
+
+    # 2. RTL-ordered numeric range preceded by an Arabic label ('القسم 12–34' printed visually as '34–12 مسقلا'
+    #    with logical characters 1,2,–,3,4 in right-to-left positions) must extract identically after fallback.
+    def _u16(text: str) -> bytes:
+        return f"<{text.encode('utf-16-be').hex().upper()}>".encode()
+
+    range_pdf = tmp_path / "rtl_range.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(400, 600))
+        gl_font = _glyphless_font(doc)
+        p.Resources = Dictionary(
+            Font=Dictionary(
+                FAr=gl_font,
+                FH=Dictionary(
+                    Type=Name.Font,
+                    Subtype=Name.Type1,
+                    BaseFont=Name.Helvetica,
+                    Encoding=Name.WinAnsiEncoding,
+                ),
+            )
+        )
+        # Emit visual LTR '34–12' at x=25 and 'القسم' at x=76 (mirroring Cairo/Pango RTL emission).
+        ops = (
+            b"q 0 g BT /FH 14 Tf 25 535 Td 0 Tr (34\x9612) Tj ET Q\n"
+            b"q 0 g BT /FAr 14 Tf 76 535 Td 0 Tr "
+            + _u16("القسم")
+            + b" Tj ET Q\n"
+            + b"q 1 g BT /FH 12 Tf 25 300 Td 0 Tr (HIDDEN OCR) Tj ET Q\n"
+        )
+        p.Contents = doc.make_stream(ops)
+        doc.save(range_pdf)
+
+    with closing(pdfium.PdfDocument(range_pdf)) as sdoc:
+        orig_line = sdoc[0].get_textpage().get_text_bounded().splitlines()[0]
+        src_arr = np.asarray(sdoc[0].render(scale=1.0).to_pil().convert("RGB"))
+    pg = Page(
+        "p0001",
+        400,
+        600,
+        [Line((40, 380, 240, 410), "REAL SCAN", "REAL SCAN")],
+        [0],
+        [],
+        [],
+        source=Source(str(range_pdf), 0, 1.0, has_text=False, scan=False),
+    )
+    out_pdf = tmp_path / "rtl_range_out.pdf"
+    assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+    with closing(pdfium.PdfDocument(out_pdf)) as odoc:
+        out_line = odoc[0].get_textpage().get_text_bounded().splitlines()[0]
+        out_arr = np.asarray(odoc[0].render(scale=1.0).to_pil().convert("RGB"))
+    assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0
+    assert out_line == orig_line, (orig_line, out_line)

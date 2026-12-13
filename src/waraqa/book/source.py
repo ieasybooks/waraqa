@@ -832,13 +832,14 @@ def _split_glyph_spans_with_ranges(
             cur_ci_max = ci
         else:
             has_ws = False
+            consecutive = prev_ci >= 0 and ci == prev_ci + 1
             if ci > prev_ci + 1:
                 for k in range(prev_ci + 1, min(ci, prev_ci + 8)):
                     uc = int(pdfium_c.FPDFText_GetUnicode(tp, k))
                     if uc != 0 and chr(uc).isspace():
                         has_ws = True
                         break
-            if has_ws or dx > 0.25 * unit:
+            if has_ws or (not consecutive and dx > 0.25 * unit):
                 cur_chars.append(" ")
             cur_chars.append(ch)
             cur_ci_min = min(cur_ci_min, ci)
@@ -1330,20 +1331,44 @@ def _analyze_visible_text(
     return count, boxes, has_unstripped
 
 
+def _span_is_rtl_visual(
+    page: pdfium.PdfPage,
+    tp,
+    ci_min: int,
+    ci_max: int,
+    dst_basis: tuple[float, float, float, float],
+    page_height: float,
+) -> bool:
+    """Return True when logical char indices ``ci_min..ci_max`` advance opposite to ``dst_basis``."""
+    if ci_min < 0 or ci_max <= ci_min:
+        return False
+    try:
+        r0 = _page_rect_to_view_box(page, tp.get_charbox(ci_min))
+        r1 = _page_rect_to_view_box(page, tp.get_charbox(ci_max))
+    except Exception:
+        return False
+    dbx, dby, _, _ = dst_basis
+    t0 = 0.5 * (r0[0] + r0[2]) * dbx + (page_height - 0.5 * (r0[1] + r0[3])) * dby
+    t1 = 0.5 * (r1[0] + r1[2]) * dbx + (page_height - 0.5 * (r1[1] + r1[3])) * dby
+    return t0 > t1 + 1e-3
+
+
 def _merge_oriented_line_runs(
-    items: Sequence[tuple[int, list[float], str, tuple[float, float, float, float], int, int]],
+    items: Sequence[tuple[int, list[float], str, tuple[float, float, float, float], int, int, bool]],
     tp,
     page_height: float,
 ) -> list[tuple[list[float], str, tuple[float, float, float, float]]]:
     """Merge adjacent same-baseline native spans along their visual advance direction while preserving line order."""
     if len(items) <= 1:
-        return [(vb, text, basis) for _, vb, text, basis, _, _ in items]
+        return [(vb, text, basis) for _, vb, text, basis, _, _, _ in items]
+
+    from ..bidi import visual_label
 
     projected: list[
-        tuple[int, list[float], str, tuple[float, float, float, float], int, int, float, float, float, float]
+        tuple[int, list[float], str, tuple[float, float, float, float], int, int, float, float, float, float, bool]
     ] = []
     by_basis: dict[tuple[float, float, float, float], list[int]] = {}
-    for idx, (order_idx, vb, text, basis, ci_min, ci_max) in enumerate(items):
+    for idx, (order_idx, vb, text, basis, ci_min, ci_max, rtl_visual) in enumerate(items):
         dbx, dby, dux, duy = basis
         perp_sign = 1.0 if (-dby * dux + dbx * duy) >= 0.0 else -1.0
         pux, puy = -dby * perp_sign, dbx * perp_sign
@@ -1356,7 +1381,7 @@ def _merge_oriented_line_runs(
         t_vals = [px * dbx + py * dby for px, py in corners]
         s_vals = [px * pux + py * puy for px, py in corners]
         projected.append(
-            (order_idx, vb, text, basis, ci_min, ci_max, min(t_vals), max(t_vals), min(s_vals), max(s_vals))
+            (order_idx, vb, text, basis, ci_min, ci_max, min(t_vals), max(t_vals), min(s_vals), max(s_vals), rtl_visual)
         )
         key = (round(dbx, 3), round(dby, 3), round(dux, 3), round(duy, 3))
         by_basis.setdefault(key, []).append(idx)
@@ -1400,8 +1425,18 @@ def _merge_oriented_line_runs(
                     segments.append([pi])
 
             for seg in segments:
+                seg_has_rtl = any(
+                    any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in projected[pi][2]) for pi in seg
+                )
+
+                def _seg_text(entry, use_rtl: bool) -> str:
+                    txt = entry[2]
+                    if use_rtl and entry[10] and not any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in txt):
+                        return visual_label(txt, 1)
+                    return txt
+
                 first = projected[seg[0]]
-                parts = [first[2]]
+                parts = [_seg_text(first, seg_has_rtl)]
                 vb = list(first[1])
                 min_order = first[0]
                 basis = first[3]
@@ -1427,7 +1462,7 @@ def _merge_oriented_line_runs(
                         sep = " "
                     if sep:
                         parts.append(sep)
-                    parts.append(cur[2])
+                    parts.append(_seg_text(cur, seg_has_rtl))
                     vb[0] = min(vb[0], cur[1][0])
                     vb[1] = min(vb[1], cur[1][1])
                     vb[2] = max(vb[2], cur[1][2])
@@ -1454,7 +1489,7 @@ def _visible_text_runs_oriented(
         return [], []
     _, h = page.get_size()
     tp = page.get_textpage()
-    span_items: list[tuple[int, list[float], str, tuple[float, float, float, float], int, int]] = []
+    span_items: list[tuple[int, list[float], str, tuple[float, float, float, float], int, int, bool]] = []
     for order_idx, (user_rect, text, user_basis, ci_min, ci_max) in enumerate(raw_runs):
         vb = _page_rect_to_view_box(page, user_rect)
         if vb[2] <= vb[0] or vb[3] <= vb[1]:
@@ -1464,8 +1499,9 @@ def _visible_text_runs_oriented(
         if not stream_text:
             continue
         dst_basis = _page_basis_to_dst(page, user_rect, user_basis)
-        span_items.append((order_idx, vb, stream_text, dst_basis, ci_min, ci_max))
-    dst_boxes = [(vb[0], h - vb[3], vb[2], h - vb[1]) for _, vb, _, _, _, _ in span_items]
+        rtl_visual = not has_strong_rtl and _span_is_rtl_visual(page, tp, ci_min, ci_max, dst_basis, h)
+        span_items.append((order_idx, vb, stream_text, dst_basis, ci_min, ci_max, rtl_visual))
+    dst_boxes = [(vb[0], h - vb[3], vb[2], h - vb[1]) for _, vb, _, _, _, _, _ in span_items]
     merged = _merge_oriented_line_runs(span_items, tp, h)
     return merged, dst_boxes
 
