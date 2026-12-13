@@ -59,6 +59,11 @@ def starts_ltr(text: str) -> bool:
     return False
 
 
+def paragraph_base(text: str) -> int:
+    """Paragraph BiDi base level (1 = RTL, 0 = LTR), consistent with ``logical_from_visual``."""
+    return 1 if _has_rtl(text) and not starts_ltr(text) else 0
+
+
 def bidi_levels(text: str, base: int = 1) -> list[int]:
     """Embedding level per character, following the UAX #9 rules named in the comments."""
     n = len(text)

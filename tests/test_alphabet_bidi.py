@@ -13,7 +13,7 @@ from waraqa.alphabet import (
     rasm_skeleton,
     strip_diacritics,
 )
-from waraqa.bidi import logical_from_visual, starts_ltr, visual_label
+from waraqa.bidi import logical_from_visual, paragraph_base, visual_label
 
 
 def test_alphabet_preserves_v9_prefix_and_covers_arabic_turath():
@@ -58,11 +58,16 @@ def test_strip_diacritics_base_text_and_rasm_skeleton():
         "(٣٣٧، ٩٤٥، ٩٤٦، ٩٤٧، ٩٤٨).",
         "، ٧٠٩، ٧١٠، ٧٣٣، ٨٥٤، ٩٦٣، ١٠٣٣).",
         "١٢٣",
+        "-123",
+        "10 - 25",
+        "(123)",
+        "-١٢٣",
+        "١٠ - ٢٥",
     ],
 )
 def test_bidi_roundtrip_arabic_and_turath(text: str):
     norm = normalize_label(text)
-    base = 0 if starts_ltr(norm) else 1
+    base = paragraph_base(norm)
     vis = visual_label(norm, base=base)
     assert logical_from_visual(vis) == norm
 

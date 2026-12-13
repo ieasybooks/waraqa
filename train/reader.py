@@ -43,7 +43,7 @@ from waraqa.alphabet import (  # noqa: E402
     normalize_label,
     strip_diacritics,
 )
-from waraqa.bidi import logical_from_visual, starts_ltr, visual_label  # noqa: E402
+from waraqa.bidi import logical_from_visual, paragraph_base, visual_label  # noqa: E402
 from waraqa.ocr import (  # noqa: E402
     AUX_HUB_REPO,
     MAX_WIDTH,
@@ -300,7 +300,7 @@ def encode_label(text: str, index: dict[str, int]) -> tuple[list[int], str] | No
     norm = normalize_label(text)
     if not norm:
         return None
-    visual = visual_label(norm, base=0 if starts_ltr(norm) else 1)
+    visual = visual_label(norm, base=paragraph_base(norm))
     if any(ch not in index for ch in visual):
         return None
     return [index[ch] for ch in visual], norm
@@ -322,7 +322,7 @@ def load_tsv_lines(
             continue
         name, text = row.split("\t", 1)
         norm = normalize_label(text)
-        visual = visual_label(norm, base=0 if starts_ltr(norm) else 1)
+        visual = visual_label(norm, base=paragraph_base(norm))
         missing = {ch for ch in visual if ch not in index}
         if missing:
             for ch in missing:
