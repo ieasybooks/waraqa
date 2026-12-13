@@ -915,19 +915,19 @@ def _overlaps_visible_text(
         return False
     pad = 2.0
     clipped: list[tuple[float, float, float, float]] = []
+    unpadded: list[tuple[float, float, float, float]] = []
     for tx0, ty0, tx1, ty1 in existing_boxes:
         ix0, iy0 = max(rx0, tx0 - pad), max(ry0, ty0 - pad)
         ix1, iy1 = min(rx1, tx1 + pad), min(ry1, ty1 + pad)
         if ix1 > ix0 and iy1 > iy0:
             clipped.append((ix0, iy0, ix1, iy1))
+        ux0, uy0 = max(rx0, tx0), max(ry0, ty0)
+        ux1, uy1 = min(rx1, tx1), min(ry1, ty1)
+        if ux1 > ux0 and uy1 > uy0:
+            unpadded.append((ux0, uy0, ux1, uy1))
     if not clipped:
         return False
-    if _rect_union_area(clipped) >= 0.4 * run_area:
-        return True
-    # Thin or wide-tracked native labels (e.g. "I I I", "111", "I I") split into narrow tight boxes whose
-    # summed area can fall below 40% of the OCR strip even though aligned native glyphs span the full line.
-    # Require unpadded longitudinal overlap and blank intervening scan gaps so scanned digits between native
-    # glyphs (e.g. A [8] Z or I [8] I) are preserved.
+
     horizontal = ((rotation + pdf_rotation) % 180) == 0
     line_len = (rx1 - rx0) if horizontal else (ry1 - ry0)
     line_ht = (ry1 - ry0) if horizontal else (rx1 - rx0)
@@ -943,29 +943,44 @@ def _overlaps_visible_text(
                 aligned.append((ux0, ux1, ty0, ty1))
             else:
                 aligned.append((uy0, uy1, tx0, tx1))
+
+    merged: list[tuple[float, float, float, float]] = []
     if len(aligned) >= 2:
         aligned.sort()
-        merged: list[tuple[float, float, float, float]] = [aligned[0]]
+        merged.append(aligned[0])
         for a, b, c0, c1 in aligned[1:]:
             pa, pb, pc0, pc1 = merged[-1]
             if a <= pb:
                 merged[-1] = (pa, max(pb, b), min(pc0, c0), max(pc1, c1))
             else:
                 merged.append((a, b, c0, c1))
+
+    def _has_intervening_scan_ink() -> bool:
+        if gap_has_ink is None or len(merged) < 2:
+            return False
+        for prv, nxt in zip(merged, merged[1:]):
+            if nxt[0] - prv[1] > 2.0:
+                gc0 = min(prv[2], nxt[2])
+                gc1 = max(prv[3], nxt[3])
+                gap_rect = (prv[1], gc0, nxt[0], gc1) if horizontal else (gc0, prv[1], gc1, nxt[0])
+                if gap_has_ink(gap_rect, horizontal):
+                    return True
+        return False
+
+    # Require genuine unpadded overlap and blank intervening gaps before applying the area shortcut so small
+    # scanned digits between native glyphs (e.g. 12–18 pt A [8] Z or stretched I [8] I) are not suppressed.
+    if _rect_union_area(clipped) >= 0.4 * run_area and _rect_union_area(unpadded) >= 0.15 * run_area:
+        return not _has_intervening_scan_ink()
+
+    # Thin or wide-tracked native labels (e.g. "I I I", "111", "I I") split into narrow tight boxes whose
+    # summed area can fall below 40% of the OCR strip even though aligned native glyphs span the full line.
+    if len(aligned) >= 2:
         span = merged[-1][1] - merged[0][0]
         max_gap = max((nxt[0] - prv[1] for prv, nxt in zip(merged, merged[1:])), default=0.0)
         native_hts = sorted(c1 - c0 for _, _, c0, c1 in aligned)
         ref_ht = max(line_ht, native_hts[len(native_hts) // 2])
         if span >= 0.65 * line_len and max_gap <= 1.2 * ref_ht:
-            if gap_has_ink is not None:
-                for prv, nxt in zip(merged, merged[1:]):
-                    if nxt[0] - prv[1] > 2.0:
-                        gc0 = min(prv[2], nxt[2])
-                        gc1 = max(prv[3], nxt[3])
-                        gap_rect = (prv[1], gc0, nxt[0], gc1) if horizontal else (gc0, prv[1], gc1, nxt[0])
-                        if gap_has_ink(gap_rect, horizontal):
-                            return False
-            return True
+            return not _has_intervening_scan_ink()
     return False
 
 

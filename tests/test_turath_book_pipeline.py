@@ -6819,3 +6819,70 @@ def test_oriented_tj_glyph_width_does_not_bleed_narrow_boundary_glyphs_into_neig
     assert slash_right <= 49.0, slash_right
     assert lines[0] == "A / 34-12", lines
     assert "One Chapter 1" in lines[1] and "ChapterOne" not in lines[1], lines
+
+
+def test_area_overlap_shortcut_requires_unpadded_overlap_and_blank_intervening_gaps(tmp_path):
+    from contextlib import closing
+
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    # 1. Scaled 18 pt A [8] Z where 2 pt padding covers >50% of the digit strip despite zero unpadded overlap.
+    # 2. 48 pt A [8] Z where A + Z cover >40% unpadded area of the combined OCR strip but scanned '8' sits in the gap.
+    # 3. 48 pt plain A Z (no scanned digit in gap) control that must still suppress duplicate OCR.
+    for mode in ("scaled_18pt_digit", "wide_48pt_digit", "wide_48pt_blank_control"):
+        img = Image.new("L", (800, 1200), 255)
+        draw = ImageDraw.Draw(img)
+        if mode == "scaled_18pt_digit":
+            draw.text((120, 62), "8", 0, font=ImageFont.load_default(size=44))
+            factor = 0.375
+            ops = (
+                f"q {factor} 0 0 {factor} 0 {600 * (1 - factor)} cm "
+                "q 400 0 0 600 0 0 cm /Im Do Q "
+                "q 0 g BT /F1 48 Tf 25 545 Td [(A) -395 (Z)] TJ ET Q Q"
+            )
+            ocr_box_pt = (21.6, 8.0, 28.1, 20.5)
+            ocr_text = "8"
+        else:
+            if mode == "wide_48pt_digit":
+                draw.text((130, 32), "8", 0, font=ImageFont.load_default(size=72))
+            ops = "q 400 0 0 600 0 0 cm /Im Do Q q 0 g BT /F1 48 Tf 30 545 Td [(A) -580 (Z)] TJ ET Q"
+            ocr_box_pt = (25.0, 22.0, 120.0, 56.0)
+            ocr_text = "A8Z" if mode == "wide_48pt_digit" else "AZ_DUP"
+
+        src_pdf = tmp_path / f"{mode}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            pg = pdf.add_blank_page(page_size=(400, 600))
+            im_stream = pdf.make_stream(
+                img.tobytes(),
+                Type=Name.XObject,
+                Subtype=Name.Image,
+                ColorSpace=Name.DeviceGray,
+                BitsPerComponent=8,
+                Width=800,
+                Height=1200,
+            )
+            pg.Resources = Dictionary(
+                XObject=Dictionary(Im=im_stream),
+                Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+            )
+            pg.Contents = pdf.make_stream(ops.encode())
+            pdf.save(src_pdf)
+
+        item = next(iter_pages(src_pdf))
+        sc = item.source.scale
+        line_box = tuple(int(round(c * sc)) for c in ocr_box_pt)
+        page = Page("p1", *item.image.size, [Line(line_box, ocr_text, ocr_text)], [0], [], [], source=item.source)
+        out_pdf = tmp_path / f"{mode}_out.pdf"
+        assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+        with closing(pdfium.PdfDocument(out_pdf)) as doc:
+            extracted = doc[0].get_textpage().get_text_bounded()
+        if mode == "wide_48pt_blank_control":
+            assert "AZ_DUP" not in extracted, (mode, extracted)
+        else:
+            assert "8" in extracted, (mode, extracted)
