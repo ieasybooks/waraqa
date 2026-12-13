@@ -169,14 +169,14 @@ def _form_has_zero_fill_alpha(obj) -> bool:
     return ok_f and fa.value == 0
 
 
-def _iter_page_objects_info(
+def _iter_page_objects_multi(
     page: pdfium.PdfPage,
-    obj_type: int,
+    obj_types: frozenset[int],
     *,
     max_depth: int = 8,
-    include_clipped_out: bool = False,
-) -> Iterator[tuple[object, tuple[float, float, float, float] | None, bool, bool]]:
-    """Yield ``(raw_pageobj, clipped_rect, in_zero_alpha_form, has_clip)`` in page user space."""
+    include_clipped_out_types: frozenset[int] = frozenset(),
+) -> Iterator[tuple[int, object, tuple[float, float, float, float] | None, bool, bool]]:
+    """Yield ``(obj_type, raw_pageobj, clipped_rect, in_zero_alpha_form, has_clip)`` in paint order."""
     identity = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
     bx0, by0, bx1, by1 = page.get_bbox()
     page_clip: tuple[float, float, float, float] = (min(bx0, bx1), min(by0, by1), max(bx0, bx1), max(by0, by1))
@@ -194,7 +194,7 @@ def _iter_page_objects_info(
             if depth >= max_depth:
                 return
             form_clip = _intersect_rects(parent_clip, _clip_path_bounds(obj, parent_m))
-            if not include_clipped_out and _is_empty_rect(form_clip):
+            if not include_clipped_out_types and _is_empty_rect(form_clip):
                 return
             child_zero_alpha = in_zero_alpha_form or _form_has_zero_fill_alpha(obj)
             child_has_clip = parent_has_clip or _has_clip_path(obj)
@@ -215,7 +215,7 @@ def _iter_page_objects_info(
                 sub = pdfium_c.FPDFFormObj_GetObject(obj, idx)
                 if sub:
                     yield from _walk(sub, composed, form_clip, child_zero_alpha, child_has_clip, depth + 1)
-        elif otype == obj_type:
+        elif otype in obj_types:
             left = ctypes.c_float()
             bottom = ctypes.c_float()
             right = ctypes.c_float()
@@ -236,8 +236,8 @@ def _iter_page_objects_info(
             effective_clip = _intersect_rects(parent_clip, _clip_path_bounds(obj, parent_m))
             clipped = _intersect_rects(obj_rect, effective_clip)
             if clipped is None or _is_empty_rect(clipped):
-                if include_clipped_out:
-                    yield obj, None, in_zero_alpha_form, True
+                if otype in include_clipped_out_types:
+                    yield otype, obj, None, in_zero_alpha_form, True
                 return
             partially_cropped = (
                 clipped[0] > obj_rect[0] + 1e-3
@@ -246,13 +246,28 @@ def _iter_page_objects_info(
                 or clipped[3] < obj_rect[3] - 1e-3
             )
             has_clip = parent_has_clip or _has_clip_path(obj) or partially_cropped
-            yield obj, clipped, in_zero_alpha_form, has_clip
+            yield otype, obj, clipped, in_zero_alpha_form, has_clip
 
     n_objs = int(pdfium_c.FPDFPage_CountObjects(page))
     for i in range(n_objs):
         obj = pdfium_c.FPDFPage_GetObject(page, i)
         if obj:
             yield from _walk(obj, identity, page_clip, False, False, 0)
+
+
+def _iter_page_objects_info(
+    page: pdfium.PdfPage,
+    obj_type: int,
+    *,
+    max_depth: int = 8,
+    include_clipped_out: bool = False,
+) -> Iterator[tuple[object, tuple[float, float, float, float] | None, bool, bool]]:
+    """Yield ``(raw_pageobj, clipped_rect, in_zero_alpha_form, has_clip)`` in page user space."""
+    include_types = frozenset({obj_type}) if include_clipped_out else frozenset()
+    for _, obj, rect, in_zero_alpha_form, has_clip in _iter_page_objects_multi(
+        page, frozenset({obj_type}), max_depth=max_depth, include_clipped_out_types=include_types
+    ):
+        yield obj, rect, in_zero_alpha_form, has_clip
 
 
 def _iter_page_objects_with_bounds(
@@ -445,20 +460,63 @@ def _analyze_visible_text(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, 
     tp = page.get_textpage()
     if tp.count_chars() == 0:
         return 0, [], False
+    text_type = int(pdfium_c.FPDF_PAGEOBJ_TEXT)
+    cover_types = frozenset(
+        {
+            int(pdfium_c.FPDF_PAGEOBJ_IMAGE),
+            int(pdfium_c.FPDF_PAGEOBJ_PATH),
+            int(pdfium_c.FPDF_PAGEOBJ_SHADING),
+        }
+    )
+    entries = list(
+        _iter_page_objects_multi(
+            page,
+            cover_types | {text_type},
+            max_depth=8,
+            include_clipped_out_types=frozenset({text_type}),
+        )
+    )
+    # Mark text objects overlapped by any later non-text artwork in paint order so render-diff verifies visibility.
+    covered_indices: set[int] = set()
+    later_covers: list[tuple[float, float, float, float]] = []
+    later_bbox: tuple[float, float, float, float] | None = None
+    for idx in range(len(entries) - 1, -1, -1):
+        otype, _, rect, _, _ = entries[idx]
+        if rect is None or _is_empty_rect(rect):
+            continue
+        if otype in cover_types:
+            later_covers.append(rect)
+            later_bbox = (
+                rect
+                if later_bbox is None
+                else (
+                    min(later_bbox[0], rect[0]),
+                    min(later_bbox[1], rect[1]),
+                    max(later_bbox[2], rect[2]),
+                    max(later_bbox[3], rect[3]),
+                )
+            )
+        elif (
+            later_bbox is not None
+            and not _is_empty_rect(_intersect_rects(rect, later_bbox))
+            and any(not _is_empty_rect(_intersect_rects(rect, cover_rect)) for cover_rect in later_covers)
+        ):
+            covered_indices.add(idx)
+
     count = 0
     boxes: list[tuple[float, float, float, float]] = []
     has_unstripped_nonclip = False
     ambiguous: list[tuple[object, tuple[float, float, float, float], bool]] = []
-    for obj, rect, in_zero_alpha_form, has_clip in _iter_page_objects_info(
-        page, int(pdfium_c.FPDF_PAGEOBJ_TEXT), max_depth=8, include_clipped_out=True
-    ):
+    for idx, (otype, obj, rect, in_zero_alpha_form, has_clip) in enumerate(entries):
+        if otype != text_type:
+            continue
         tr = int(pdfium_c.FPDFTextObj_GetTextRenderMode(obj))
         is_nonclip = tr in (0, 1, 2, 3)
         if rect is None or not _is_text_obj_visible(obj):
             if is_nonclip and _text_obj_nonws_count(obj, tp) > 0:
                 has_unstripped_nonclip = True
             continue
-        if in_zero_alpha_form or has_clip:
+        if in_zero_alpha_form or has_clip or idx in covered_indices:
             ambiguous.append((obj, rect, is_nonclip))
             continue
         n_chars = _text_obj_nonws_count(obj, tp)

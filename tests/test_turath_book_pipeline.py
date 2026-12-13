@@ -3296,3 +3296,80 @@ def test_visible_text_analysis_falls_back_when_pdfium_lacks_get_text_object(tmp_
         assert src_mod._visible_text_char_count(d1[0]) == expected_full == 11
         assert src_mod._visible_text_char_count(d2[0]) == expected_part
         assert 0 < expected_part < 11
+
+
+def test_text_covered_by_later_opaque_scan_or_path_does_not_suppress_fresh_ocr(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book import source as src_mod
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+
+    for full in (True, False):
+        w, h = 400, (600 if full else 300)
+        image = Image.new("L", (w, h), 255)
+        ImageDraw.Draw(image).text((25, 200 if full else 50), "REAL SCAN", 0, font=ImageFont.load_default(size=36))
+        ys, xs = np.nonzero(np.asarray(image) < 150)
+        top = 0 if full else 150
+        box = (int(xs.min()), int(ys.min()) + top, int(xs.max()) + 1, int(ys.max()) + top + 1)
+
+        for mode in ("behind", "behind-short", "visible"):
+            pdf_path = tmp_path / f"{'full' if full else 'part'}_{mode}.pdf"
+            with pikepdf.Pdf.new() as doc:
+                p = doc.add_blank_page(page_size=(400, 600))
+                im_stream = doc.make_stream(
+                    image.tobytes(),
+                    Type=Name.XObject,
+                    Subtype=Name.Image,
+                    ColorSpace=Name.DeviceGray,
+                    BitsPerComponent=8,
+                    Width=w,
+                    Height=h,
+                )
+                p.Resources = Dictionary(
+                    XObject=Dictionary(Im=im_stream),
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                )
+                display = f"q 400 0 0 {h} 0 {top} cm /Im Do Q ".encode()
+                stale = "STALE" if mode == "behind-short" else "STALE OLD OCR OF EARLIER EDITION"
+                fill = f"q BT /F1 19 Tf 25 371 Td 0 Tr ({stale}) Tj ET Q ".encode()
+                p.Contents = doc.make_stream(display + fill if mode == "visible" else fill + display)
+                doc.save(pdf_path)
+
+            item = next(src_mod.iter_pages(pdf_path))
+            with pdfium.PdfDocument(pdf_path) as d:
+                vis_count = src_mod._visible_text_char_count(d[0])
+            line = Line(tuple(round(c * item.source.scale) for c in box), "REAL SCAN", "REAL SCAN")
+            pg = Page("p0001", *item.image.size, [line], [0], [], [], source=item.source)
+            out_pdf = tmp_path / f"{pdf_path.stem}_out.pdf"
+            written = write_searchable_pdf([pg], tmp_path, out_pdf)
+
+            if mode == "visible":
+                assert vis_count == 27
+                assert item.source.has_text is (not full)
+                assert written == (1 if full else 0)
+            else:
+                assert vis_count == 0
+                assert item.source.has_text is False
+                assert written == 1
+                with pdfium.PdfDocument(out_pdf) as out_doc:
+                    extracted = out_doc[0].get_textpage().get_text_bounded().strip()
+                assert extracted == "REAL SCAN"
+
+    # Opaque vector path painted after normal 0 Tr text also hides it cleanly.
+    path_cover = tmp_path / "path_cover.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(400, 600))
+        p.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        p.Contents = doc.make_stream(
+            b"BT /F1 18 Tf 25 370 Td 0 Tr (HIDDEN BEHIND OPAQUE RECTANGLE) Tj ET 1 1 1 rg 0 340 400 80 re f"
+        )
+        doc.save(path_cover)
+    with pdfium.PdfDocument(path_cover) as d:
+        assert src_mod._visible_text_char_count(d[0]) == 0
+        assert src_mod._has_unstripped_invisible_text(d[0]) is True
