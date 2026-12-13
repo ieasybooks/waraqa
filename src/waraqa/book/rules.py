@@ -442,28 +442,29 @@ def _order_flow(
             ]
             if len(filtered) < 2:
                 # Staggered multi-column pages may have no strict line-to-line y overlap; accept
-                # columns whose lines interleave within another column's normal within-column line gap.
+                # columns that mutually interleave 1-to-1 with another column (unlike isolated
+                # section-heading stacks whose gaps span multi-line sections).
                 sorted_cols = [sorted(c, key=lambda idx: eff[idx][1]) for c in cols]
-                col_step_limit = []
-                for sc in sorted_cols:
-                    pos_gaps = [eff[j2][1] - eff[j1][3] for j1, j2 in zip(sc, sc[1:]) if eff[j2][1] >= eff[j1][3]]
-                    base_gap = min(pos_gaps) if pos_gaps else 0.0
-                    col_step_limit.append(max(2.4 * hm, 1.35 * base_gap))
 
-                def _interleaves_with(col_idx: int) -> bool:
-                    for i in sorted_cols[col_idx]:
-                        y0, y1 = eff[i][1], eff[i][3]
-                        for other_idx, other in enumerate(sorted_cols):
-                            if other_idx == col_idx:
-                                continue
-                            limit = col_step_limit[other_idx]
-                            for j1, j2 in zip(other, other[1:]):
-                                gap = eff[j2][1] - eff[j1][3]
-                                if eff[j1][3] <= y0 and y1 <= eff[j2][1] and gap <= limit:
-                                    return True
+                def _one_to_one_interleave(sc_a: list[int], sc_b: list[int]) -> bool:
+                    for a1, a2 in zip(sc_a, sc_a[1:]):
+                        y_lo, y_hi = eff[a1][3], eff[a2][1]
+                        if y_hi <= y_lo:
+                            continue
+                        inside = [b for b in sc_b if y_lo <= eff[b][1] and eff[b][3] <= y_hi]
+                        if len(inside) == 1:
+                            return True
                     return False
 
-                filtered = [cols[idx] for idx in range(len(cols)) if _interleaves_with(idx)]
+                def _mutually_staggered(col_idx: int) -> bool:
+                    sc = sorted_cols[col_idx]
+                    return any(
+                        _one_to_one_interleave(sc, other) and _one_to_one_interleave(other, sc)
+                        for other_idx, other in enumerate(sorted_cols)
+                        if other_idx != col_idx
+                    )
+
+                filtered = [cols[idx] for idx in range(len(cols)) if _mutually_staggered(idx)]
             if len(filtered) >= 2:
                 cols = filtered
         if len(cols) < 2:

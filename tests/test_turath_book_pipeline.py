@@ -2471,14 +2471,35 @@ def test_staggered_two_column_layout_with_multiple_narrow_gutter_headings():
     res = layout(staggered, ["نص"] * len(staggered), 1000, 1400, hints={})
     assert res.order == list(range(10))
 
-    # Spacing sweep across wider line leading (steps 70..120 px for 30 px line height).
-    for step in (70, 75, 80, 90, 96, 99, 100, 103, 105, 110, 120):
+    # Spacing sweep across wider line leading and varying section intervals/offsets.
+    for interval, dy, step, offset in (
+        *((350, 70, s, s // 2) for s in (70, 75, 80, 90, 96, 99, 100, 103, 105, 110, 120)),
+        (270, 70, 119, 40),
+        (270, 70, 120, 40),
+        (280, 50, 125, 62),
+        (300, 50, 136, 68),
+        (330, 50, 148, 74),
+        (330, 70, 146, 73),
+    ):
         swept: list[tuple[int, int, int, int]] = []
-        for base in (40, 390):
+        for base in (40, 40 + interval):
             swept.append((470, base, 530, base + 32))
-            for x0, x1, y in ((540, 900, base + 70), (100, 460, base + 70 + step // 2)):
+            for x0, x1, y in ((540, 900, base + dy), (100, 460, base + dy + offset)):
                 swept.extend([(x0, y, x1, y + 30), (x0, y + step, x1, y + step + 30)])
-        assert layout(swept, ["نص"] * len(swept), 1000, 1400, hints={}).order == list(range(10)), f"step={step}"
+        assert layout(swept, ["نص"] * len(swept), 1000, 1400, hints={}).order == list(range(10)), (
+            f"interval={interval} dy={dy} step={step} offset={offset}"
+        )
+
+    # Genuine 3-column staggered page must still preserve RTL column order.
+    three_col = [
+        (700, 40, 950, 70),
+        (700, 160, 950, 190),
+        (380, 80, 630, 110),
+        (380, 200, 630, 230),
+        (60, 120, 310, 150),
+        (60, 240, 310, 270),
+    ]
+    assert layout(three_col, ["نص"] * len(three_col), 1000, 1400, hints={}).order == [0, 1, 2, 3, 4, 5]
 
 
 def test_16bit_grayscale_in_analyze_page_and_big_endian_to_gray():
