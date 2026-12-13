@@ -25,6 +25,7 @@ from .page import (
     flow_run_section_end_ys,
     plan_inline_assets,
     should_emit_unanchored,
+    should_emit_unanchored_before_box,
     should_flush_on_run_change,
     spread_sides,
 )
@@ -258,11 +259,53 @@ class BookRenderer:
                         emit_asset(k)
             active_side = next_side
 
+        anchored_indices = [k for ks in anchored.values() for k in ks]
+
+        def _flush_unanchored_before_anchor(k: int) -> None:
+            side_k = asset_sides[k]
+            anchor_box = p.assets[k].box
+            future_boxes = [
+                flow_boxes[j]
+                for j in range(flow_seen, len(flow_boxes))
+                if flow_sides[j] == side_k and flow_indices[j] not in done
+            ]
+            future_boxes.extend(
+                p.assets[m].box
+                for m in anchored_indices
+                if m != k and m not in emitted_assets and asset_sides[m] == side_k
+            )
+            if prev_run is not None and run_sides[prev_run] == side_k:
+                anchor_bounds = (anchor_box[0], anchor_box[1], anchor_box[2])
+                future_run_bounds = [(fb[0], fb[1], fb[2]) for fb in future_boxes]
+                for u in unanchored:
+                    if (
+                        u not in emitted_assets
+                        and asset_sides[u] == side_k
+                        and not any(_x_overlaps(p.assets[u].box, fb) for fb in future_boxes)
+                        and should_flush_on_run_change(
+                            p.assets[u],
+                            run_bounds[prev_run],
+                            anchor_bounds,
+                            prev_is_heading=run_is_heading[prev_run],
+                            prev_section_end_y=run_section_end_y[prev_run],
+                            future_bounds=future_run_bounds,
+                        )
+                    ):
+                        emit_asset(u)
+            for u in unanchored:
+                if (
+                    u not in emitted_assets
+                    and asset_sides[u] == side_k
+                    and should_emit_unanchored_before_box(p.assets[u], anchor_box, future_boxes)
+                ):
+                    emit_asset(u)
+
         for i in p.order:
             if i in anchored:
                 for k in anchored[i]:
                     if k not in emitted_assets:
                         _switch_side(asset_sides[k])
+                        _flush_unanchored_before_anchor(k)
                         emit_asset(k)
             line = lines[i]
             if i in done or i in in_asset or i in caption_of or line.role in OUT_OF_FLOW:

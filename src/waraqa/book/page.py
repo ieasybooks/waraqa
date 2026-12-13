@@ -174,17 +174,26 @@ def flow_run_section_end_ys(
     return end_ys
 
 
+def should_emit_unanchored_before_box(
+    asset: Asset,
+    target_box: tuple[int, int, int, int],
+    remaining_boxes: Sequence[tuple[int, int, int, int]],
+) -> bool:
+    """Return True when an unanchored asset belongs immediately before ``target_box`` in reading order."""
+    if asset.box[1] >= target_box[1]:
+        return False
+    if _x_overlaps(asset.box, target_box):
+        return True
+    return not any(_x_overlaps(asset.box, future) and not _x_overlaps(future, target_box) for future in remaining_boxes)
+
+
 def should_emit_unanchored(
     asset: Asset,
     line: Line,
     remaining_boxes: Sequence[tuple[int, int, int, int]],
 ) -> bool:
     """Return True when an unanchored asset belongs immediately before ``line`` in reading order."""
-    if asset.box[1] >= line.box[1]:
-        return False
-    if _x_overlaps(asset.box, line.box):
-        return True
-    return not any(_x_overlaps(asset.box, future) and not _x_overlaps(future, line.box) for future in remaining_boxes)
+    return should_emit_unanchored_before_box(asset, line.box, remaining_boxes)
 
 
 def should_flush_on_run_change(
@@ -346,11 +355,51 @@ class Page:
                         _emit_table(k)
             active_side = next_side
 
+        anchored_indices = [k for ks in anchored.values() for k in ks]
+
+        def _flush_unanchored_before_anchor(k: int) -> None:
+            side_k = table_sides[k]
+            anchor_box = tables[k].box
+            future_boxes = [
+                flow_boxes[j]
+                for j in range(flow_seen, len(flow_boxes))
+                if flow_sides[j] == side_k and flow_indices[j] not in done
+            ]
+            future_boxes.extend(
+                tables[m].box for m in anchored_indices if m != k and m not in emitted and table_sides[m] == side_k
+            )
+            if prev_run is not None and run_sides[prev_run] == side_k:
+                anchor_bounds = (anchor_box[0], anchor_box[1], anchor_box[2])
+                future_run_bounds = [(fb[0], fb[1], fb[2]) for fb in future_boxes]
+                for u in unanchored:
+                    if (
+                        u not in emitted
+                        and table_sides[u] == side_k
+                        and not any(_x_overlaps(tables[u].box, fb) for fb in future_boxes)
+                        and should_flush_on_run_change(
+                            tables[u],
+                            run_bounds[prev_run],
+                            anchor_bounds,
+                            prev_is_heading=run_is_heading[prev_run],
+                            prev_section_end_y=run_section_end_y[prev_run],
+                            future_bounds=future_run_bounds,
+                        )
+                    ):
+                        _emit_table(u)
+            for u in unanchored:
+                if (
+                    u not in emitted
+                    and table_sides[u] == side_k
+                    and should_emit_unanchored_before_box(tables[u], anchor_box, future_boxes)
+                ):
+                    _emit_table(u)
+
         for i in order:
             if i in anchored:
                 for k in anchored[i]:
                     if k not in emitted:
                         _switch_side(table_sides[k])
+                        _flush_unanchored_before_anchor(k)
                         _emit_table(k)
             if i in done:
                 continue

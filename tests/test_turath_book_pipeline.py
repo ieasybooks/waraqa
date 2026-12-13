@@ -4681,3 +4681,71 @@ def test_visible_text_coloring_releases_each_color_mask_before_rendering_next(tm
     assert residual is True
     assert len(refs) == 97
     assert peak_bytes <= 2 * single_mask_bytes, (peak_bytes, single_mask_bytes)
+
+
+def test_anchored_asset_flushes_eligible_same_column_unanchored_predecessors():
+    from waraqa.book.page import Asset
+
+    # 1. Portrait and spread pages: unanchored picture above anchored table on the same leaf.
+    for spread in (False, True):
+        shift = 1240 if spread else 0
+        lines: list[Line] = []
+        for y in (130, 240, 410, 690, 900):
+            lines.append(Line((100 + shift, y, 1000 + shift, y + 40), f"R{y}", f"R{y}", Role.BODY, start=True))
+        lines.append(Line((100 + shift, 1260, 1000 + shift, 1300), "TABLE_ROW", "TABLE_ROW", Role.TABLE))
+        lines.append(Line((100 + shift, 1420, 1000 + shift, 1460), "R_NOTE", "R_NOTE", Role.FOOTNOTE, start=True))
+        if spread:
+            for y in (215, 335, 550, 750, 900):
+                lines.append(Line((100, y, 1000, y + 40), f"L{y}", f"L{y}", Role.BODY, start=True))
+        assets = [
+            Asset("picture", (100 + shift, 980, 1000 + shift, 1130), "pic.png", 0.98),
+            Asset("table", (100 + shift, 1210, 1000 + shift, 1360), "tbl.png", 0.98, cells=[["TABLE_ROW"]]),
+        ]
+        p = Page("p1", 2400 if spread else 1200, 1600, lines, list(range(len(lines))), [], assets)
+        html = BookRenderer().render([p])[0]
+        assert html.index("R900") < html.index("<figure>") < html.index("TABLE_ROW") < html.index("R_NOTE"), (
+            spread,
+            html,
+        )
+        if spread:
+            assert html.index("R_NOTE") < html.index("L215"), html
+
+        # Two populated tables: unanchored upper table must precede lower anchored table in both text and HTML.
+        two_tables = [
+            Asset("table", (100 + shift, 980, 1000 + shift, 1130), "t1.png", 0.98, cells=[["FIRST_TABLE"]]),
+            Asset("table", (100 + shift, 1210, 1000 + shift, 1360), "t2.png", 0.98, cells=[["SECOND_TABLE"]]),
+        ]
+        p_tbl = Page("p2", 2400 if spread else 1200, 1600, lines, list(range(len(lines))), [], two_tables)
+        txt = p_tbl.text
+        html_tbl = BookRenderer().render([p_tbl])[0]
+        assert txt.index("R900") < txt.index("FIRST_TABLE") < txt.index("SECOND_TABLE") < txt.index("R_NOTE"), (
+            spread,
+            txt,
+        )
+        assert (
+            html_tbl.index("R900")
+            < html_tbl.index("FIRST_TABLE")
+            < html_tbl.index("SECOND_TABLE")
+            < html_tbl.index("R_NOTE")
+        ), (spread, html_tbl)
+
+    # 2. Two-column control: unanchored asset in column 2 must not jump ahead of column 1's anchored table.
+    col_lines = [
+        Line((600, 100, 1000, 140), "R1", "R1", Role.BODY, start=True),
+        Line((600, 380, 1000, 420), "K1_ROW", "K1_ROW", Role.TABLE),
+        Line((600, 500, 1000, 540), "R2", "R2", Role.BODY, start=True),
+        Line((100, 100, 500, 140), "L1", "L1", Role.BODY, start=True),
+        Line((100, 380, 500, 420), "K2_ROW", "K2_ROW", Role.TABLE),
+        Line((100, 500, 500, 540), "L2", "L2", Role.BODY, start=True),
+    ]
+    col_assets = [
+        Asset("picture", (600, 200, 1000, 300), "u1.png", 0.98),
+        Asset("table", (600, 350, 1000, 450), "k1.png", 0.98, cells=[["K1_ROW"]]),
+        Asset("picture", (100, 200, 500, 300), "u2.png", 0.98),
+        Asset("table", (100, 350, 500, 450), "k2.png", 0.98, cells=[["K2_ROW"]]),
+    ]
+    p_cols = Page("p3", 1100, 800, col_lines, list(range(len(col_lines))), [], col_assets)
+    html_cols = BookRenderer().render([p_cols])[0]
+    order_tokens = ["R1", "u1.png", "K1_ROW", "R2", "L1", "u2.png", "K2_ROW", "L2"]
+    positions = [html_cols.index(tok) for tok in order_tokens]
+    assert positions == sorted(positions), (order_tokens, positions, html_cols)
