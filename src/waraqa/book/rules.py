@@ -670,6 +670,7 @@ def _section_starts(
     separators: set[int] | frozenset[int] = frozenset(),
     intervening_ys: Sequence[float] = (),
     hm: float = 0.0,
+    disjoint_cols: Sequence[tuple[float, float]] = (),
 ) -> tuple[list[int], list[float], list[bool]]:
     """Partition flow runs into vertical sections at full-page headings and spanning separators."""
     run_y0 = [min(boxes[flow[p]][1] for p in run) for run, _, _ in cur_runs]
@@ -687,6 +688,15 @@ def _section_starts(
             has_between = any(prev_y2 <= y < hy for y in intervening_ys)
             if not has_between and (hm <= 0.0 or hy - prev_y2 <= 2.5 * hm):
                 continue
+        if len(disjoint_cols) >= 2:
+            r_run, rx0, rx2 = cur_runs[r_idx]
+            if not any(flow[p] in separators for p in r_run):
+                r_hits = sum(1 for cx0, cx2 in disjoint_cols if min(rx2, cx2) > max(rx0, cx0))
+                if r_hits == 1 and all(
+                    sum(1 for cx0, cx2 in disjoint_cols if min(px2, cx2) > max(px0, cx0)) >= 2
+                    for _, px0, px2 in cur_runs[:r_idx]
+                ):
+                    continue
         if all(run_y2[j] <= hy for j in range(r_idx)) and all(run_y0[j] >= hy for j in range(r_idx + 1, len(cur_runs))):
             section_starts.append(r_idx)
     return section_starts, run_y0, run_is_sep
@@ -711,10 +721,12 @@ def _insert_out_of_flow_blocks(
         for run, rx0, rx2 in runs
         if not all(roles.get(flow[p]) == Role.HEADING or flow[p] in separators for p in run)
     ]
-    disjoint_cols: list[tuple[float, float]] = []
-    for _, rx0, rx2 in prose_runs or runs:
-        if not any(min(rx2, cx2) > max(rx0, cx0) for cx0, cx2 in disjoint_cols):
-            disjoint_cols.append((rx0, rx2))
+    col_candidates = prose_runs or runs
+    picked_cols: list[tuple[int, float, float]] = []
+    for idx, (_run, rx0, rx2) in sorted(enumerate(col_candidates), key=lambda item: (item[1][2] - item[1][1], item[0])):
+        if not any(min(rx2, cx2) > max(rx0, cx0) for _, cx0, cx2 in picked_cols):
+            picked_cols.append((idx, rx0, rx2))
+    disjoint_cols: list[tuple[float, float]] = [(cx0, cx2) for _, cx0, cx2 in sorted(picked_cols)]
     if len(disjoint_cols) >= 2:
         col_buckets: dict[int, list[int]] = {}
         for i in kind_ids:
@@ -734,7 +746,14 @@ def _insert_out_of_flow_blocks(
 
     intervening_ys = [boxes[i][1] for i in kind_ids]
     init_starts, init_run_y0, init_is_sep = _section_starts(
-        runs, flow, boxes, roles, separators=separators, intervening_ys=intervening_ys, hm=hm
+        runs,
+        flow,
+        boxes,
+        roles,
+        separators=separators,
+        intervening_ys=intervening_ys,
+        hm=hm,
+        disjoint_cols=disjoint_cols,
     )
     section_breaks = [init_run_y0[s] for s in init_starts[1:]]
     if (
@@ -758,7 +777,14 @@ def _insert_out_of_flow_blocks(
                 bx2 = max(boxes[i][2] for i in block)
                 cur_runs = _flow_runs(flow, boxes, roles, separators)
                 section_starts, run_y0, run_is_sep = _section_starts(
-                    cur_runs, flow, boxes, roles, separators=separators, intervening_ys=intervening_ys, hm=hm
+                    cur_runs,
+                    flow,
+                    boxes,
+                    roles,
+                    separators=separators,
+                    intervening_ys=intervening_ys,
+                    hm=hm,
+                    disjoint_cols=disjoint_cols,
                 )
                 if cur_runs and run_is_sep[0] and y0 < run_y0[0]:
                     r0_run, r0_x0, r0_x2 = cur_runs[0]
