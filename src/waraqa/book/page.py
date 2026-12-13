@@ -435,7 +435,10 @@ class Page:
             and self.lines[i].role not in (Role.HEADER, Role.MATN, Role.MARGINALIA, Role.FOOTNOTE, Role.PAGE_NUMBER)
             and self.lines[i].text.strip()
         ]
-        line_sides, table_sides = spread_sides(self.lines, tables, self.width, self.height)
+        line_sides, all_asset_sides = spread_sides(self.lines, self.assets, self.width, self.height)
+        asset_side_by_id = {id(a): side for a, side in zip(self.assets, all_asset_sides)}
+        table_sides = [asset_side_by_id[id(t)] for t in tables]
+        table_idx_by_id = {id(t): idx for idx, t in enumerate(tables)}
         line_to_run, run_bounds, run_is_heading = flow_run_metadata(
             order, self.lines, flow_indices, line_sides=line_sides
         )
@@ -516,10 +519,18 @@ class Page:
                             break
                     anchor_bounds = incoming_anchor_column_bounds(run_bounds[prev_run], anchor_box, next_run_bounds)
                     incoming_span = (anchor_bounds[0], 0, anchor_bounds[2], 0)
+                    continuation_candidates: list[tuple[int, int, int] | tuple[int, int, int, int]] = list(future_boxes)
+                    continuation_candidates.extend(
+                        (a.box[0], a.box[1], a.box[2])
+                        for a_idx, a in enumerate(self.assets)
+                        if all_asset_sides[a_idx] == side_k
+                        and a is not tables[k]
+                        and table_idx_by_id.get(id(a)) not in emitted
+                    )
                     effective_sec_end = column_continuation_end_y(
                         run_bounds[prev_run],
                         anchor_bounds,
-                        future_boxes,
+                        continuation_candidates,
                         section_end_y=sec_end,
                     )
                     col_future_boxes = [
@@ -599,9 +610,9 @@ class Page:
                             run_bounds[r] for r in range(curr_run + 1, len(run_bounds)) if run_sides[r] == prev_side
                         ]
                         continuation_candidates.extend(
-                            (tables[m].box[0], tables[m].box[1], tables[m].box[2])
-                            for m in anchored_indices
-                            if m not in emitted and table_sides[m] == prev_side
+                            (a.box[0], a.box[1], a.box[2])
+                            for a_idx, a in enumerate(self.assets)
+                            if all_asset_sides[a_idx] == prev_side and table_idx_by_id.get(id(a)) not in emitted
                         )
                         effective_sec_end = column_continuation_end_y(
                             run_bounds[prev_run],

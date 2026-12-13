@@ -297,10 +297,16 @@ class BookRenderer:
                             break
                     anchor_bounds = incoming_anchor_column_bounds(run_bounds[prev_run], anchor_box, next_run_bounds)
                     incoming_span = (anchor_bounds[0], 0, anchor_bounds[2], 0)
+                    continuation_candidates: list[tuple[int, int, int] | tuple[int, int, int, int]] = list(future_boxes)
+                    continuation_candidates.extend(
+                        (p.assets[m].box[0], p.assets[m].box[1], p.assets[m].box[2])
+                        for m in unanchored
+                        if m not in emitted_assets and asset_sides[m] == side_k
+                    )
                     effective_sec_end = column_continuation_end_y(
                         run_bounds[prev_run],
                         anchor_bounds,
-                        future_boxes,
+                        continuation_candidates,
                         section_end_y=sec_end,
                     )
                     col_future_boxes = [
@@ -385,7 +391,7 @@ class BookRenderer:
                     ]
                     continuation_candidates.extend(
                         (p.assets[m].box[0], p.assets[m].box[1], p.assets[m].box[2])
-                        for m in anchored_indices
+                        for m in range(len(p.assets))
                         if m not in emitted_assets and asset_sides[m] == prev_side
                     )
                     effective_sec_end = column_continuation_end_y(
