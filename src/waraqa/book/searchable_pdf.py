@@ -230,14 +230,19 @@ def _inherited(obj, key):
 
 
 def _is_invisible_paint_state(state: tuple[int, float, float]) -> bool:
+    """Return True only for non-clipping text states that paint nothing (safe to strip without altering artwork).
+
+    Rendering modes 4–7 add glyph outlines to the active clipping path, so removing them would alter
+    subsequent filled or stroked artwork even when fill/stroke opacity is zero.
+    """
     tr, fill_alpha, stroke_alpha = state
-    if tr in (3, 7):
+    if tr == 3:
         return True
-    if tr in (0, 4):
+    if tr == 0:
         return fill_alpha <= 0.0
-    if tr in (1, 5):
+    if tr == 1:
         return stroke_alpha <= 0.0
-    if tr in (2, 6):
+    if tr == 2:
         return fill_alpha <= 0.0 and stroke_alpha <= 0.0
     return False
 

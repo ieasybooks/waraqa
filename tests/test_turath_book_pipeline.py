@@ -2528,3 +2528,42 @@ def test_epub_spine_strips_fragment_before_percent_decoding(tmp_path: Path):
     text = extract_digital_text(epub)
     assert "الأول" in text and "الثاني" in text
     assert text.index("الأول") < text.index("الثاني")
+
+
+def test_clipping_text_rendering_modes_are_preserved_without_corrupting_artwork(tmp_path: Path):
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    for mode, prefix in ((7, b""), (7, b"/GS0 gs "), (4, b"/GS0 gs "), (5, b"/GS0 gs "), (6, b"/GS0 gs ")):
+        src_pdf = tmp_path / f"clip_{mode}_{len(prefix)}.pdf"
+        with pikepdf.Pdf.new() as doc:
+            p = doc.add_blank_page(page_size=(400, 600))
+            p.Resources = Dictionary(
+                Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                ExtGState=Dictionary(GS0=Dictionary(ca=0, CA=0), GS1=Dictionary(ca=1, CA=1)),
+            )
+            p.Contents = doc.make_stream(
+                b"q "
+                + prefix
+                + b"BT /F1 72 Tf 20 400 Td "
+                + str(mode).encode()
+                + b" Tr (CLIP) Tj ET /GS1 gs 1 0 0 rg 0 0 400 600 re f Q"
+            )
+            doc.save(src_pdf)
+
+        item = next(iter_pages(src_pdf))
+        assert item.source is not None
+        item.source.scale = 1.0
+        pg = Page("p1", 400, 600, [Line((20, 130, 380, 155), "FRESH", "FRESH")], [0], [], [], source=item.source)
+        out_pdf = tmp_path / f"clip_{mode}_{len(prefix)}_out.pdf"
+        assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+
+        with pdfium.PdfDocument(src_pdf) as d_in, pdfium.PdfDocument(out_pdf) as d_out:
+            raw = np.asarray(d_in[0].render().to_pil().convert("RGB"))
+            got = np.asarray(d_out[0].render().to_pil().convert("RGB"))
+        assert int(np.any(raw != got, axis=-1).sum()) == 0
