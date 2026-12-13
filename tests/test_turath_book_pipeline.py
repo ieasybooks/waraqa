@@ -1765,3 +1765,50 @@ def test_empty_predicted_table_grid_falls_back_to_image_crop(tmp_path: Path):
     docx_path = tmp_path / "book.docx"
     write_docx(docx_path, chunks, [], "كتاب", tmp_path)
     assert docx_path.exists() and docx_path.stat().st_size > 0
+
+
+def test_plain_text_and_jsonl_emit_tables_inline_in_reading_order(tmp_path: Path):
+    import json
+
+    from waraqa.book.export import write_jsonl, write_text
+    from waraqa.book.page import Asset
+
+    page = Page(
+        "p0001",
+        600,
+        800,
+        [
+            Line((40, 60, 560, 90), "الفقرة قبل الجدول", "لودجلا لبق ةرقفلا", Role.BODY, start=True),
+            Line((40, 360, 560, 390), "الفقرة بعد الجدول", "لودجلا دعب ةرقفلا", Role.BODY, start=True),
+            Line((40, 680, 560, 710), "(١) حاشية أسفل الصفحة", "ةحفصلا لفسأ ةيشاح (١)", Role.FOOTNOTE, start=True),
+        ],
+        [0, 1, 2],
+        [],
+        [
+            Asset(
+                "table",
+                (40, 160, 560, 300),
+                "tbl.jpg",
+                0.95,
+                cells=[["العمود الأول", "العمود الثاني"], ["قيمة أ", "قيمة ب"]],
+            )
+        ],
+    )
+    txt_lines = page.text.splitlines()
+    assert txt_lines == [
+        "الفقرة قبل الجدول",
+        "العمود الأول | العمود الثاني",
+        "قيمة أ | قيمة ب",
+        "الفقرة بعد الجدول",
+        "(١) حاشية أسفل الصفحة",
+    ]
+
+    txt_path = tmp_path / "book.txt"
+    jsonl_path = tmp_path / "book.jsonl"
+    write_text(txt_path, [page])
+    write_jsonl(jsonl_path, [page])
+    rec = json.loads(jsonl_path.read_text(encoding="utf-8").splitlines()[0])
+    assert rec["text"].splitlines() == txt_lines
+    assert txt_path.read_text(encoding="utf-8").index("قيمة أ | قيمة ب") < txt_path.read_text(encoding="utf-8").index(
+        "الفقرة بعد الجدول"
+    )

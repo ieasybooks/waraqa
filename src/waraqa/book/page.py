@@ -83,12 +83,29 @@ class Page:
         done: set[int] = set()
         out: list[str] = []
         skip = (OUT_OF_FLOW - {Role.HEADER, Role.PAGE_NUMBER}) if include_headers else OUT_OF_FLOW
+        pending_tables = sorted(
+            (a for a in self.assets if a.label == "table" and any(c.strip() for row in a.cells for c in row)),
+            key=lambda a: a.box[1],
+        )
+
+        def _emit_table(asset: Asset) -> None:
+            for row in asset.cells:
+                joined = " | ".join(cell.strip() for cell in row if cell.strip())
+                if joined:
+                    out.append(joined)
+
         for i in order:
             if i in done:
                 continue
             line = self.lines[i]
             if line.role in skip or not line.text.strip():
                 continue
+            if line.role in (Role.MARGINALIA, Role.FOOTNOTE, Role.PAGE_NUMBER):
+                while pending_tables:
+                    _emit_table(pending_tables.pop(0))
+            elif line.role not in (Role.HEADER, Role.MATN):
+                while pending_tables and pending_tables[0].box[1] < line.box[1]:
+                    _emit_table(pending_tables.pop(0))
             if line.role == Role.POETRY and i in partner:
                 b = partner[i]
                 done |= {i, b}
@@ -96,12 +113,8 @@ class Page:
             else:
                 done.add(i)
                 out.append(line.text.strip())
-        for asset in self.assets:
-            if asset.label == "table" and asset.cells:
-                for row in asset.cells:
-                    joined = " | ".join(cell.strip() for cell in row if cell.strip())
-                    if joined:
-                        out.append(joined)
+        while pending_tables:
+            _emit_table(pending_tables.pop(0))
         return "\n".join(out)
 
     def parts(self) -> dict[str, Any]:
