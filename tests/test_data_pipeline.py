@@ -366,3 +366,35 @@ def test_layout_evaluate_loss_rejects_empty_validation_loader():
     with pytest.raises(ValueError, match="zero batches"):
         evaluate_loss(model, [], "cpu")
     assert model.training is True
+
+
+def test_extract_digital_text_uses_epub_opf_spine_and_separates_table_cells(tmp_path: Path):
+    epub_path = tmp_path / "ordered.epub"
+    with zipfile.ZipFile(epub_path, "w") as z:
+        z.writestr(
+            "META-INF/container.xml",
+            '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OEBPS/content.opf" '
+            'media-type="application/oebps-package+xml"/></rootfiles></container>',
+        )
+        z.writestr(
+            "OEBPS/content.opf",
+            '<package xmlns="http://www.idpf.org/2007/opf" version="3.0">'
+            "<manifest>"
+            '<item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="c10" href="ch10.xhtml" media-type="application/xhtml+xml"/>'
+            "</manifest>"
+            '<spine><itemref idref="c2"/><itemref idref="c10"/></spine>'
+            "</package>",
+        )
+        # Lexicographically ch10.xhtml sorts BEFORE ch2.xhtml, but spine specifies ch2 -> ch10!
+        z.writestr("OEBPS/ch10.xhtml", "<html><body><p>الفصل العاشر</p></body></html>")
+        z.writestr(
+            "OEBPS/ch2.xhtml",
+            "<html><body><p>الفصل الثاني</p><table><tr><td>لغة</td><td>عربية</td></tr></table></body></html>",
+        )
+
+    text = extract_digital_text(epub_path)
+    assert text.index("الفصل الثاني") < text.index("الفصل العاشر")
+    assert "لغة عربية" in text
+    assert "لغةعربية" not in text

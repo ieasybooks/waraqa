@@ -34,15 +34,18 @@ import argparse
 import base64
 import json
 import os
+import posixpath
 import re
 import time
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Protocol
+from urllib.parse import unquote
 
 import numpy as np
 from PIL import Image
@@ -159,16 +162,55 @@ class _TextExtractor(HTMLParser):
     def handle_starttag(self, tag: str, attrs) -> None:
         if tag in ("script", "style", "head", "title"):
             self._skip += 1
-        elif tag in ("p", "div", "br", "li", "h1", "h2", "h3", "h4", "tr"):
+        elif tag in ("p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "blockquote", "dt", "dd"):
             self.chunks.append("\n")
+        elif tag in ("td", "th"):
+            self.chunks.append(" ")
 
     def handle_endtag(self, tag: str) -> None:
         if tag in ("script", "style", "head", "title") and self._skip > 0:
             self._skip -= 1
+        elif tag in ("td", "th"):
+            self.chunks.append(" ")
 
     def handle_data(self, data: str) -> None:
         if self._skip == 0:
             self.chunks.append(data)
+
+
+def _epub_spine_files(z: zipfile.ZipFile) -> list[str]:
+    """Return XHTML/HTML archive members in OPF ``<spine>`` reading order, falling back to sorted names."""
+    names = set(z.namelist())
+    try:
+        if "META-INF/container.xml" in names:
+            container = ET.fromstring(z.read("META-INF/container.xml"))
+            rootfile = next((el for el in container.iter() if el.tag.endswith("rootfile")), None)
+            opf_path = rootfile.attrib.get("full-path") if rootfile is not None else None
+            if opf_path and opf_path in names:
+                opf = ET.fromstring(z.read(opf_path))
+                opf_dir = posixpath.dirname(opf_path)
+                manifest: dict[str, tuple[str, str]] = {}
+                for el in opf.iter():
+                    if el.tag.endswith("item") and "id" in el.attrib and "href" in el.attrib:
+                        href = unquote(el.attrib["href"]).split("#", 1)[0]
+                        rel = posixpath.normpath(posixpath.join(opf_dir, href)) if opf_dir else posixpath.normpath(href)
+                        manifest[el.attrib["id"]] = (rel, el.attrib.get("properties", ""))
+                ordered: list[str] = []
+                for el in opf.iter():
+                    if el.tag.endswith("itemref") and "idref" in el.attrib:
+                        entry = manifest.get(el.attrib["idref"])
+                        if entry is None:
+                            continue
+                        member, props = entry
+                        if "nav" in props.split():
+                            continue
+                        if member in names and member.lower().endswith((".xhtml", ".html", ".htm")):
+                            ordered.append(member)
+                if ordered:
+                    return ordered
+    except ET.ParseError:
+        pass
+    return sorted(n for n in z.namelist() if n.lower().endswith((".xhtml", ".html", ".htm")) and "nav" not in n.lower())
 
 
 def extract_digital_text(path: Path) -> str:
@@ -177,16 +219,13 @@ def extract_digital_text(path: Path) -> str:
         return normalize_label(path.read_text(encoding="utf-8"))
     parts: list[str] = []
     with zipfile.ZipFile(path) as z:
-        html_files = sorted(
-            n for n in z.namelist() if n.lower().endswith((".xhtml", ".html", ".htm")) and "nav" not in n.lower()
-        )
-        for name in html_files:
+        for name in _epub_spine_files(z):
             parser = _TextExtractor()
             parser.feed(z.read(name).decode("utf-8", errors="ignore"))
             parser.close()
             parts.append("".join(parser.chunks))
     raw = "\n".join(parts)
-    lines = [normalize_label(ln) for ln in raw.splitlines() if ln.strip()]
+    lines = [normalize_label(" ".join(ln.split())) for ln in raw.splitlines() if ln.strip()]
     return "\n".join(lines)
 
 
