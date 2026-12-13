@@ -83,19 +83,18 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
                 written += 1
                 continue
 
-            if src.scan and not _copy_without_invisible_text(out, originals[src.pdf].pages[src.index]):
+            if not _copy_without_invisible_text(out, originals[src.pdf].pages[src.index]):
                 buffer = io.BytesIO()
                 _raster_page_image(page, image_dir, src).save(buffer, "PDF", resolution=72 * src.scale)
                 one = pikepdf.Pdf.open(io.BytesIO(buffer.getvalue()))
                 keep_open.append(one)
                 out.pages.append(one.pages[0])
-            elif not src.scan:
-                out.pages.append(originals[src.pdf].pages[src.index])
 
             pdf_page = out.pages[-1]
-            mb = [float(v) for v in pdf_page.mediabox]
-            runs = _runs(page, mb, src.scale)
-            font = _add_text_layer(out, pdf_page, runs, mb, page.rotation, font)
+            vb = _visible_box(pdf_page)
+            pdf_rot = _page_rotation(pdf_page)
+            runs = _runs(page, src.scale)
+            font = _add_text_layer(out, pdf_page, runs, vb, page.rotation, font, pdf_rotation=pdf_rot)
             written += 1
 
         if written:
@@ -125,10 +124,6 @@ def _raster_page_image(page: Page, image_dir: str | Path, src: Source) -> Image.
 
 
 def _copy_without_invisible_text(out: pikepdf.Pdf, page: pikepdf.Page) -> bool:
-    rotate, crop = _inherited(page.obj, Name.Rotate), _inherited(page.obj, Name.CropBox)
-    media = [float(v) for v in page.mediabox]
-    if (rotate is not None and int(rotate) % 360) or (crop is not None and [float(v) for v in crop] != media):
-        return False
     out.pages.append(page)
     copy = out.pages[-1]
     try:
@@ -138,6 +133,35 @@ def _copy_without_invisible_text(out: pikepdf.Pdf, page: pikepdf.Page) -> bool:
         del out.pages[-1]
         return False
     return True
+
+
+def _visible_box(page: pikepdf.Page) -> list[float]:
+    """Return normalized visible ``[x0, y0, x1, y1]`` (``CropBox`` intersected with ``MediaBox``)."""
+    mx0, my0, mx1, my1 = (float(v) for v in page.mediabox)
+    mx0, mx1 = min(mx0, mx1), max(mx0, mx1)
+    my0, my1 = min(my0, my1), max(my0, my1)
+    crop = _inherited(page.obj, Name.CropBox)
+    if crop is not None and len(crop) == 4:
+        cx0, cy0, cx1, cy1 = (float(v) for v in crop)
+        cx0, cx1 = min(cx0, cx1), max(cx0, cx1)
+        cy0, cy1 = min(cy0, cy1), max(cy0, cy1)
+        vx0, vy0 = max(mx0, cx0), max(my0, cy0)
+        vx1, vy1 = min(mx1, cx1), min(my1, cy1)
+        if vx1 > vx0 and vy1 > vy0:
+            return [vx0, vy0, vx1, vy1]
+    return [mx0, my0, mx1, my1]
+
+
+def _page_rotation(page: pikepdf.Page) -> int:
+    """Return inherited PDF ``/Rotate`` normalized to ``0``, ``90``, ``180``, or ``270``."""
+    rotate = _inherited(page.obj, Name.Rotate)
+    if rotate is None:
+        return 0
+    with contextlib.suppress(TypeError, ValueError):
+        rot = int(rotate) % 360
+        if rot in (0, 90, 180, 270):
+            return rot
+    return 0
 
 
 def _inherited(obj, key):
@@ -293,7 +317,7 @@ def _strip_forms(resources, seen: set, depth: int) -> None:
         _strip_forms(xobject.get(Name.Resources), seen, depth + 1)
 
 
-def _runs(page: Page, mediabox: list[float], scale: float) -> list[tuple[list[float], str]]:
+def _runs(page: Page, scale: float) -> list[tuple[list[float], str]]:
     """Return text runs in rotated-image pixel coordinates scaled to PDF points."""
     order = list(page.order) + [i for i in range(len(page.lines)) if i not in set(page.order)]
     heights = sorted(x.box[3] - x.box[1] for x in page.lines) or [10]
@@ -361,54 +385,83 @@ def _add_text_layer(
     pdf: pikepdf.Pdf,
     page: pikepdf.Page,
     runs: list[tuple[list[float], str]],
-    mediabox: list[float],
+    visible_box: list[float],
     rotation: int = 0,
     font=None,
+    *,
+    pdf_rotation: int = 0,
 ):
     font = font or _glyphless_font(pdf)
     font_key = _allocate_font_key(page, font)
     prepend_q, append_Q = _q_stack_balance(page)
     page.contents_add(Stream(pdf, (b"q\n" * prepend_q)), prepend=True)
     header = ("Q\n" * append_Q) + "q\n0 Tc 0 Tw 0 Ts 100 Tz\n"
-    body = "".join(_run(box, text, mediabox, rotation, font_key=font_key) for box, text in runs)
+    body = "".join(
+        _run(box, text, visible_box, rotation, font_key=font_key, pdf_rotation=pdf_rotation) for box, text in runs
+    )
     content = (header + body + "Q\n").encode()
     page.contents_add(Stream(pdf, content), prepend=False)
     return font
 
 
+def _view_to_user_point(ix: float, iy: float, visible_box: list[float], pdf_rotation: int) -> tuple[float, float]:
+    vx0, vy0, vx1, vy1 = visible_box
+    if pdf_rotation == 90:
+        return vx0 + iy, vy0 + ix
+    if pdf_rotation == 180:
+        return vx1 - ix, vy0 + iy
+    if pdf_rotation == 270:
+        return vx1 - iy, vy1 - ix
+    return vx0 + ix, vy1 - iy
+
+
+def _view_to_user_vec(dx: float, dy: float, pdf_rotation: int) -> tuple[float, float]:
+    if pdf_rotation == 90:
+        return dy, dx
+    if pdf_rotation == 180:
+        return -dx, dy
+    if pdf_rotation == 270:
+        return -dy, -dx
+    return dx, -dy
+
+
 def _run(
     box: list[float],
     text: str,
-    mediabox: list[float],
+    visible_box: list[float],
     rotation: int = 0,
     font_key: str = FONT_KEY,
+    pdf_rotation: int = 0,
 ) -> str:
-    """Emit a PDF invisible text run, mapping rotated-image coords back to the original PDF page."""
+    """Emit a PDF invisible text run mapped through CropBox, PDF /Rotate, and auto-rotation."""
     x0, y0, x1, y1 = box
     size = max(1.0, (y1 - y0) * 0.85)
     stretch = 100.0 * max(1.0, x1 - x0) / (len(text) * 0.5 * size)
     y_base = y1 - 0.15 * (y1 - y0)
-    mb_x0, mb_y0, mb_x1, mb_y1 = mediabox
-    orig_w = mb_x1 - mb_x0
-    orig_h = mb_y1 - mb_y0
+    vx0, vy0, vx1, vy1 = visible_box
+    vw, vh = vx1 - vx0, vy1 - vy0
+    view_w, view_h = (vh, vw) if pdf_rotation in (90, 270) else (vw, vh)
     hex_text = text.encode("utf-16-be").hex().upper()
 
     if rotation == 90:
-        # Image was rotated 90 CCW -> inverse rotates 90 CW onto original PDF page.
-        # Tiny 1e-4 off-zero diagonal prevents PDFium from dropping zero-ascent vertical RTL glyphs.
-        px = mb_x0 + (orig_w - y_base)
-        py = mb_y1 - x0
-        tm = f"0.0001 -1 1 0.0001 {px:.2f} {py:.2f}"
+        # Image was rotated 90 CCW -> inverse maps back onto the rendered PDF view.
+        ix, iy = view_w - y_base, x0
+        bx, by = (0.0, 1.0), (1.0, 0.0)
     elif rotation == 270:
-        # Image was rotated 270 CCW (90 CW) -> inverse rotates 90 CCW onto original PDF page.
-        px = mb_x0 + y_base
-        py = mb_y1 - (orig_h - x0)
-        tm = f"0.0001 1 -1 0.0001 {px:.2f} {py:.2f}"
+        # Image was rotated 270 CCW (90 CW) -> inverse maps back onto the rendered PDF view.
+        ix, iy = y_base, view_h - x0
+        bx, by = (0.0, -1.0), (-1.0, 0.0)
     else:
-        px = mb_x0 + x0
-        py = mb_y1 - y_base
-        tm = f"1 0 0 1 {px:.2f} {py:.2f}"
+        ix, iy = x0, y_base
+        bx, by = (1.0, 0.0), (0.0, -1.0)
 
+    px, py = _view_to_user_point(ix, iy, visible_box, pdf_rotation)
+    a, b = _view_to_user_vec(bx[0], bx[1], pdf_rotation)
+    c, d = _view_to_user_vec(by[0], by[1], pdf_rotation)
+    # Tiny 1e-4 off-zero diagonal prevents PDFium from dropping zero-ascent vertical RTL glyphs.
+    if a == 0.0 and d == 0.0:
+        a = d = 0.0001
+    tm = f"{a:g} {b:g} {c:g} {d:g} {px:.2f} {py:.2f}"
     return f"BT 3 Tr /{font_key} {size:.2f} Tf {stretch:.2f} Tz {tm} Tm <{hex_text}> Tj ET\n"
 
 

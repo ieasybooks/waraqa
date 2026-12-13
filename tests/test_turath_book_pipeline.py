@@ -1289,3 +1289,57 @@ def test_searchable_pdf_avoids_fgl_font_key_collision(tmp_path: Path):
         assert arr[60:120, 30:240].min() < 100
     finally:
         pdf.close()
+
+
+def test_searchable_pdf_cropbox_and_rotate_for_non_scan_and_scan_pages(tmp_path: Path):
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Array
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+
+    for scan in (False, True):
+        for pdf_rot in (0, 90, 180, 270):
+            src_pdf = tmp_path / f"crop_rot_{scan}_{pdf_rot}.pdf"
+            with pikepdf.Pdf.new() as doc:
+                _make_pdf_page(doc, 500, 700)
+                page = doc.pages[-1]
+                # Visible CropBox is 300x400 offset away from MediaBox origin
+                page.CropBox = Array([100, 150, 400, 550])
+                if pdf_rot:
+                    page.Rotate = pdf_rot
+                doc.save(src_pdf)
+
+            vw, vh = (400, 300) if pdf_rot in (90, 270) else (300, 400)
+            out_pdf = tmp_path / f"out_{scan}_{pdf_rot}.pdf"
+            page_obj = Page(
+                "p0001",
+                vw,
+                vh,
+                [
+                    Line((10, 40, 120, 70), "FINDME", "FINDME", Role.BODY),
+                    Line((20, 120, 180, 150), "العربية", "ةيبرعلا", Role.BODY),
+                ],
+                [0, 1],
+                [],
+                [],
+                source=Source(str(src_pdf), 0, 1.0, has_text=False, scan=scan),
+            )
+            assert write_searchable_pdf([page_obj], tmp_path, out_pdf) == 1
+            pdf = pdfium.PdfDocument(out_pdf)
+            try:
+                p = pdf[0]
+                tp = p.get_textpage()
+                txt = tp.get_text_bounded()
+                assert "FINDME" in txt, f"missing FINDME for scan={scan}, rot={pdf_rot}: {txt!r}"
+                assert "العربية" in txt or "ةيبرعلا" in txt, f"missing Arabic for scan={scan}, rot={pdf_rot}: {txt!r}"
+                # Verify FINDME falls near the top-left of the visible CropBox (not shifted off-crop)
+                pw, ph = p.get_size()
+                assert abs(pw - vw) < 1 and abs(ph - vh) < 1
+                # Verify the first character box lies within the visible CropBox bounds in user space.
+                left, bottom, right, top = tp.get_charbox(0)
+                assert 95 <= left <= 405 and 145 <= bottom <= 555, (left, bottom, right, top, pdf_rot)
+                assert 95 <= right <= 405 and 145 <= top <= 555, (left, bottom, right, top, pdf_rot)
+            finally:
+                pdf.close()
