@@ -762,14 +762,24 @@ def _insert_out_of_flow_blocks(
                 sec_hi = section_starts[sec_idx + 1] if sec_idx + 1 < len(section_starts) else len(cur_runs)
                 sec_runs = cur_runs[sec_lo:sec_hi]
 
-                non_heading_matching = [
+                other_col_spans = [
+                    (rx0, rx2)
+                    for offset, (_run, rx0, rx2) in enumerate(sec_runs)
+                    if not run_is_sep[sec_lo + offset] and min(bx2, rx2) <= max(bx0, rx0)
+                ]
+                col_matching = [
                     run
                     for offset, (run, rx0, rx2) in enumerate(sec_runs)
-                    if min(bx2, rx2) > max(bx0, rx0) and not run_is_sep[sec_lo + offset]
+                    if min(bx2, rx2) > max(bx0, rx0)
+                    and (
+                        not run_is_sep[sec_lo + offset]
+                        or (
+                            not any(flow[p] in separators for p in run)
+                            and not any(min(rx2, ox2) > max(rx0, ox0) for ox0, ox2 in other_col_spans)
+                        )
+                    )
                 ]
-                matching_runs = non_heading_matching or [
-                    run for run, rx0, rx2 in sec_runs if min(bx2, rx2) > max(bx0, rx0)
-                ]
+                matching_runs = col_matching or [run for run, rx0, rx2 in sec_runs if min(bx2, rx2) > max(bx0, rx0)]
                 if len(matching_runs) > 1:
                     # Prefer runs whose individual lines actually overlap the block horizontally (so an
                     # unhinted full-width line at the top/bottom of one run cannot steal another column's block).

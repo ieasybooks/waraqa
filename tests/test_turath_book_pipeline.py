@@ -7658,3 +7658,55 @@ def test_mixed_rtl_ltr_runs_preserve_character_placement_and_extraction_order(tm
             assert len(dst_list) == len(src_list), (tag, ch, src_list, dst_list)
             for (a, b), (x, y) in zip(sorted(src_list), dst_list):
                 assert abs(0.5 * (x + y) - 0.5 * (a + b)) <= 1.0, (tag, ch, (a, b), (x, y))
+
+
+def test_anchored_left_table_precedes_local_left_heading_when_right_column_has_heading():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+
+    class _NoCouplets:
+        def pairs(self, *args, **kwargs):
+            return []
+
+    for head in ("narrow", "full"):
+        bs: list[tuple[int, int, int, int]] = []
+        ts: list[str] = []
+        rs: list[Region] = []
+        for y in (100, 225, 350, 475, 600):
+            box = (650, y, 1100, y + 40)
+            bs.append(box)
+            ts.append(f"R{y}")
+            if y == 475:
+                rs.append(Region("section_header", box, score=0.98))
+        rs.append(Region("table", (650, 700, 1100, 850), score=0.98))
+        rs.append(Region("table", (100, 85, 355, 215), score=0.98))
+        bs.append((100, 105, 355, 145))
+        ts.append("CELL85")
+        hx2 = 355 if head == "narrow" else 550
+        bs.append((100, 240, hx2, 280))
+        ts.append("LEFT_HEAD")
+        rs.append(Region("section_header", (100, 240, hx2, 280), score=0.98))
+        for y in (310, 425, 540, 655, 770):
+            bs.append((100, y, 550, y + 40))
+            ts.append(f"L{y}")
+        bs.append((400, 960, 800, 1000))
+        ts.append("SUMMARY")
+        rs.append(Region("table", (850, 1140, 1100, 1330), score=0.98))
+        bs.append((100, 1430, 1100, 1470))
+        ts.append("END")
+
+        p = build_page("p1", Image.new("L", (1200, 1600), 255), Detections(bs, ts, ts, set(), rs), _NoCouplets()).page
+        for a in p.assets:
+            a.cells = [["LATE" if a.box[1] > 1100 else "RIGHT_TABLE" if a.box[0] > 600 else "LEFT_TABLE"]]
+
+        order_texts = [p.lines[i].text for i in p.order]
+        assert order_texts.index("CELL85") < order_texts.index("LEFT_HEAD"), (head, order_texts)
+        plain = " ".join(p.text.split())
+        html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([p])[0]).split())
+        for fmt, out in (("plain", plain), ("html", html)):
+            expected = ["R600", "RIGHT_TABLE", "LEFT_TABLE", "LEFT_HEAD", "L310", "L770", "SUMMARY", "LATE", "END"]
+            pos = [out.index(tok) for tok in expected]
+            assert pos == sorted(pos), (head, fmt, out)
