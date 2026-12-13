@@ -4011,3 +4011,48 @@ def test_long_margin_paths_and_nonoverlapping_white_labels_stay_linear(tmp_path:
             assert src_mod._visible_text_char_count(doc[0]) == 2 * n
         monkeypatch.setattr(src_mod, "_intersect_rects", orig)
         assert calls < 40 * n, (kind, calls)
+
+
+def test_pdfium4_fallback_glyph_matching_scales_linearly(tmp_path: Path, monkeypatch):
+    from contextlib import closing
+
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+
+    from waraqa.book import source as src_mod
+
+    real_pdfium_c = src_mod.pdfium_c
+
+    class _CompatPdfiumC:
+        def __getattr__(self, name: str):
+            if name == "FPDFText_GetTextObject":
+                raise AttributeError(name)
+            return getattr(real_pdfium_c, name)
+
+    n = 600
+    pdf_path = tmp_path / "boxes_600.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(612, 792))
+        p.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        text = "".join(f"BT /F1 5 Tf {65 + (i % 32) * 14} {100 + 10 * (i // 32)} Td (ab) Tj ET " for i in range(n))
+        p.Contents = doc.make_stream(text.encode())
+        doc.save(pdf_path)
+
+    calls = 0
+    orig_intersect = src_mod._intersect_rects
+
+    def counting(a, b):
+        nonlocal calls
+        calls += 1
+        return orig_intersect(a, b)
+
+    monkeypatch.setattr(src_mod, "pdfium_c", _CompatPdfiumC())
+    monkeypatch.setattr(src_mod, "_intersect_rects", counting)
+    with closing(pdfium.PdfDocument(pdf_path)) as doc:
+        count, boxes = src_mod._visible_text_stats(doc[0])
+    assert count == 2 * n
+    assert len(boxes) == n
+    assert calls < 20 * n, f"expected linear fallback glyph matching, got {calls} intersections"

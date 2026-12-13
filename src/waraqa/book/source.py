@@ -423,13 +423,60 @@ def _fallback_own_char_boxes(
     obj_text: str,
     obj_rect: tuple[float, float, float, float],
     all_chars: Sequence[tuple[str, tuple[float, float, float, float]]],
+    *,
+    page_text: str | None = None,
+    char_index: _RectSpatialIndex | None = None,
 ) -> list[tuple[float, float, float, float]]:
     """Match an object's glyphs within ``obj_rect`` when ``FPDFText_GetTextObject`` is absent."""
     if not obj_text:
         return []
     n = len(obj_text)
-    page_text = "".join(ch for ch, _ in all_chars)
-    best_slice: list[tuple[float, float, float, float]] | None = None
+    if page_text is None:
+        page_text = "".join(ch for ch, _ in all_chars)
+
+    if char_index is not None:
+        cand_indices = char_index.query(obj_rect)
+        if not cand_indices:
+            return []
+        cand_set = set(cand_indices)
+        best_slice: list[tuple[float, float, float, float]] | None = None
+        best_hits = 0
+        checked_starts: set[int] = set()
+        first_ch = obj_text[0]
+        # Fast path: check candidate starts directly matching the first character inside ``obj_rect``.
+        for ci in cand_indices:
+            if ci + n <= len(all_chars) and page_text[ci] == first_ch and ci not in checked_starts:
+                checked_starts.add(ci)
+                if page_text[ci : ci + n] == obj_text:
+                    hits = sum(1 for j in range(ci, ci + n) if j in cand_set)
+                    if hits > best_hits:
+                        best_hits = hits
+                        best_slice = [all_chars[j][1] for j in range(ci, ci + n)]
+                        if best_hits == n:
+                            return best_slice
+        # Secondary path for clipped prefixes where char 0 falls outside ``obj_rect``.
+        if best_hits < n:
+            char_offsets: dict[str, list[int]] = {}
+            for k, ch in enumerate(obj_text):
+                char_offsets.setdefault(ch, []).append(k)
+            for ci in cand_indices:
+                for k in char_offsets.get(page_text[ci], ()):
+                    start = ci - k
+                    if start < 0 or start + n > len(all_chars) or start in checked_starts:
+                        continue
+                    checked_starts.add(start)
+                    if page_text[start : start + n] == obj_text:
+                        hits = sum(1 for j in range(start, start + n) if j in cand_set)
+                        if hits > best_hits:
+                            best_hits = hits
+                            best_slice = [all_chars[j][1] for j in range(start, start + n)]
+                            if best_hits == n:
+                                return best_slice
+        if best_slice is not None:
+            return best_slice
+        return [all_chars[ci][1] for ci in cand_indices]
+
+    best_slice = None
     best_hits = 0
     start = 0
     while True:
@@ -612,6 +659,37 @@ class _RectSpatialIndex:
                         return True
         return False
 
+    def query(self, rect: tuple[float, float, float, float]) -> list[int]:
+        """Return sorted unique tags of indexed rectangles intersecting ``rect``."""
+        if not (self._cells or self._v_strips or self._h_strips or self._coarse):
+            return []
+        gx0, gx1, gy0, gy1 = self._span(rect)
+        hits: set[int] = set()
+        if self._coarse:
+            step = max(1, self._grid_n // self._coarse_n)
+            for cx in range(gx0 // step, gx1 // step + 1):
+                for cy in range(gy0 // step, gy1 // step + 1):
+                    for tag, cr in self._coarse.get((cx, cy), ()):
+                        if tag not in hits and not _is_empty_rect(_intersect_rects(rect, cr)):
+                            hits.add(tag)
+        if self._v_strips:
+            for gx in range(gx0, gx1 + 1):
+                for tag, cr in self._v_strips.get(gx, ()):
+                    if tag not in hits and not _is_empty_rect(_intersect_rects(rect, cr)):
+                        hits.add(tag)
+        if self._h_strips:
+            for gy in range(gy0, gy1 + 1):
+                for tag, cr in self._h_strips.get(gy, ()):
+                    if tag not in hits and not _is_empty_rect(_intersect_rects(rect, cr)):
+                        hits.add(tag)
+        if self._cells:
+            for gx in range(gx0, gx1 + 1):
+                for gy in range(gy0, gy1 + 1):
+                    for tag, cr in self._cells.get((gx, gy), ()):
+                        if tag not in hits and not _is_empty_rect(_intersect_rects(rect, cr)):
+                            hits.add(tag)
+        return sorted(hits)
+
 
 def _analyze_visible_text(
     page: pdfium.PdfPage,
@@ -679,6 +757,8 @@ def _analyze_visible_text(
         tuple[
             dict[int, list[tuple[float, float, float, float]]] | None,
             list[tuple[str, tuple[float, float, float, float]]],
+            str,
+            _RectSpatialIndex | None,
         ]
         | None
     ) = None
@@ -686,12 +766,21 @@ def _analyze_visible_text(
     def _own_char_boxes(obj, obj_text: str, obj_rect: tuple[float, float, float, float]):
         nonlocal char_cache
         if char_cache is None:
-            char_cache = _nonws_char_boxes(tp)
-        chars_by_obj, all_chars = char_cache
+            chars_by_obj, all_chars = _nonws_char_boxes(tp)
+            if chars_by_obj is None:
+                page_text = "".join(ch for ch, _ in all_chars)
+                char_index = _RectSpatialIndex(page_bbox)
+                for ci, (_, crect) in enumerate(all_chars):
+                    if not _is_empty_rect(crect):
+                        char_index.add(crect, ci)
+                char_cache = (None, all_chars, page_text, char_index)
+            else:
+                char_cache = (chars_by_obj, all_chars, "", None)
+        chars_by_obj, all_chars, page_text, char_index = char_cache
         if chars_by_obj is not None:
             ptr = _obj_ptr(obj)
             return chars_by_obj.get(ptr, ()) if ptr is not None else ()
-        return _fallback_own_char_boxes(obj_text, obj_rect, all_chars)
+        return _fallback_own_char_boxes(obj_text, obj_rect, all_chars, page_text=page_text, char_index=char_index)
 
     if need_boxes and direct_objs:
         for obj, obj_rect, obj_text in direct_objs:
