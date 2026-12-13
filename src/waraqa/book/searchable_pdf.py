@@ -884,8 +884,8 @@ def _user_rect_to_view_box(
     return min(xs), min(ys), max(xs), max(ys)
 
 
-def _strip_cross_piercing_strokes(mask):
-    """Clear 8-connected foreground components that touch both row ``0`` and row ``H - 1``."""
+def _strip_cross_piercing_strokes(mask, *, max_rule_width_px: int = 8):
+    """Clear narrow straight single-run ruling lines that pierce both row ``0`` and row ``H - 1``."""
     h, w = mask.shape
     if h < 2 or not mask[0].any() or not mask[h - 1].any():
         return mask
@@ -915,9 +915,45 @@ def _strip_cross_piercing_strokes(mask):
                         vis_nr[nc] = True
                         stack.append((nr, nc))
                         comp.append((nr, nc))
-        if touches_bottom:
-            for r, c in comp:
-                out[r, c] = False
+        if not touches_bottom:
+            continue
+        row_bounds: dict[int, list[int]] = {}
+        for r, c in comp:
+            b = row_bounds.get(r)
+            if b is None:
+                row_bounds[r] = [c, c, 1]
+            else:
+                if c < b[0]:
+                    b[0] = c
+                if c > b[1]:
+                    b[1] = c
+                b[2] += 1
+        if len(row_bounds) < h:
+            continue
+        spans: list[int] = []
+        mids: list[float] = []
+        single_run_rows = 0
+        for r in range(h):
+            c0, c1, cnt = row_bounds[r]
+            span = c1 - c0 + 1
+            spans.append(span)
+            mids.append(0.5 * (c0 + c1))
+            if cnt == span:
+                single_run_rows += 1
+        if single_run_rows < int(0.95 * h):
+            continue
+        max_span = max(spans)
+        med_span = sorted(spans)[h // 2]
+        if max_span > max_rule_width_px or max_span > max(med_span + 3, int(round(1.8 * med_span))):
+            continue
+        m_top = mids[0]
+        m_bot = mids[h - 1]
+        max_dev = max(2.0, 0.5 * med_span)
+        denom = float(h - 1)
+        if any(abs(mids[r] - (m_top + (m_bot - m_top) * (r / denom))) > max_dev for r in range(h)):
+            continue
+        for r, c in comp:
+            out[r, c] = False
     return out
 
 
@@ -981,38 +1017,39 @@ def _make_gap_ink_checker(
         along_pad = max(2, int(round(3.0 * render_scale)))
         cross_span = (vy1 - vy0) if view_horiz else (vx1 - vx0)
         light_pad = max(cross_pad, int(round(max(12.0, 0.35 * cross_span) * render_scale)))
+        rule_pad = min(light_pad, max(cross_pad, int(round(max(6.5, 0.22 * cross_span) * render_scale))))
         if view_horiz:
-            ey0 = max(0, py0 - cross_pad)
-            ey1 = min(h_img, py1 + cross_pad)
+            ry0 = max(0, py0 - rule_pad)
+            ry1 = min(h_img, py1 + rule_pad)
             ly0 = max(0, py0 - light_pad)
             ly1 = min(h_img, py1 + light_pad)
             ex0 = max(0, px0 - along_pad)
             ex1 = min(w_img, px1 + along_pad)
-            ext = gray[ey0:ey1, ex0:ex1].astype(np.int16)
+            rule_ext = gray[ry0:ry1, ex0:ex1].astype(np.int16)
             light_ext = gray[ly0:ly1, ex0:ex1].astype(np.int16)
-            light_off = ey0 - ly0
-            core_y0, core_y1 = py0 - ey0, py1 - ey0
+            rule_off = ry0 - ly0
+            core_y0, core_y1 = py0 - ry0, py1 - ry0
             core_x0, core_x1 = px0 - ex0, px1 - ex0
             axis_along, axis_cross = 1, 0
         else:
             ey0 = max(0, py0 - along_pad)
             ey1 = min(h_img, py1 + along_pad)
-            ex0 = max(0, px0 - cross_pad)
-            ex1 = min(w_img, px1 + cross_pad)
+            rx0 = max(0, px0 - rule_pad)
+            rx1 = min(w_img, px1 + rule_pad)
             lx0 = max(0, px0 - light_pad)
             lx1 = min(w_img, px1 + light_pad)
-            ext = gray[ey0:ey1, ex0:ex1].astype(np.int16)
+            rule_ext = gray[ey0:ey1, rx0:rx1].astype(np.int16)
             light_ext = gray[ey0:ey1, lx0:lx1].astype(np.int16)
-            light_off = ex0 - lx0
+            rule_off = rx0 - lx0
             core_y0, core_y1 = py0 - ey0, py1 - ey0
-            core_x0, core_x1 = px0 - ex0, px1 - ex0
+            core_x0, core_x1 = px0 - rx0, px1 - rx0
             axis_along, axis_cross = 0, 1
         # Detect localized foreground strokes along the reading axis (dark valleys or 2D-enclosed light
         # ridges on darker backgrounds) so uniform highlights, one-sided highlight edges, and bright paper
         # gaps between separate highlights never look like scanned ink.
-        left_max = np.maximum.accumulate(ext, axis=axis_along)
-        right_max = np.flip(np.maximum.accumulate(np.flip(ext, axis=axis_along), axis=axis_along), axis=axis_along)
-        dark_valley = (np.minimum(left_max, right_max) - ext) >= 40
+        left_max = np.maximum.accumulate(rule_ext, axis=axis_along)
+        right_max = np.flip(np.maximum.accumulate(np.flip(rule_ext, axis=axis_along), axis=axis_along), axis=axis_along)
+        dark_valley = (np.minimum(left_max, right_max) - rule_ext) >= 40
         left_min = np.minimum.accumulate(light_ext, axis=axis_along)
         right_min = np.flip(
             np.minimum.accumulate(np.flip(light_ext, axis=axis_along), axis=axis_along),
@@ -1063,26 +1100,27 @@ def _make_gap_ink_checker(
         for i in range(work.shape[0] - 1, -1, -1):
             cur = np.where(band[i], np.minimum(cur, work[i]), hi)
             bot_min_full[i] = cur
-        ext_cross_len = ext.shape[axis_cross]
-        top_min = top_min_full[light_off : light_off + ext_cross_len]
-        bot_min = bot_min_full[light_off : light_off + ext_cross_len]
+        rule_cross_len = rule_ext.shape[axis_cross]
+        top_min = top_min_full[rule_off : rule_off + rule_cross_len]
+        bot_min = bot_min_full[rule_off : rule_off + rule_cross_len]
         if axis_cross != 0:
             top_min = top_min.T
             bot_min = bot_min.T
-            along_bg = light_along_bg[:, light_off : light_off + ext_cross_len]
+            along_bg = light_along_bg[:, rule_off : rule_off + rule_cross_len]
         else:
-            along_bg = light_along_bg[light_off : light_off + ext_cross_len, :]
-        along_light = (ext - along_bg) >= 40
-        light_ridge = along_light & ((ext - np.maximum(top_min, bot_min)) >= 40)
-        ext_ink = dark_valley | light_ridge
-        # Ignore full-height (vertical or slightly slanted) ruling lines that cross both cross-axis edges.
+            along_bg = light_along_bg[rule_off : rule_off + rule_cross_len, :]
+        along_light = (rule_ext - along_bg) >= 40
+        light_ridge = along_light & ((rule_ext - np.maximum(top_min, bot_min)) >= 40)
+        rule_ink = dark_valley | light_ridge
+        # Ignore narrow straight vertical/slanted ruling lines that continue past both sides of the letter band.
         core_cross_lo = core_y0 if view_horiz else core_x0
         core_cross_hi = core_y1 if view_horiz else core_x1
-        if core_cross_lo > 0 and core_cross_hi < ext.shape[axis_cross]:
-            ink_w = ext_ink if axis_cross == 0 else ext_ink.T
-            ink_w = _strip_cross_piercing_strokes(ink_w)
-            ext_ink = ink_w if axis_cross == 0 else ink_w.T
-        ink = ext_ink[core_y0:core_y1, core_x0:core_x1]
+        rule_min_ext = max(cross_pad, int(round(5.5 * render_scale)))
+        if core_cross_lo >= rule_min_ext and (rule_cross_len - core_cross_hi) >= rule_min_ext:
+            ink_w = rule_ink if axis_cross == 0 else rule_ink.T
+            ink_w = _strip_cross_piercing_strokes(ink_w, max_rule_width_px=max(6, int(round(4.0 * render_scale))))
+            rule_ink = ink_w if axis_cross == 0 else ink_w.T
+        ink = rule_ink[core_y0:core_y1, core_x0:core_x1]
         ink_count = int(ink.sum())
         if ink_count < 8 or float(ink.mean()) < 0.03:
             return False

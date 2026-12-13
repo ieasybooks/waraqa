@@ -8984,3 +8984,121 @@ def test_narrow_paragraph_in_same_column_does_not_disqualify_column_headings_for
     html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([page])[0]).split())
     assert plain == expected, plain
     assert html == expected, html
+
+
+def test_slanted_rule_filter_preserves_tall_scanned_digits_in_gaps_and_margins(tmp_path: Path):
+    from contextlib import closing
+
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    font_path = Path("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
+
+    def _font(px: int):
+        return ImageFont.truetype(str(font_path), px) if font_path.is_file() else ImageFont.load_default(size=px)
+
+    # 1. Gap case: 60 pt scanned digits between two 48 pt Helvetica 'I's with baseline lowered by 3 pt.
+    for bg, fg in ((255, 0), (128, 255)):
+        for hidden in (False, True):
+            pdf_path = tmp_path / f"gap_tall_{bg}_{fg}_{int(hidden)}.pdf"
+            im = Image.new("L", (300 * 3, 800 * 3), 255)
+            draw = ImageDraw.Draw(im)
+            f60 = _font(60 * 3)
+            digits = "7316851290"
+            lines_meta: list[tuple[tuple[int, int, int, int], str]] = []
+            ops_parts = ["q 300 0 0 800 0 0 cm /Im Do Q "]
+            for idx, d in enumerate(digits):
+                y_pdf = 744 - idx * 76
+                draw.rectangle((30 * 3, (800 - y_pdf - 51) * 3, 130 * 3, (800 - y_pdf + 16) * 3), fill=bg)
+                draw.text((78 * 3, (800 - y_pdf + 3) * 3), d, fg, anchor="ms", font=f60)
+                for pos in (50, 94):
+                    ops_parts.append(f"q {1 if fg else 0} g BT /F1 48 Tf {pos} {y_pdf} Td (I) Tj ET Q ")
+                lines_meta.append(((46, 800 - y_pdf - 46, 110, 800 - y_pdf + 10), f"I{d}I"))
+            if hidden:
+                ops_parts.append("q 1 g BT /F1 12 Tf 180 460 Td (HIDDEN OCR) Tj ET Q")
+            with pikepdf.Pdf.new() as pdf:
+                pg = pdf.add_blank_page(page_size=(300, 800))
+                img = pdf.make_stream(
+                    im.tobytes(),
+                    Type=Name.XObject,
+                    Subtype=Name.Image,
+                    ColorSpace=Name.DeviceGray,
+                    BitsPerComponent=8,
+                    Width=300 * 3,
+                    Height=800 * 3,
+                )
+                pg.Resources = Dictionary(
+                    XObject=Dictionary(Im=img),
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                )
+                pg.Contents = pdf.make_stream("".join(ops_parts).encode())
+                pdf.save(pdf_path)
+
+            it = next(iter_pages(pdf_path))
+            assert it.source is not None and it.source.scan
+            s = it.source.scale
+            page = Page(
+                "p0001",
+                *it.image.size,
+                [
+                    Line((round(x0 * s), round(y0 * s), round(x1 * s), round(y1 * s)), txt, txt)
+                    for (x0, y0, x1, y1), txt in lines_meta
+                ],
+                list(range(len(lines_meta))),
+                [],
+                [],
+                source=it.source,
+            )
+            out_pdf = tmp_path / f"out_{pdf_path.name}"
+            assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+            with closing(pdfium.PdfDocument(out_pdf)) as doc:
+                extracted = doc[0].get_textpage().get_text_bounded()
+            for d in digits:
+                assert f"I{d}I" in extracted, (bg, fg, hidden, d, extracted)
+
+    # 2. Margin case: 48 pt scanned '8' and '9' beside highlighted 48 pt Helvetica 'I I I'.
+    f48 = _font(48 * 3)
+    for d in ("8", "9"):
+        for hidden in (False, True):
+            pdf_path = tmp_path / f"margin_tall_{d}_{int(hidden)}.pdf"
+            im = Image.new("L", (1200, 1800), 255)
+            ImageDraw.Draw(im).text((190 * 3, 55 * 3), d, 0, anchor="ls", font=f48)
+            ops = (
+                "q 400 0 0 600 0 0 cm /Im Do Q "
+                "q 0.65 g 118 539 70 47 re f Q "
+                "q 0 g BT /F1 48 Tf 120 545 Td (I I I) Tj ET Q "
+            )
+            if hidden:
+                ops += "q 1 g BT /F1 12 Tf 25 350 Td (HIDDEN OCR) Tj ET Q"
+            with pikepdf.Pdf.new() as pdf:
+                pg = pdf.add_blank_page(page_size=(400, 600))
+                img = pdf.make_stream(
+                    im.tobytes(),
+                    Type=Name.XObject,
+                    Subtype=Name.Image,
+                    ColorSpace=Name.DeviceGray,
+                    BitsPerComponent=8,
+                    Width=1200,
+                    Height=1800,
+                )
+                pg.Resources = Dictionary(
+                    XObject=Dictionary(Im=img),
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                )
+                pg.Contents = pdf.make_stream(ops.encode())
+                pdf.save(pdf_path)
+
+            it = next(iter_pages(pdf_path))
+            assert it.source is not None and it.source.scan
+            ocr = f"I I I {d}"
+            page = Page("p0001", *it.image.size, [Line((271, 33, 620, 175), ocr, ocr)], [0], [], [], source=it.source)
+            out_pdf = tmp_path / f"out_{pdf_path.name}"
+            assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+            with closing(pdfium.PdfDocument(out_pdf)) as doc:
+                extracted = doc[0].get_textpage().get_text_bounded()
+            assert d in extracted, (d, hidden, extracted)
