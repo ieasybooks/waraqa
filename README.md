@@ -117,10 +117,13 @@ Evaluated live across **7 real printed Arabic datasets (140 items)** using ident
 
 #### Extra zero-touch blind splits (Waraqa v1 vs Tahweel)
 
-- **Hindawi 45–59** (`15p`): `0.22%` base / `1.63%` strict *(Tahweel `0.46%`)*
+- **Hindawi 45–59** (`15p`, verified 0 corpus overlap): `0.22%` base / `1.63%` strict *(Tahweel `0.46%`)*
+- **Hindawi full clean** (`196p`, excluding 4 pages `0002`/`0012`/`0115`/`0158` overlapping the default Stage-1 `corpus.txt`): `1.15%` base / `3.31%` strict *(all `200p`: `1.14%` base / `3.27%` strict)*
 - **KITAB-PDF 15–39** (`25p`): `8.53%` base / `2.16%` median *(Tahweel `10.72%`)*
 - **Misraj-DocOCR 15–49** (`35p`): `19.23%` base / `7.67%` median *(Tahweel `22.16%`)*
-- **PATS-A01** (`500` lines, 8 fonts): `1.49%` base / `1.82%` strict
+- **PATS-A01** (`500` lines, 8 fonts): `1.48%` base / `1.82%` strict — strictly zero-5-gram-overlap clean subset (`192` lines, excluding shared Hadith passages from Stage-1/real-line splits): `1.52%` base / `1.85%` strict
+
+> **Leakage audit note:** A normalized 5-gram audit across `data/corpus.txt` and all real-line training splits confirmed **0 book overlap** across all 7 main-table datasets (`Al-Ghayah`, `Hindawi Blind 30–44`, `Seemorg Blind`, `Misraj-DocOCR`, `KITAB-PDF`, `ArabicOCR`, `ISI-PPT`) and `Hindawi 45–59` (only standard Quranic/Basmala/Hadith-chain formulas appear in `Seemorg Blind` and `Misraj-DocOCR`). `data/build_corpus.py` now excludes held-out benchmark books and 5-grams automatically and records an `.exclusions.json` manifest.
 
 #### Quantization & Models <a id="models"></a>
 
