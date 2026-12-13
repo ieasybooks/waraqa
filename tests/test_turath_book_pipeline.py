@@ -2567,3 +2567,70 @@ def test_clipping_text_rendering_modes_are_preserved_without_corrupting_artwork(
             raw = np.asarray(d_in[0].render().to_pil().convert("RGB"))
             got = np.asarray(d_out[0].render().to_pil().convert("RGB"))
         assert int(np.any(raw != got, axis=-1).sum()) == 0
+
+
+def test_transparent_group_and_clipped_text_do_not_suppress_ocr(tmp_path: Path):
+    import pikepdf
+    from pikepdf import Array, Dictionary, Name
+    from PIL import Image, ImageDraw
+
+    from waraqa.book.searchable_pdf import _visible_text_boxes, write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    scan_img = Image.new("L", (360, 300), 255)
+    ImageDraw.Draw(scan_img).rectangle((20, 40, 300, 90), fill=0)
+
+    for mode in ("group_alpha", "clipped_form", "page_clip"):
+        src_pdf = tmp_path / f"{mode}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            p = pdf.add_blank_page(page_size=(400, 600))
+            im_obj = pdf.make_stream(
+                scan_img.tobytes(),
+                Type=Name.XObject,
+                Subtype=Name.Image,
+                ColorSpace=Name.DeviceGray,
+                BitsPerComponent=8,
+                Width=360,
+                Height=300,
+            )
+            form = pdf.make_stream(
+                b"BT /F1 15 Tf 26 375 Td (STALE OLD OCR OF EARLIER EDITION) Tj ET",
+                Type=Name.XObject,
+                Subtype=Name.Form,
+                BBox=Array([0, 0, 400, 600]),
+            )
+            form.Resources = Dictionary(
+                Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+            )
+            p.Resources = Dictionary(
+                Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                XObject=Dictionary(Im=im_obj, Fm=form),
+                ExtGState=Dictionary(GS=Dictionary(ca=0, CA=0)),
+            )
+            content = b"q 360 0 0 300 20 150 cm /Im Do Q "
+            if mode == "group_alpha":
+                form.Group = Dictionary(S=Name.Transparency, CS=Name.DeviceRGB)
+                content += b"q /GS gs /Fm Do Q"
+            elif mode == "clipped_form":
+                form.BBox = Array([0, 0, 100, 100])
+                content += b"q /Fm Do Q"
+            else:
+                content += b"q 0 0 100 100 re W n BT /F1 15 Tf 26 375 Td (STALE CLIPPED OCR TEXT HERE) Tj ET Q"
+            p.Contents = pdf.make_stream(content)
+            pdf.save(src_pdf)
+
+        item = next(iter_pages(src_pdf))
+        assert item.source is not None
+        assert item.source.has_text is False, f"{mode} should not be classified as digital"
+        assert _visible_text_boxes(str(src_pdf), 0) == []
+        pg = Page(
+            "p0001",
+            item.image.width,
+            item.image.height,
+            [Line((70, 540, 665, 653), "REAL SCAN", "REAL SCAN")],
+            [0],
+            [],
+            [],
+            source=item.source,
+        )
+        assert write_searchable_pdf([pg], tmp_path, tmp_path / f"{mode}-out.pdf") == 1

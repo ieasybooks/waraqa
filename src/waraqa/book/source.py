@@ -102,19 +102,99 @@ def _rect_union_area(rects: list[tuple[float, float, float, float]]) -> float:
     return area
 
 
+def _transform_point(m: tuple[float, float, float, float, float, float], x: float, y: float) -> tuple[float, float]:
+    a, b, c, d, e, f = m
+    return (a * x + c * y + e, b * x + d * y + f)
+
+
+def _intersect_rects(
+    a: tuple[float, float, float, float] | None,
+    b: tuple[float, float, float, float] | None,
+) -> tuple[float, float, float, float] | None:
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return (max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3]))
+
+
+def _is_empty_rect(r: tuple[float, float, float, float] | None) -> bool:
+    return r is not None and (r[2] <= r[0] or r[3] <= r[1])
+
+
+def _clip_path_bounds(
+    obj, transform: tuple[float, float, float, float, float, float]
+) -> tuple[float, float, float, float] | None:
+    """Return the page-space AABB intersection of ``obj``'s PDFium clip paths, or ``None`` if unclipped."""
+    cp = pdfium_c.FPDFPageObj_GetClipPath(obj)
+    if not cp:
+        return None
+    n_paths = int(pdfium_c.FPDFClipPath_CountPaths(cp))
+    if n_paths <= 0:
+        return None
+    acc: tuple[float, float, float, float] | None = None
+    x = ctypes.c_float()
+    y = ctypes.c_float()
+    for pi in range(n_paths):
+        n_segs = int(pdfium_c.FPDFClipPath_CountPathSegments(cp, pi))
+        if n_segs <= 0:
+            return (0.0, 0.0, 0.0, 0.0)
+        xs: list[float] = []
+        ys: list[float] = []
+        for si in range(n_segs):
+            seg = pdfium_c.FPDFClipPath_GetPathSegment(cp, pi, si)
+            if seg and pdfium_c.FPDFPathSegment_GetPoint(seg, ctypes.byref(x), ctypes.byref(y)):
+                px, py = _transform_point(transform, x.value, y.value)
+                xs.append(px)
+                ys.append(py)
+        if not xs:
+            return (0.0, 0.0, 0.0, 0.0)
+        acc = _intersect_rects(acc, (min(xs), min(ys), max(xs), max(ys)))
+        if _is_empty_rect(acc):
+            return acc
+    return acc
+
+
+def _is_zero_opacity_form(obj) -> bool:
+    """Return True when a Form XObject (including a Transparency Group) paints with zero opacity."""
+    fr, fg, fb, fa = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
+    sr, sg, sb, sa = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
+    ok_f = bool(
+        pdfium_c.FPDFPageObj_GetFillColor(obj, ctypes.byref(fr), ctypes.byref(fg), ctypes.byref(fb), ctypes.byref(fa))
+    )
+    if not ok_f or fa.value != 0:
+        return False
+    ok_s = bool(
+        pdfium_c.FPDFPageObj_GetStrokeColor(obj, ctypes.byref(sr), ctypes.byref(sg), ctypes.byref(sb), ctypes.byref(sa))
+    )
+    if not ok_s or sa.value == 0:
+        return True
+    return bool(pdfium_c.FPDFPageObj_HasTransparency(obj))
+
+
 def _iter_page_objects_with_bounds(
     page: pdfium.PdfPage,
     obj_type: int,
     *,
     max_depth: int = 8,
 ) -> Iterator[tuple[object, tuple[float, float, float, float]]]:
-    """Yield ``(raw_pageobj, (x0, y0, x1, y1))`` in page user space, composing ancestor Form XObject CTMs."""
+    """Yield ``(raw_pageobj, (x0, y0, x1, y1))`` in page user space, composing Form CTMs, opacity, and clips."""
     identity = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    bx0, by0, bx1, by1 = page.get_bbox()
+    page_clip: tuple[float, float, float, float] = (min(bx0, bx1), min(by0, by1), max(bx0, bx1), max(by0, by1))
 
-    def _walk(obj, parent_m: tuple[float, float, float, float, float, float], depth: int):
+    def _walk(
+        obj,
+        parent_m: tuple[float, float, float, float, float, float],
+        parent_clip: tuple[float, float, float, float] | None,
+        depth: int,
+    ):
         otype = int(pdfium_c.FPDFPageObj_GetType(obj))
         if otype == int(pdfium_c.FPDF_PAGEOBJ_FORM):
-            if depth >= max_depth:
+            if depth >= max_depth or _is_zero_opacity_form(obj):
+                return
+            form_clip = _intersect_rects(parent_clip, _clip_path_bounds(obj, parent_m))
+            if _is_empty_rect(form_clip):
                 return
             m = pdfium_c.FS_MATRIX()
             if not pdfium_c.FPDFPageObj_GetMatrix(obj, ctypes.byref(m)):
@@ -132,7 +212,7 @@ def _iter_page_objects_with_bounds(
             for idx in range(n_sub):
                 sub = pdfium_c.FPDFFormObj_GetObject(obj, idx)
                 if sub:
-                    yield from _walk(sub, composed, depth + 1)
+                    yield from _walk(sub, composed, form_clip, depth + 1)
         elif otype == obj_type:
             left = ctypes.c_float()
             bottom = ctypes.c_float()
@@ -142,22 +222,26 @@ def _iter_page_objects_with_bounds(
                 obj, ctypes.byref(left), ctypes.byref(bottom), ctypes.byref(right), ctypes.byref(top)
             ):
                 return
-            pa, pb, pc, pd, pe, pf = parent_m
             pts = (
-                (pa * left.value + pc * bottom.value + pe, pb * left.value + pd * bottom.value + pf),
-                (pa * left.value + pc * top.value + pe, pb * left.value + pd * top.value + pf),
-                (pa * right.value + pc * bottom.value + pe, pb * right.value + pd * bottom.value + pf),
-                (pa * right.value + pc * top.value + pe, pb * right.value + pd * top.value + pf),
+                _transform_point(parent_m, left.value, bottom.value),
+                _transform_point(parent_m, left.value, top.value),
+                _transform_point(parent_m, right.value, bottom.value),
+                _transform_point(parent_m, right.value, top.value),
             )
             xs = [p[0] for p in pts]
             ys = [p[1] for p in pts]
-            yield obj, (min(xs), min(ys), max(xs), max(ys))
+            obj_rect: tuple[float, float, float, float] = (min(xs), min(ys), max(xs), max(ys))
+            effective_clip = _intersect_rects(parent_clip, _clip_path_bounds(obj, parent_m))
+            clipped = _intersect_rects(obj_rect, effective_clip)
+            if clipped is None or _is_empty_rect(clipped):
+                return
+            yield obj, clipped
 
     n_objs = int(pdfium_c.FPDFPage_CountObjects(page))
     for i in range(n_objs):
         obj = pdfium_c.FPDFPage_GetObject(page, i)
         if obj:
-            yield from _walk(obj, identity, 0)
+            yield from _walk(obj, identity, page_clip, 0)
 
 
 def _is_text_obj_visible(obj) -> bool:
