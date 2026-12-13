@@ -909,14 +909,34 @@ def _make_gap_ink_checker(
             core_y0, core_y1 = py0 - ey0, py1 - ey0
             core_x0, core_x1 = px0 - ex0, px1 - ex0
             axis_along, axis_cross = 0, 1
-        # Detect localized foreground strokes along the reading axis (dark valleys or light ridges on
-        # dark fills) so uniform highlights and one-sided highlight step edges never look like scanned ink.
+        # Detect localized foreground strokes along the reading axis (dark valleys or 2D-enclosed light
+        # ridges on darker backgrounds) so uniform highlights, one-sided highlight edges, and bright paper
+        # gaps between separate highlights never look like scanned ink.
         left_max = np.maximum.accumulate(ext, axis=axis_along)
         right_max = np.flip(np.maximum.accumulate(np.flip(ext, axis=axis_along), axis=axis_along), axis=axis_along)
         dark_valley = (np.minimum(left_max, right_max) - ext) >= 40
         left_min = np.minimum.accumulate(ext, axis=axis_along)
         right_min = np.flip(np.minimum.accumulate(np.flip(ext, axis=axis_along), axis=axis_along), axis=axis_along)
-        light_ridge = (np.maximum(left_min, right_min) < 100) & ((ext - np.maximum(left_min, right_min)) >= 40)
+        along_bg = np.maximum(left_min, right_min)
+        along_light = (ext - along_bg) >= 40
+        hi = int(ext.max())
+        in_band = (along_bg <= hi - 40) | (ext <= hi - 40)
+        work = ext if axis_cross == 0 else ext.T
+        band = in_band if axis_cross == 0 else in_band.T
+        top_min = np.full_like(work, hi)
+        cur = np.full(work.shape[1], hi, dtype=work.dtype)
+        for i in range(work.shape[0]):
+            cur = np.where(band[i], np.minimum(cur, work[i]), hi)
+            top_min[i] = cur
+        bot_min = np.full_like(work, hi)
+        cur = np.full(work.shape[1], hi, dtype=work.dtype)
+        for i in range(work.shape[0] - 1, -1, -1):
+            cur = np.where(band[i], np.minimum(cur, work[i]), hi)
+            bot_min[i] = cur
+        if axis_cross != 0:
+            top_min = top_min.T
+            bot_min = bot_min.T
+        light_ridge = along_light & ((ext - np.maximum(top_min, bot_min)) >= 40)
         ext_ink = dark_valley | light_ridge
         # Ignore full-height ruling lines that continue unbroken beyond both cross-axis edges of the gap.
         core_cross_lo = core_y0 if view_horiz else core_x0

@@ -7773,3 +7773,122 @@ def test_right_column_narrow_ending_and_column_end_heading_preserve_table_order(
                     expected.extend(["L310", "L770", "SUMMARY", "LATE", "END"])
                     pos = [out.index(tok) for tok in expected]
                     assert pos == sorted(pos), (rr, head, anchored, fmt, out)
+
+
+def test_white_scanned_digits_on_medium_gray_backgrounds_stay_searchable_while_highlight_gaps_stay_blank(
+    tmp_path: Path,
+):
+    from contextlib import closing
+
+    import numpy as np
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    font = ImageFont.load_default(size=114)
+    ys = [545, 470, 395, 320, 245, 170, 95]
+    digs = "7316815"
+
+    for bg in (99, 100, 128, 145):
+        for hidden in (False, True):
+            image = Image.new("L", (1200, 1800), 255)
+            draw = ImageDraw.Draw(image)
+            ops = "q 400 0 0 600 0 0 cm /Im Do Q "
+            for y, digit in zip(ys, digs):
+                draw.rectangle((25 * 3, (600 - y - 48) * 3, 125 * 3, (600 - y + 10) * 3), fill=bg)
+                draw.text((70 * 3, (600 - y) * 3), digit, 255, font=font, anchor="ms")
+                for pos in (50, 78):
+                    ops += f"q 1 g BT /F1 48 Tf {pos} {y} Td (I) Tj ET Q "
+            if hidden:
+                ops += "q 1 g BT /F1 12 Tf 180 460 Td (HIDDEN OCR) Tj ET Q"
+            pdf_path = tmp_path / f"gray_{bg}_{hidden}.pdf"
+            with pikepdf.Pdf.new() as pdf:
+                pg = pdf.add_blank_page(page_size=(400, 600))
+                img = pdf.make_stream(
+                    image.tobytes(),
+                    Type=Name.XObject,
+                    Subtype=Name.Image,
+                    ColorSpace=Name.DeviceGray,
+                    BitsPerComponent=8,
+                    Width=1200,
+                    Height=1800,
+                )
+                pg.Resources = Dictionary(
+                    XObject=Dictionary(Im=img),
+                    Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+                )
+                pg.Contents = pdf.make_stream(ops.encode())
+                pdf.save(pdf_path)
+
+            item = next(iter_pages(pdf_path))
+            assert item.source is not None and item.source.scan
+            s = item.source.scale
+            lines = [
+                Line(tuple(round(c * s) for c in (46, 600 - y - 44, 94, 600 - y + 8)), f"I{d}I", f"I{d}I")
+                for y, d in zip(ys, digs)
+            ]
+            page = Page("p1", *item.image.size, lines, list(range(len(lines))), [], [], source=item.source)
+            out_pdf = tmp_path / f"out_gray_{bg}_{hidden}.pdf"
+            assert write_searchable_pdf([page], tmp_path, out_pdf) == 1
+            with closing(pdfium.PdfDocument(pdf_path)) as doc:
+                src_arr = np.asarray(doc[0].render(scale=s).to_pil().convert("RGB"))
+            with closing(pdfium.PdfDocument(out_pdf)) as doc:
+                text = doc[0].get_textpage().get_text_bounded()
+                out_arr = np.asarray(doc[0].render(scale=s).to_pil().convert("RGB"))
+            assert int(np.any(src_arr != out_arr, axis=-1).sum()) == 0
+            for d in digs:
+                assert f"I{d}I" in text, (bg, hidden, text)
+
+    # Negative control: two separate gray highlights with a white paper gap between words (even with dark
+    # borders outside the highlights) must not look like scanned foreground ink and must not duplicate PART TWO.
+    hl_pdf = tmp_path / "split_highlights.pdf"
+    hl_img = Image.new("L", (400, 600), 255)
+    ImageDraw.Draw(hl_img).text((25, 200), "REAL SCAN", 0, font=ImageFont.load_default(size=36))
+    with pikepdf.Pdf.new() as pdf:
+        pg = pdf.add_blank_page(page_size=(400, 600))
+        img = pdf.make_stream(
+            hl_img.tobytes(),
+            Type=Name.XObject,
+            Subtype=Name.Image,
+            ColorSpace=Name.DeviceGray,
+            BitsPerComponent=8,
+            Width=400,
+            Height=600,
+        )
+        pg.Resources = Dictionary(
+            XObject=Dictionary(Im=img),
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+        )
+        ops = (
+            "q 400 0 0 600 0 0 cm /Im Do Q "
+            "q 0 g 17 588 300 2 re f 17 536 300 2 re f Q "
+            "q 0.5 g 17 541 132 44 re f 158 541 159 44 re f Q "
+            "q 0 g BT /F1 48 Tf 20 545 Td (PART TWO) Tj ET Q"
+        )
+        pg.Contents = pdf.make_stream(ops.encode())
+        pdf.save(hl_pdf)
+    item = next(iter_pages(hl_pdf))
+    assert item.source is not None and item.source.scan
+    s = item.source.scale
+    hl_page = Page(
+        "p1",
+        *item.image.size,
+        [
+            Line(tuple(int(round(c * s)) for c in (18, 17, 242, 60)), "PART TWO", "PART TWO"),
+            Line(tuple(int(round(c * s)) for c in (20, 193, 270, 243)), "REAL SCAN", "REAL SCAN"),
+        ],
+        [0, 1],
+        [],
+        [],
+        source=item.source,
+    )
+    hl_out = tmp_path / "out_split_highlights.pdf"
+    assert write_searchable_pdf([hl_page], tmp_path, hl_out) == 1
+    with closing(pdfium.PdfDocument(hl_out)) as doc:
+        got = doc[0].get_textpage().get_text_bounded()
+    assert got.count("PART TWO") == 1, got
+    assert "REAL SCAN" in got
