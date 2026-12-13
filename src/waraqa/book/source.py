@@ -159,18 +159,44 @@ def _iter_page_objects_with_bounds(
             yield from _walk(obj, identity, 0)
 
 
+def _is_text_obj_visible(obj) -> bool:
+    """Return True when a PDFium text object is actually painted (non-invisible mode and non-zero opacity)."""
+    mode = int(pdfium_c.FPDFTextObj_GetTextRenderMode(obj))
+    if mode in (
+        int(pdfium_c.FPDF_TEXTRENDERMODE_INVISIBLE),
+        int(pdfium_c.FPDF_TEXTRENDERMODE_CLIP),
+    ):
+        return False
+    fr, fg, fb, fa = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
+    sr, sg, sb, sa = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
+    ok_f = bool(
+        pdfium_c.FPDFPageObj_GetFillColor(obj, ctypes.byref(fr), ctypes.byref(fg), ctypes.byref(fb), ctypes.byref(fa))
+    )
+    ok_s = bool(
+        pdfium_c.FPDFPageObj_GetStrokeColor(obj, ctypes.byref(sr), ctypes.byref(sg), ctypes.byref(sb), ctypes.byref(sa))
+    )
+    fill_hidden = ok_f and fa.value == 0
+    stroke_hidden = ok_s and sa.value == 0
+    if mode in (int(pdfium_c.FPDF_TEXTRENDERMODE_FILL), int(pdfium_c.FPDF_TEXTRENDERMODE_FILL_CLIP)):
+        return not fill_hidden
+    if mode in (int(pdfium_c.FPDF_TEXTRENDERMODE_STROKE), int(pdfium_c.FPDF_TEXTRENDERMODE_STROKE_CLIP)):
+        return not stroke_hidden
+    if mode in (
+        int(pdfium_c.FPDF_TEXTRENDERMODE_FILL_STROKE),
+        int(pdfium_c.FPDF_TEXTRENDERMODE_FILL_STROKE_CLIP),
+    ):
+        return not (fill_hidden and stroke_hidden)
+    return True
+
+
 def _visible_text_char_count(page: pdfium.PdfPage) -> int:
-    """Count non-whitespace characters belonging to visible (non-invisible/non-clip) text objects."""
+    """Count non-whitespace characters belonging to visible (painted, non-zero-opacity) text objects."""
     tp = page.get_textpage()
     if tp.count_chars() == 0:
         return 0
-    invisible_modes = {
-        int(pdfium_c.FPDF_TEXTRENDERMODE_INVISIBLE),
-        int(pdfium_c.FPDF_TEXTRENDERMODE_CLIP),
-    }
     count = 0
     for obj, _ in _iter_page_objects_with_bounds(page, int(pdfium_c.FPDF_PAGEOBJ_TEXT), max_depth=8):
-        if int(pdfium_c.FPDFTextObj_GetTextRenderMode(obj)) in invisible_modes:
+        if not _is_text_obj_visible(obj):
             continue
         n_bytes = int(pdfium_c.FPDFTextObj_GetText(obj, tp, None, 0))
         if n_bytes <= 2:

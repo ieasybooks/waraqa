@@ -2275,3 +2275,37 @@ def test_form_xobject_ctm_transforms_child_bounds_for_scans_and_visible_text(tmp
     src_tiles = list(iter_pages(tiles_pdf))[0].source
     assert src_tiles.scan is True
     assert src_tiles.has_text is False
+
+
+def test_zero_opacity_text_counts_as_invisible_and_is_stripped(tmp_path: Path):
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary, Name
+
+    from waraqa.book.searchable_pdf import _visible_text_boxes, write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    alpha_pdf = tmp_path / "alpha.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(400, 600))
+        p.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)),
+            ExtGState=Dictionary(GS=Dictionary(ca=0, CA=0)),
+        )
+        p.Contents = doc.make_stream(
+            b"q /GS gs BT /F1 16 Tf 10 450 Td (ONLY INVISIBLE OCR OF A PREVIOUS VERSION) Tj ET Q"
+        )
+        doc.save(alpha_pdf)
+
+    src = list(iter_pages(alpha_pdf))[0].source
+    assert src.has_text is False
+    assert _visible_text_boxes(str(alpha_pdf), 0) == []
+
+    src.scale = 1.0
+    out_pdf = tmp_path / "alpha_out.pdf"
+    pg = Page("p0001", 400, 600, [Line((10, 130, 295, 154), "NEWSCAN", "NEWSCAN")], [0], [], [], source=src)
+    assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+    with pdfium.PdfDocument(out_pdf) as pdf:
+        txt = pdf[0].get_textpage().get_text_bounded()
+        assert "NEWSCAN" in txt
+        assert "ONLY INVISIBLE OCR" not in txt

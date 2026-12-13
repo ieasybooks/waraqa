@@ -179,7 +179,7 @@ def _copy_without_invisible_text(out: pikepdf.Pdf, page: pikepdf.Page) -> bool:
         if raw_res is None:
             raw_res = _inherited(copy.obj, Name.Resources)
         stripped, updated_res = _strip_stream_and_forms(
-            out, copy, raw_res, initial_tr=0, depth=0, ancestors=frozenset()
+            out, copy, raw_res, initial_state=(0, 1.0, 1.0), depth=0, ancestors=frozenset()
         )
         copy.obj.Contents = out.make_stream(stripped)
         if updated_res is not None:
@@ -229,41 +229,80 @@ def _inherited(obj, key):
     return None
 
 
-def _strip_invisible_instructions(content, *, initial_tr: int = 0) -> tuple[list, list[tuple[int, str, int]]]:
-    """Strip invisible OCR text (``3 Tr``), returning ``(instructions, [(idx, xobj_name, caller_tr), ...])``."""
+def _is_invisible_paint_state(state: tuple[int, float, float]) -> bool:
+    tr, fill_alpha, stroke_alpha = state
+    if tr in (3, 7):
+        return True
+    if tr in (0, 4):
+        return fill_alpha <= 0.0
+    if tr in (1, 5):
+        return stroke_alpha <= 0.0
+    if tr in (2, 6):
+        return fill_alpha <= 0.0 and stroke_alpha <= 0.0
+    return False
+
+
+def _apply_extgstate(state: tuple[int, float, float], gs_name: str, resources) -> tuple[int, float, float]:
+    if resources is None or Name.ExtGState not in resources:
+        return state
+    gs = resources.ExtGState.get(Name("/" + gs_name))
+    if gs is None:
+        return state
+    tr, fill_alpha, stroke_alpha = state
+    if Name("/ca") in gs:
+        with contextlib.suppress(TypeError, ValueError):
+            fill_alpha = float(gs[Name("/ca")])
+    if Name("/CA") in gs:
+        with contextlib.suppress(TypeError, ValueError):
+            stroke_alpha = float(gs[Name("/CA")])
+    return (tr, fill_alpha, stroke_alpha)
+
+
+def _strip_invisible_instructions(
+    content,
+    *,
+    initial_state: tuple[int, float, float] = (0, 1.0, 1.0),
+    resources=None,
+) -> tuple[list, list[tuple[int, str, tuple[int, float, float]]]]:
+    """Strip invisible OCR text (``3 Tr`` or zero-opacity ``gs``), returning instructions and ``Do`` call states."""
     kept: list = []
-    do_calls: list[tuple[int, str, int]] = []
+    do_calls: list[tuple[int, str, tuple[int, float, float]]] = []
     block: list = []
     inside = False
     has_visible = False
     has_invisible = False
-    tr_stack = [initial_tr]
-    bt_tr_stack = [initial_tr]
+    gs_stack: list[tuple[int, float, float]] = [initial_state]
+    bt_gs_stack: list[tuple[int, float, float]] = [initial_state]
 
     for instruction in pikepdf.parse_content_stream(content):
         op = str(instruction.operator)
         if op == "q":
-            tr_stack.append(tr_stack[-1])
+            gs_stack.append(gs_stack[-1])
             (block if inside else kept).append(instruction)
         elif op == "Q":
-            if len(tr_stack) > 1:
-                tr_stack.pop()
+            if len(gs_stack) > 1:
+                gs_stack.pop()
             (block if inside else kept).append(instruction)
         elif op == "Tr" and instruction.operands:
             with contextlib.suppress(TypeError, ValueError):
-                tr_stack[-1] = int(instruction.operands[0])
+                _, fa, sa = gs_stack[-1]
+                gs_stack[-1] = (int(instruction.operands[0]), fa, sa)
+            (block if inside else kept).append(instruction)
+        elif op == "gs" and instruction.operands:
+            gs_name = str(instruction.operands[0]).lstrip("/")
+            gs_stack[-1] = _apply_extgstate(gs_stack[-1], gs_name, resources)
             (block if inside else kept).append(instruction)
         elif op == "BT":
             inside = True
             has_visible = False
             has_invisible = False
-            bt_tr_stack = list(tr_stack)
+            bt_gs_stack = list(gs_stack)
             block = [instruction]
         elif op == "ET" and inside:
             block.append(instruction)
             inside = False
             if has_visible and has_invisible:
-                kept.extend(_filter_mixed_bt_block(block, bt_tr_stack))
+                kept.extend(_filter_mixed_bt_block(block, bt_gs_stack, resources=resources))
             elif has_visible or not has_invisible:
                 kept.extend(block)
             else:
@@ -273,7 +312,7 @@ def _strip_invisible_instructions(content, *, initial_tr: int = 0) -> tuple[list
             block = []
         elif inside:
             if op in TEXT_SHOW_OPS:
-                if tr_stack[-1] == 3:
+                if _is_invisible_paint_state(gs_stack[-1]):
                     has_invisible = True
                 else:
                     has_visible = True
@@ -281,7 +320,7 @@ def _strip_invisible_instructions(content, *, initial_tr: int = 0) -> tuple[list
         else:
             if op == "Do" and instruction.operands:
                 name = str(instruction.operands[0]).lstrip("/")
-                do_calls.append((len(kept), name, tr_stack[-1]))
+                do_calls.append((len(kept), name, gs_stack[-1]))
             kept.append(instruction)
 
     if block:
@@ -289,9 +328,9 @@ def _strip_invisible_instructions(content, *, initial_tr: int = 0) -> tuple[list
     return kept, do_calls
 
 
-def _strip_invisible_text(content, *, initial_tr: int = 0) -> bytes:
-    """Remove only invisible OCR text (rendering mode ``3 Tr``), preserving visible text overlays."""
-    kept, _ = _strip_invisible_instructions(content, initial_tr=initial_tr)
+def _strip_invisible_text(content, *, initial_tr: int = 0, resources=None) -> bytes:
+    """Remove only invisible OCR text (``3 Tr`` or zero-opacity ``gs``), preserving visible text overlays."""
+    kept, _ = _strip_invisible_instructions(content, initial_state=(initial_tr, 1.0, 1.0), resources=resources)
     return pikepdf.unparse_content_stream(kept)
 
 
@@ -318,8 +357,8 @@ def _extract_persistent_state(block: list) -> list:
     return state
 
 
-def _filter_mixed_bt_block(block: list, initial_tr_stack: list[int]) -> list:
-    """Within a single BT..ET mixing visible and invisible text, drop ``3 Tr`` text-show ops safely.
+def _filter_mixed_bt_block(block: list, initial_gs_stack: list[tuple[int, float, float]], resources=None) -> list:
+    """Within a single BT..ET mixing visible and invisible text, drop invisible text-show ops safely.
 
     Replaces invisible ``'`` / ``"`` operators with their non-drawing state/line equivalents
     (``T*`` / ``Tw Tc T*``) so ``Tlm`` stays exact. If a dropped invisible text-show op leaves
@@ -328,26 +367,31 @@ def _filter_mixed_bt_block(block: list, initial_tr_stack: list[int]) -> list:
     back to a rasterized page image instead of shifting visible text coordinates.
     """
     out: list = []
-    tr_stack = list(initial_tr_stack)
+    gs_stack = list(initial_gs_stack)
     dirty_tm = False
     for instruction in block:
         op = str(instruction.operator)
         if op == "q":
-            tr_stack.append(tr_stack[-1])
+            gs_stack.append(gs_stack[-1])
             out.append(instruction)
         elif op == "Q":
-            if len(tr_stack) > 1:
-                tr_stack.pop()
+            if len(gs_stack) > 1:
+                gs_stack.pop()
             out.append(instruction)
         elif op == "Tr" and instruction.operands:
             with contextlib.suppress(TypeError, ValueError):
-                tr_stack[-1] = int(instruction.operands[0])
+                _, fa, sa = gs_stack[-1]
+                gs_stack[-1] = (int(instruction.operands[0]), fa, sa)
+            out.append(instruction)
+        elif op == "gs" and instruction.operands:
+            gs_name = str(instruction.operands[0]).lstrip("/")
+            gs_stack[-1] = _apply_extgstate(gs_stack[-1], gs_name, resources)
             out.append(instruction)
         elif op in TEXT_RESET_OPS:
             dirty_tm = False
             out.append(instruction)
         elif op in TEXT_SHOW_OPS:
-            if tr_stack[-1] == 3:
+            if _is_invisible_paint_state(gs_stack[-1]):
                 if op == "'":
                     out.append(ContentStreamInstruction([], Operator("T*")))
                 elif op == '"':
@@ -387,21 +431,21 @@ def _strip_stream_and_forms(
     content,
     resources,
     *,
-    initial_tr: int,
+    initial_state: tuple[int, float, float],
     depth: int,
     ancestors: frozenset,
 ) -> tuple[bytes, Dictionary | None]:
-    """Strip invisible OCR text from ``content`` and clone any invoked Form XObjects per caller ``Tr``."""
-    kept, do_calls = _strip_invisible_instructions(content, initial_tr=initial_tr)
+    """Strip invisible OCR text from ``content`` and clone any invoked Form XObjects per caller paint state."""
+    kept, do_calls = _strip_invisible_instructions(content, initial_state=initial_state, resources=resources)
     if not do_calls or resources is None or Name.XObject not in resources:
         return pikepdf.unparse_content_stream(kept), None
 
     raw_xobjs = resources.XObject
-    form_calls: list[tuple[int, str, int, object]] = []
-    for instr_idx, name, caller_tr in do_calls:
+    form_calls: list[tuple[int, str, tuple[int, float, float], object]] = []
+    for instr_idx, name, caller_state in do_calls:
         xobj = raw_xobjs.get(Name("/" + name))
         if xobj is not None and xobj.get(Name.Subtype) == Name.Form:
-            form_calls.append((instr_idx, name, caller_tr, xobj))
+            form_calls.append((instr_idx, name, caller_state, xobj))
 
     if not form_calls:
         return pikepdf.unparse_content_stream(kept), None
@@ -412,13 +456,13 @@ def _strip_stream_and_forms(
     new_xobjs = Dictionary(raw_xobjs)
     used_keys = {str(k).lstrip("/") for k in new_xobjs}
 
-    tr_modes_per_name: dict[str, set[int]] = {}
-    for _, name, caller_tr, _ in form_calls:
-        tr_modes_per_name.setdefault(name, set()).add(caller_tr)
+    states_per_name: dict[str, set[tuple[int, float, float]]] = {}
+    for _, name, caller_state, _ in form_calls:
+        states_per_name.setdefault(name, set()).add(caller_state)
 
-    cloned_cache: dict[tuple[str, int], tuple[str, Stream]] = {}
-    for instr_idx, name, caller_tr, xobj in form_calls:
-        cache_key = (name, caller_tr)
+    cloned_cache: dict[tuple[str, tuple[int, float, float]], tuple[str, Stream]] = {}
+    for instr_idx, name, caller_state, xobj in form_calls:
+        cache_key = (name, caller_state)
         if cache_key not in cloned_cache:
             objgen = xobj.objgen
             if objgen != (0, 0) and objgen in ancestors:
@@ -428,18 +472,18 @@ def _strip_stream_and_forms(
                 out,
                 xobj,
                 xobj.get(Name.Resources),
-                initial_tr=caller_tr,
+                initial_state=caller_state,
                 depth=depth + 1,
                 ancestors=next_ancestors,
             )
             cloned_stream = _clone_form_xobject(out, xobj, form_bytes, form_res)
-            if len(tr_modes_per_name[name]) == 1:
+            if len(states_per_name[name]) == 1:
                 target_key = name
             else:
-                target_key = f"{name}_tr{caller_tr}"
+                target_key = f"{name}_gs{caller_state[0]}"
                 suffix = 1
                 while target_key in used_keys:
-                    target_key = f"{name}_tr{caller_tr}_{suffix}"
+                    target_key = f"{name}_gs{caller_state[0]}_{suffix}"
                     suffix += 1
                 used_keys.add(target_key)
             new_xobjs[Name("/" + target_key)] = cloned_stream
@@ -568,7 +612,7 @@ def _visible_text_boxes(pdf_path: str, page_index: int) -> list[tuple[float, flo
     import pypdfium2 as pdfium
     import pypdfium2.raw as pdfium_c
 
-    from .source import _iter_page_objects_with_bounds
+    from .source import _is_text_obj_visible, _iter_page_objects_with_bounds
 
     doc = pdfium.PdfDocument(pdf_path)
     try:
@@ -576,13 +620,9 @@ def _visible_text_boxes(pdf_path: str, page_index: int) -> list[tuple[float, flo
         tp = page.get_textpage()
         if tp.count_chars() == 0:
             return []
-        invisible_modes = {
-            int(pdfium_c.FPDF_TEXTRENDERMODE_INVISIBLE),
-            int(pdfium_c.FPDF_TEXTRENDERMODE_CLIP),
-        }
         boxes: list[tuple[float, float, float, float]] = []
         for obj, (x0, y0, x1, y1) in _iter_page_objects_with_bounds(page, int(pdfium_c.FPDF_PAGEOBJ_TEXT), max_depth=8):
-            if int(pdfium_c.FPDFTextObj_GetTextRenderMode(obj)) in invisible_modes:
+            if not _is_text_obj_visible(obj):
                 continue
             n_bytes = int(pdfium_c.FPDFTextObj_GetText(obj, tp, None, 0))
             if n_bytes <= 2:
