@@ -9919,3 +9919,61 @@ def test_two_sided_outer_margin_ink_splits_ocr_around_native_label_without_dupli
             assert native_sel == "ABC", (hidden, ocr, native_sel)
             assert left_sel == "9", (hidden, ocr, left_sel)
             assert right_sel == "8", (hidden, ocr, right_sel)
+
+
+def test_minor_table_region_overhang_does_not_steal_table_into_adjacent_column():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+    from waraqa.book.render import BookRenderer
+
+    class _NoCouplets:
+        def pairs(self, *_a):
+            return []
+
+    def _run_case(region_end: int, table_end: int, span: str, anchor: bool) -> None:
+        rx = 600 + 270
+        boxes: list[tuple[int, int, int, int]] = []
+        texts: list[str] = []
+        regions: list[Region] = []
+
+        def _line(x0: int, x1: int, y: int, name: str, head: bool = False) -> None:
+            box = (x0, y, x1, y + 32)
+            boxes.append(box)
+            texts.append(name)
+            if head:
+                regions.append(Region("section_header", box, score=0.98))
+
+        _line(100, 550 if span == "partial" else rx, 30, "INTRO", head=True)
+        for tag, x0, x1 in (("R", 600, rx), ("M", 350, 550)):
+            for y in (125, 225, 325, 425, 525):
+                _line(380 if y == 125 and tag == "M" else x0, x1, y, f"{tag}{y}")
+        regions.append(Region("table", (100, 90, region_end, table_end), score=0.98))
+        if anchor:
+            _line(130, 250, 107, "LEFTCELL")
+        for y in (225, 325, 425, 525):
+            _line(100, 300, y, f"L{y}")
+        _line(100, rx, 760, "END", head=True)
+
+        page = build_page(
+            "p1",
+            Image.new("L", (1100, 1500), 255),
+            Detections(boxes, texts, texts, set(), regions),
+            _NoCouplets(),
+        ).page
+        for a in page.assets:
+            a.cells = [["LEFT_TABLE"]]
+        plain = " ".join(page.text.split())
+        html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([page])[0]).split())
+        want = "INTRO R125 R225 R325 R425 R525 M125 M225 M325 M425 M525 LEFT_TABLE L225 L325 L425 L525 END"
+        assert plain == want, (region_end, table_end, span, anchor, plain)
+        assert html == want, (region_end, table_end, span, anchor, html)
+
+    for table_end in (155, 177):
+        for region_end in (300, 350, 351, 355, 364, 375):
+            for span in ("full", "partial"):
+                for anchor in (True, False):
+                    _run_case(region_end, table_end, span, anchor)

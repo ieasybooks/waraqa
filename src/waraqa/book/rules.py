@@ -16,7 +16,7 @@ import numpy as np
 
 from ..alphabet import strip_diacritics
 from .geometry import area, contains_center, line_height
-from .page import _disjoint_column_clusters
+from .page import _column_hits, _disjoint_column_clusters
 from .roles import Role
 
 Boxes = Sequence[Sequence[float]]
@@ -725,12 +725,7 @@ def _section_starts(
                     has_pending_other_block = any(
                         ab[3] > hy
                         and ab[1] < next_span_y
-                        and len(
-                            ab_hits := [
-                                c for c, (cx0, cx2) in enumerate(disjoint_cols) if min(ab[2], cx2) > max(ab[0], cx0)
-                            ]
-                        )
-                        == 1
+                        and len(ab_hits := _column_hits(ab[0], ab[2], disjoint_cols)) == 1
                         and ab_hits[0] != col_k
                         and ab_hits[0] not in other_cols_after
                         for ab in block_boxes
@@ -823,7 +818,7 @@ def _insert_out_of_flow_blocks(
         for i in kind_ids:
             ib = _item_box(i)
             bx0, bx2 = ib[0], ib[2]
-            hits = [idx for idx, (cx0, cx2) in enumerate(disjoint_cols) if min(bx2, cx2) > max(bx0, cx0)]
+            hits = _column_hits(bx0, bx2, disjoint_cols, cell_span=(float(boxes[i][0]), float(boxes[i][2])))
             key = hits[0] if len(hits) == 1 else -1
             col_buckets.setdefault(key, []).append(i)
         ordered_groups = [col_buckets[k] for k in sorted(col_buckets, key=lambda k: (k < 0, k))]
@@ -866,8 +861,9 @@ def _insert_out_of_flow_blocks(
             for block in _split_vertical_blocks(sec_buckets[sec_key], boxes, hm):
                 seq = [i for row in rows(block, boxes, hm) for i in sorted(row, key=lambda i: -boxes[i][2])]
                 y0 = min(boxes[i][1] for i in block)
-                bx0 = min(boxes[i][0] for i in block)
-                bx2 = max(boxes[i][2] for i in block)
+                cell_x0 = float(min(boxes[i][0] for i in block))
+                cell_x2 = float(max(boxes[i][2] for i in block))
+                bx0, bx2 = cell_x0, cell_x2
                 block_regions = {line_region.get(i) for i in block}
                 if len(block_regions) == 1:
                     enclosing = next(iter(block_regions))
@@ -888,7 +884,21 @@ def _insert_out_of_flow_blocks(
                 )
                 if cur_runs and run_is_sep[0] and y0 < run_y0[0]:
                     r0_run, r0_x0, r0_x2 = cur_runs[0]
-                    if not _is_local_single_col_heading(r0_run, r0_x0, r0_x2) or min(bx2, r0_x2) > max(bx0, r0_x0):
+                    r0_hits = (
+                        _column_hits(bx0, bx2, disjoint_cols, cell_span=(cell_x0, cell_x2))
+                        if len(disjoint_cols) >= 2
+                        else []
+                    )
+                    if len(r0_hits) == 1:
+                        own_x0, own_x2 = disjoint_cols[r0_hits[0]]
+                        other_dc = [c for idx, c in enumerate(disjoint_cols) if idx != r0_hits[0]]
+                        r0_bx0 = max(bx0, max((ox2 for ox0, ox2 in other_dc if ox2 <= own_x0), default=bx0))
+                        r0_bx2 = min(bx2, min((ox0 for ox0, ox2 in other_dc if ox0 >= own_x2), default=bx2))
+                    else:
+                        r0_bx0, r0_bx2 = bx0, bx2
+                    if not _is_local_single_col_heading(r0_run, r0_x0, r0_x2) or min(r0_bx2, r0_x2) > max(
+                        r0_bx0, r0_x0
+                    ):
                         flow[0:0] = seq
                         continue
                 sec_idx = 0
@@ -929,37 +939,41 @@ def _insert_out_of_flow_blocks(
                     bridge_ys=sec_heading_ys,
                     concurrent_boxes=sec_block_boxes,
                 )
+                eff_bx0, eff_bx2 = bx0, bx2
                 if len(sec_cols) >= 2:
-                    hit_cols = [c for c in sec_cols if min(bx2, c[1]) > max(bx0, c[0])]
-                    if len(hit_cols) == 1:
-                        own_x0, own_x2 = hit_cols[0]
-                        other_col_spans = [c for c in sec_cols if c != hit_cols[0]]
-                        col_x0, col_x2 = min(bx0, own_x0), max(bx2, own_x2)
+                    hit_indices = _column_hits(bx0, bx2, sec_cols, cell_span=(cell_x0, cell_x2))
+                    if len(hit_indices) == 1:
+                        own_x0, own_x2 = sec_cols[hit_indices[0]]
+                        other_col_spans = [c for idx, c in enumerate(sec_cols) if idx != hit_indices[0]]
+                        eff_bx0 = max(bx0, max((ox2 for ox0, ox2 in other_col_spans if ox2 <= own_x0), default=bx0))
+                        eff_bx2 = min(bx2, min((ox0 for ox0, ox2 in other_col_spans if ox0 >= own_x2), default=bx2))
+                        col_x0, col_x2 = min(eff_bx0, own_x0), max(eff_bx2, own_x2)
                     else:
-                        other_col_spans = [c for c in sec_cols if min(bx2, c[1]) <= max(bx0, c[0])]
-                        col_x0, col_x2 = bx0, bx2
+                        hit_set = set(hit_indices)
+                        other_col_spans = [c for idx, c in enumerate(sec_cols) if idx not in hit_set]
+                        col_x0, col_x2 = eff_bx0, eff_bx2
                 else:
                     other_col_spans = [
                         (rx0, rx2)
                         for offset, (_run, rx0, rx2) in enumerate(sec_runs)
-                        if not run_is_sep[sec_lo + offset] and min(bx2, rx2) <= max(bx0, rx0)
+                        if not run_is_sep[sec_lo + offset] and min(eff_bx2, rx2) <= max(eff_bx0, rx0)
                     ]
                     col_body_spans = [
                         (rx0, rx2)
                         for offset, (_run, rx0, rx2) in enumerate(sec_runs)
                         if not run_is_sep[sec_lo + offset]
-                        and min(bx2, rx2) > max(bx0, rx0)
+                        and min(eff_bx2, rx2) > max(eff_bx0, rx0)
                         and not any(min(rx2, ox2) > max(rx0, ox0) for ox0, ox2 in other_col_spans)
                     ]
-                    col_x0 = min((bx0, *(rx0 for rx0, _ in col_body_spans)))
-                    col_x2 = max((bx2, *(rx2 for _, rx2 in col_body_spans)))
+                    col_x0 = min((eff_bx0, *(rx0 for rx0, _ in col_body_spans)))
+                    col_x2 = max((eff_bx2, *(rx2 for _, rx2 in col_body_spans)))
                 col_matching = [
                     (offset, run)
                     for offset, (run, rx0, rx2) in enumerate(sec_runs)
                     if (
                         not run_is_sep[sec_lo + offset]
                         and (
-                            min(bx2, rx2) > max(bx0, rx0)
+                            min(eff_bx2, rx2) > max(eff_bx0, rx0)
                             or (
                                 min(col_x2, rx2) > max(col_x0, rx0)
                                 and not any(min(rx2, ox2) > max(rx0, ox0) for ox0, ox2 in other_col_spans)
@@ -974,7 +988,7 @@ def _insert_out_of_flow_blocks(
                     )
                 ]
                 matching_runs = [run for _, run in col_matching] or [
-                    run for run, rx0, rx2 in sec_runs if min(bx2, rx2) > max(bx0, rx0)
+                    run for run, rx0, rx2 in sec_runs if min(eff_bx2, rx2) > max(eff_bx0, rx0)
                 ]
                 if len(matching_runs) > 1:
                     # Prefer runs whose individual lines belong to the owning column (while keeping matched

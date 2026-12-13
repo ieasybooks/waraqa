@@ -228,6 +228,41 @@ def flow_run_metadata(
     return line_to_run, bounds, is_heading_run
 
 
+def _column_hits(
+    bx0: float,
+    bx2: float,
+    cols: Sequence[tuple[float, float]],
+    *,
+    cell_span: tuple[float, float] | None = None,
+) -> list[int]:
+    """Return indices of columns meaningfully overlapped by ``(bx0, bx2)``.
+
+    A minor overhang into an adjacent column (< 25% of the narrower span and < 25% of the
+    primary overlap) is ignored when another column owns the cells or holds substantial overlap.
+    """
+    bw = max(0.0, bx2 - bx0)
+    raw: list[tuple[int, float, float]] = []
+    for idx, (cx0, cx2) in enumerate(cols):
+        ov = min(bx2, cx2) - max(bx0, cx0)
+        if ov > 0.0:
+            raw.append((idx, ov, max(0.0, cx2 - cx0)))
+    if len(raw) <= 1:
+        return [idx for idx, _, _ in raw]
+    if cell_span is not None:
+        c0, c2 = cell_span
+        cell_hits = [idx for idx, (cx0, cx2) in enumerate(cols) if min(c2, cx2) > max(c0, cx0)]
+        if len(cell_hits) == 1:
+            owner = cell_hits[0]
+            own_ov = next((ov for idx, ov, _ in raw if idx == owner), 0.0)
+            if own_ov > 0.0 and all(
+                ov < 0.25 * min(bw, cw) and ov < 0.25 * own_ov for idx, ov, cw in raw if idx != owner
+            ):
+                return [owner]
+    max_ov = max(ov for _, ov, _ in raw)
+    strong = [idx for idx, ov, cw in raw if ov >= 0.25 * min(bw, cw) or ov >= 0.25 * max_ov]
+    return strong if strong else [idx for idx, _, _ in raw]
+
+
 def _disjoint_column_clusters(
     spans: Sequence[tuple[float, float]],
     *,
@@ -260,8 +295,9 @@ def _disjoint_column_clusters(
         def _cluster_ys(k: int) -> list[tuple[float, float]]:
             assert span_ys is not None
             ys = [span_ys[i] for i in cluster_members[k]]
+            col_spans = [(ox0, ox2) for ox0, ox2 in clusters]
             for bx0, by0, bx2, by2 in concurrent_boxes:
-                box_hits = [j for j, (ox0, ox2) in enumerate(clusters) if min(bx2, ox2) > max(bx0, ox0)]
+                box_hits = _column_hits(bx0, bx2, col_spans)
                 if box_hits == [k]:
                     ys.append((by0, by2))
             return ys
@@ -427,12 +463,7 @@ def flow_run_section_end_ys(
                     has_pending_other_asset = any(
                         ab[3] > hy
                         and ab[1] < next_span_y
-                        and len(
-                            ab_hits := [
-                                c for c, (cx0, cx2) in enumerate(disjoint_cols) if min(ab[2], cx2) > max(ab[0], cx0)
-                            ]
-                        )
-                        == 1
+                        and len(ab_hits := _column_hits(ab[0], ab[2], disjoint_cols)) == 1
                         and ab_hits[0] != col_k
                         and ab_hits[0] not in other_cols_after
                         for ab in side_asset_boxes
@@ -480,7 +511,21 @@ def should_emit_unanchored_before_box(
     """Return True when an unanchored asset belongs immediately before ``target_box`` in reading order."""
     if asset.box[1] >= target_box[1]:
         return False
-    if _x_overlaps(asset.box, target_box):
+    ax0, _, ax2, _ = asset.box
+    tx0, _, tx2, _ = target_box
+    ov_target = min(ax2, tx2) - max(ax0, tx0)
+    if ov_target > 0:
+        aw = max(0, ax2 - ax0)
+        tw = max(0, tx2 - tx0)
+        if ov_target < 0.25 * min(aw, tw):
+            for future in remaining_boxes:
+                if _x_overlaps(future, target_box):
+                    continue
+                fx0, _, fx2, _ = future
+                ov_future = min(ax2, fx2) - max(ax0, fx0)
+                fw = max(0, fx2 - fx0)
+                if ov_future >= 0.25 * min(aw, fw) and ov_target < 0.25 * ov_future:
+                    return False
         return True
     return not any(_x_overlaps(asset.box, future) and not _x_overlaps(future, target_box) for future in remaining_boxes)
 
@@ -612,13 +657,25 @@ def should_flush_on_run_change(
         return False
     if min(prev_x2, curr_x2) > max(prev_x0, curr_x0):
         return False
-    overlaps_prev = min(asset.box[2], prev_x2) > max(asset.box[0], prev_x0)
-    overlaps_curr = min(asset.box[2], curr_x2) > max(asset.box[0], curr_x0)
+    ax0, _, ax2, _ = asset.box
+    aw = max(0, ax2 - ax0)
+    prev_w = max(0, prev_x2 - prev_x0)
+    curr_w = max(0, curr_x2 - curr_x0)
+    ov_prev = min(ax2, prev_x2) - max(ax0, prev_x0)
+    ov_curr = min(ax2, curr_x2) - max(ax0, curr_x0)
+    overlaps_prev = ov_prev > 0
+    overlaps_curr = ov_curr > 0 and not (
+        ov_prev >= 0.25 * min(aw, prev_w) and ov_curr < 0.25 * min(aw, curr_w) and ov_curr < 0.25 * ov_prev
+    )
     if not (overlaps_prev and not overlaps_curr and asset.box[1] >= prev_y0):
         return False
-    return not any(
-        min(asset.box[2], fx2) > max(asset.box[0], fx0) and fy0 <= asset.box[1] for fx0, fy0, fx2 in future_bounds
-    )
+    if ov_prev < 0.25 * min(aw, prev_w):
+        for fx0, _, fx2 in future_bounds:
+            ov_f = min(ax2, fx2) - max(ax0, fx0)
+            fw = max(0, fx2 - fx0)
+            if ov_f >= 0.25 * min(aw, fw) and ov_prev < 0.25 * ov_f:
+                return False
+    return not any(min(ax2, fx2) > max(ax0, fx0) and fy0 <= asset.box[1] for fx0, fy0, fx2 in future_bounds)
 
 
 @dataclass
