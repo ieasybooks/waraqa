@@ -9653,3 +9653,68 @@ def test_outer_margin_ink_check_uses_local_line_and_native_height_despite_small_
                 extracted = doc[0].get_textpage().get_text_bounded()
             assert "9" in extracted, (baseline, hidden, extracted)
             assert extracted.count("ABC") == 1, (baseline, hidden, extracted)
+
+
+def test_two_column_heading_does_not_merge_concurrent_columns_when_third_column_is_wider():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+    from waraqa.book.page import _disjoint_column_clusters
+    from waraqa.book.render import BookRenderer
+
+    class _NoCouplets:
+        def pairs(self, *_a):
+            return []
+
+    def _run_case(rw: int, span: str, anchor: bool) -> None:
+        rx = 600 + rw
+        boxes: list[tuple[int, int, int, int]] = []
+        texts: list[str] = []
+        regions: list[Region] = []
+
+        def _line(x0: int, x1: int, y: int, name: str, head: bool = False) -> None:
+            box = (x0, y, x1, y + 32)
+            boxes.append(box)
+            texts.append(name)
+            if head:
+                regions.append(Region("section_header", box, score=0.98))
+
+        _line(100, 550 if span == "partial" else rx, 30, "INTRO", head=True)
+        for tag, x0, x1 in (("R", 600, rx), ("M", 350, 550)):
+            for y in (125, 225, 325, 425, 525):
+                _line(x0, x1, y, f"{tag}{y}")
+        regions.append(Region("table", (100, 90, 300, 177), score=0.98))
+        if anchor:
+            _line(130, 250, 107, "LEFTCELL")
+        for y in (225, 325, 425, 525):
+            _line(100, 300, y, f"L{y}")
+        _line(100, rx, 760, "END", head=True)
+
+        page = build_page(
+            "p1",
+            Image.new("L", (1100, 1500), 255),
+            Detections(boxes, texts, texts, set(), regions),
+            _NoCouplets(),
+        ).page
+        for a in page.assets:
+            a.cells = [["LEFT_TABLE"]]
+        plain = " ".join(page.text.split())
+        html = " ".join(re.sub("<[^>]+>", " ", BookRenderer().render([page])[0]).split())
+        want = "INTRO R125 R225 R325 R425 R525 M125 M225 M325 M425 M525 LEFT_TABLE L225 L325 L425 L525 END"
+        assert plain == want, (rw, span, anchor, plain)
+        assert html == want, (rw, span, anchor, html)
+
+    for rw in (230, 270, 281, 282, 300, 340):
+        rx = 600 + rw
+        # A heading bridge without vertical non-concurrency evidence must not merge disjoint prose columns.
+        assert _disjoint_column_clusters(
+            [(600.0, float(rx)), (350.0, 550.0), (100.0, 300.0)],
+            bridge_spans=[(100.0, 550.0)],
+        ) == [(600.0, float(rx)), (350.0, 550.0), (100.0, 300.0)], rw
+
+        for span in ("full", "partial"):
+            for anchor in (True, False):
+                _run_case(rw, span, anchor)

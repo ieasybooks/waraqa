@@ -775,20 +775,30 @@ def _insert_out_of_flow_blocks(
         return
     # Group side-by-side tables/figures by column when flow has horizontally disjoint prose columns.
     runs = _flow_runs(flow, boxes, roles, separators)
+    block_boxes = [boxes[i] for i in kind_ids]
     prose_runs = [
         (run, rx0, rx2)
         for run, rx0, rx2 in runs
         if not all(roles.get(flow[p]) == Role.HEADING or flow[p] in separators for p in run)
     ]
-    heading_spans = [
-        (rx0, rx2)
+    heading_runs = [
+        (run, rx0, rx2)
         for run, rx0, rx2 in runs
         if all(roles.get(flow[p]) == Role.HEADING or flow[p] in separators for p in run)
     ]
     col_candidates = prose_runs or runs
     disjoint_cols = _disjoint_column_clusters(
         [(rx0, rx2) for _run, rx0, rx2 in col_candidates],
-        bridge_spans=heading_spans if prose_runs else (),
+        bridge_spans=[(rx0, rx2) for _run, rx0, rx2 in heading_runs] if prose_runs else (),
+        span_ys=[
+            (min(boxes[flow[p]][1] for p in run), max(boxes[flow[p]][3] for p in run)) for run, _, _ in col_candidates
+        ],
+        bridge_ys=(
+            [(min(boxes[flow[p]][1] for p in run), max(boxes[flow[p]][3] for p in run)) for run, _, _ in heading_runs]
+            if prose_runs
+            else ()
+        ),
+        concurrent_boxes=block_boxes,
     )
     if len(disjoint_cols) >= 2:
         col_buckets: dict[int, list[int]] = {}
@@ -808,7 +818,6 @@ def _insert_out_of_flow_blocks(
         return len(hits) == 1
 
     intervening_ys = [boxes[i][1] for i in kind_ids]
-    block_boxes = [boxes[i] for i in kind_ids]
     init_starts, init_run_y0, init_is_sep = _section_starts(
         runs,
         flow,
@@ -870,10 +879,31 @@ def _insert_out_of_flow_blocks(
                 sec_prose_spans = [
                     (rx0, rx2) for offset, (_run, rx0, rx2) in enumerate(sec_runs) if not run_is_sep[sec_lo + offset]
                 ]
+                sec_prose_ys = [
+                    (min(boxes[flow[p]][1] for p in run), max(boxes[flow[p]][3] for p in run))
+                    for offset, (run, _rx0, _rx2) in enumerate(sec_runs)
+                    if not run_is_sep[sec_lo + offset]
+                ]
                 sec_heading_spans = [
                     (rx0, rx2) for offset, (_run, rx0, rx2) in enumerate(sec_runs) if run_is_sep[sec_lo + offset]
                 ]
-                sec_cols = _disjoint_column_clusters(sec_prose_spans, bridge_spans=sec_heading_spans)
+                sec_heading_ys = [
+                    (min(boxes[flow[p]][1] for p in run), max(boxes[flow[p]][3] for p in run))
+                    for offset, (run, _rx0, _rx2) in enumerate(sec_runs)
+                    if run_is_sep[sec_lo + offset]
+                ]
+                sec_block_boxes = [
+                    ab
+                    for ab in block_boxes
+                    if (sec_idx == 0 or ab[1] >= run_y0[sec_lo]) and (sec_hi >= len(cur_runs) or ab[1] < run_y0[sec_hi])
+                ]
+                sec_cols = _disjoint_column_clusters(
+                    sec_prose_spans,
+                    bridge_spans=sec_heading_spans,
+                    span_ys=sec_prose_ys,
+                    bridge_ys=sec_heading_ys,
+                    concurrent_boxes=sec_block_boxes,
+                )
                 if len(sec_cols) >= 2:
                     hit_cols = [c for c in sec_cols if min(bx2, c[1]) > max(bx0, c[0])]
                     if len(hit_cols) == 1:
