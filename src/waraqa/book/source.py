@@ -154,6 +154,12 @@ def _clip_path_bounds(
     return acc
 
 
+def _has_clip_path(obj) -> bool:
+    """Return True when ``obj`` carries a PDFium path or text clip (unclipped objects report count -1)."""
+    cp = pdfium_c.FPDFPageObj_GetClipPath(obj)
+    return bool(cp) and int(pdfium_c.FPDFClipPath_CountPaths(cp)) >= 0
+
+
 def _form_has_zero_fill_alpha(obj) -> bool:
     """Return True when a Form XObject is entered with zero non-stroking alpha (``ca == 0``)."""
     fr, fg, fb, fa = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
@@ -168,8 +174,9 @@ def _iter_page_objects_info(
     obj_type: int,
     *,
     max_depth: int = 8,
-) -> Iterator[tuple[object, tuple[float, float, float, float], bool]]:
-    """Yield ``(raw_pageobj, (x0, y0, x1, y1), in_zero_alpha_form)`` in page user space."""
+    include_clipped_out: bool = False,
+) -> Iterator[tuple[object, tuple[float, float, float, float] | None, bool, bool]]:
+    """Yield ``(raw_pageobj, clipped_rect, in_zero_alpha_form, has_clip)`` in page user space."""
     identity = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
     bx0, by0, bx1, by1 = page.get_bbox()
     page_clip: tuple[float, float, float, float] = (min(bx0, bx1), min(by0, by1), max(bx0, bx1), max(by0, by1))
@@ -179,6 +186,7 @@ def _iter_page_objects_info(
         parent_m: tuple[float, float, float, float, float, float],
         parent_clip: tuple[float, float, float, float] | None,
         in_zero_alpha_form: bool,
+        parent_has_clip: bool,
         depth: int,
     ):
         otype = int(pdfium_c.FPDFPageObj_GetType(obj))
@@ -186,9 +194,10 @@ def _iter_page_objects_info(
             if depth >= max_depth:
                 return
             form_clip = _intersect_rects(parent_clip, _clip_path_bounds(obj, parent_m))
-            if _is_empty_rect(form_clip):
+            if not include_clipped_out and _is_empty_rect(form_clip):
                 return
             child_zero_alpha = in_zero_alpha_form or _form_has_zero_fill_alpha(obj)
+            child_has_clip = parent_has_clip or _has_clip_path(obj)
             m = pdfium_c.FS_MATRIX()
             if not pdfium_c.FPDFPageObj_GetMatrix(obj, ctypes.byref(m)):
                 return
@@ -205,7 +214,7 @@ def _iter_page_objects_info(
             for idx in range(n_sub):
                 sub = pdfium_c.FPDFFormObj_GetObject(obj, idx)
                 if sub:
-                    yield from _walk(sub, composed, form_clip, child_zero_alpha, depth + 1)
+                    yield from _walk(sub, composed, form_clip, child_zero_alpha, child_has_clip, depth + 1)
         elif otype == obj_type:
             left = ctypes.c_float()
             bottom = ctypes.c_float()
@@ -226,15 +235,18 @@ def _iter_page_objects_info(
             obj_rect: tuple[float, float, float, float] = (min(xs), min(ys), max(xs), max(ys))
             effective_clip = _intersect_rects(parent_clip, _clip_path_bounds(obj, parent_m))
             clipped = _intersect_rects(obj_rect, effective_clip)
+            has_clip = parent_has_clip or _has_clip_path(obj)
             if clipped is None or _is_empty_rect(clipped):
+                if include_clipped_out:
+                    yield obj, None, in_zero_alpha_form, True
                 return
-            yield obj, clipped, in_zero_alpha_form
+            yield obj, clipped, in_zero_alpha_form, has_clip
 
     n_objs = int(pdfium_c.FPDFPage_CountObjects(page))
     for i in range(n_objs):
         obj = pdfium_c.FPDFPage_GetObject(page, i)
         if obj:
-            yield from _walk(obj, identity, page_clip, False, 0)
+            yield from _walk(obj, identity, page_clip, False, False, 0)
 
 
 def _iter_page_objects_with_bounds(
@@ -244,8 +256,9 @@ def _iter_page_objects_with_bounds(
     max_depth: int = 8,
 ) -> Iterator[tuple[object, tuple[float, float, float, float]]]:
     """Yield ``(raw_pageobj, (x0, y0, x1, y1))`` in page user space, composing Form CTMs and clips."""
-    for obj, rect, _ in _iter_page_objects_info(page, obj_type, max_depth=max_depth):
-        yield obj, rect
+    for obj, rect, _, _ in _iter_page_objects_info(page, obj_type, max_depth=max_depth):
+        if rect is not None:
+            yield obj, rect
 
 
 def _is_text_obj_visible(obj) -> bool:
@@ -334,17 +347,20 @@ def _rendered_text_diff_mask(page: pdfium.PdfPage, candidate_objs: Sequence[obje
 
 
 def _visible_text_stats(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, float, float, float]]]:
-    """Return ``(visible_nonws_chars, visible_text_boxes)`` for ``page``, handling plain vs transparency-group forms."""
+    """Return ``(visible_nonws_chars, visible_text_boxes)`` with glyph-level verification for clipped/grouped text."""
     tp = page.get_textpage()
-    if tp.count_chars() == 0:
+    n_total_chars = tp.count_chars()
+    if n_total_chars == 0:
         return 0, []
     count = 0
     boxes: list[tuple[float, float, float, float]] = []
     ambiguous: list[tuple[object, tuple[float, float, float, float]]] = []
-    for obj, rect, in_zero_alpha_form in _iter_page_objects_info(page, int(pdfium_c.FPDF_PAGEOBJ_TEXT), max_depth=8):
-        if not _is_text_obj_visible(obj):
+    for obj, rect, in_zero_alpha_form, has_clip in _iter_page_objects_info(
+        page, int(pdfium_c.FPDF_PAGEOBJ_TEXT), max_depth=8
+    ):
+        if rect is None or not _is_text_obj_visible(obj):
             continue
-        if in_zero_alpha_form:
+        if in_zero_alpha_form or has_clip:
             ambiguous.append((obj, rect))
             continue
         n_chars = _text_obj_nonws_count(obj, tp)
@@ -354,21 +370,64 @@ def _visible_text_stats(page: pdfium.PdfPage) -> tuple[int, list[tuple[float, fl
                 boxes.append(rect)
 
     if ambiguous:
-        # Plain Form XObjects can reset opacity or paint strokes under ca=0 while Transparency Groups
-        # with ca=0 composite invisibly; render-diff verifies which candidate text objects actually paint.
+        # Clipped paths (triangles, holes, disjoint rects, text clips, leading whitespace) and zero-alpha
+        # forms (plain vs transparency groups) require glyph-level verification against PDFium's renderer.
         diff_mask = _rendered_text_diff_mask(page, [obj for obj, _ in ambiguous])
         if diff_mask.any():
             ih, iw = diff_mask.shape
-            for obj, rect in ambiguous:
-                dx0, dy0, dx1, dy1 = _page_rect_to_device_box(page, iw, ih, rect)
-                if dx1 <= dx0 or dy1 <= dy0 or not diff_mask[dy0:dy1, dx0:dx1].any():
+            per_obj_box: list[tuple[float, float, float, float] | None] = [None] * len(ambiguous)
+            left, right, bottom, top = ctypes.c_double(), ctypes.c_double(), ctypes.c_double(), ctypes.c_double()
+            for ci in range(n_total_chars):
+                ucode = int(pdfium_c.FPDFText_GetUnicode(tp, ci))
+                if ucode == 0 or chr(ucode).isspace():
                     continue
-                n_chars = _text_obj_nonws_count(obj, tp)
-                if n_chars > 0:
-                    count += n_chars
-                    if rect[2] > rect[0] and rect[3] > rect[1]:
-                        boxes.append(rect)
+                if not pdfium_c.FPDFText_GetCharBox(
+                    tp, ci, ctypes.byref(left), ctypes.byref(right), ctypes.byref(bottom), ctypes.byref(top)
+                ):
+                    continue
+                char_rect = (
+                    min(left.value, right.value),
+                    min(bottom.value, top.value),
+                    max(left.value, right.value),
+                    max(bottom.value, top.value),
+                )
+                for idx, (_obj, obj_rect) in enumerate(ambiguous):
+                    hit = _intersect_rects(char_rect, obj_rect)
+                    if hit is None or _is_empty_rect(hit):
+                        continue
+                    dx0, dy0, dx1, dy1 = _page_rect_to_device_box(page, iw, ih, hit)
+                    if dx1 <= dx0 or dy1 <= dy0 or not diff_mask[dy0:dy1, dx0:dx1].any():
+                        continue
+                    count += 1
+                    cur = per_obj_box[idx]
+                    per_obj_box[idx] = (
+                        hit
+                        if cur is None
+                        else (min(cur[0], hit[0]), min(cur[1], hit[1]), max(cur[2], hit[2]), max(cur[3], hit[3]))
+                    )
+                    break
+            for merged in per_obj_box:
+                if merged is not None and merged[2] > merged[0] and merged[3] > merged[1]:
+                    boxes.append(merged)
     return count, boxes
+
+
+def _has_unstripped_invisible_text(page: pdfium.PdfPage) -> bool:
+    """Return True when non-clipping text objects on ``page`` still contain clipped/invisible non-whitespace chars."""
+    tp = page.get_textpage()
+    if tp.count_chars() == 0:
+        return False
+    raw_nonclip = 0
+    for obj, _rect, _in_zero, _has_clip in _iter_page_objects_info(
+        page, int(pdfium_c.FPDF_PAGEOBJ_TEXT), max_depth=8, include_clipped_out=True
+    ):
+        tr = int(pdfium_c.FPDFTextObj_GetTextRenderMode(obj))
+        if tr in (0, 1, 2, 3):
+            raw_nonclip += _text_obj_nonws_count(obj, tp)
+    if raw_nonclip == 0:
+        return False
+    visible_chars, _ = _visible_text_stats(page)
+    return raw_nonclip > visible_chars
 
 
 def _visible_text_char_count(page: pdfium.PdfPage) -> int:

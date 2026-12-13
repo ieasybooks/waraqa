@@ -2849,3 +2849,96 @@ def test_plain_forms_under_zero_fill_alpha_are_not_pruned_as_invisible(tmp_path:
         with pdfium.PdfDocument(pdf_path) as doc:
             assert _visible_text_char_count(doc[0]) == 0
         assert _visible_text_boxes(str(pdf_path), 0) == []
+
+
+def test_complex_clip_paths_and_text_clips_do_not_suppress_ocr_or_leak_stale_text(tmp_path: Path):
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Array, Dictionary, Name
+    from PIL import Image, ImageDraw, ImageFont
+
+    from waraqa.book.searchable_pdf import _visible_text_boxes, write_searchable_pdf
+    from waraqa.book.source import _visible_text_char_count, iter_pages
+
+    scan_img = Image.new("L", (360, 300), 255)
+    ImageDraw.Draw(scan_img).text((5, 45), "REAL SCAN", 0, font=ImageFont.load_default(size=38))
+
+    cases = [
+        ("page_rect", b"0 0 50 50 re W n @", (0, 0, 400, 600), "STALE OLD OCR OF EARLIER EDITION", 0),
+        ("form_bbox", b"/Fm Do", (0, 0, 50, 50), "STALE OLD OCR OF EARLIER EDITION", 0),
+        ("triangle", b"0 0 m 400 0 l 400 390 l h W n @", (0, 0, 400, 600), "STALE OLD OCR OF EARLIER EDITION", 0),
+        (
+            "disjoint",
+            b"0 0 400 50 re 0 500 400 50 re W n @",
+            (0, 0, 400, 600),
+            "STALE OLD OCR OF EARLIER EDITION",
+            0,
+        ),
+        (
+            "hole",
+            b"0 0 400 600 re 10 300 350 100 re W* n @",
+            (0, 0, 400, 600),
+            "STALE OLD OCR OF EARLIER EDITION",
+            0,
+        ),
+        (
+            "clip_between_letters",
+            b"35.8 373 0.2 16 re W n @",
+            (0, 0, 400, 600),
+            "STALE OLD OCR OF EARLIER EDITION",
+            0,
+        ),
+        ("left_edge", b"0 0 35 600 re W n @", (0, 0, 400, 600), "STALE OLD OCR OF EARLIER EDITION", 1),
+        ("whitespace", b"0 0 50 600 re W n @", (0, 0, 400, 600), "       STALE OLD OCR OF EARLIER EDITION", 0),
+        (
+            "textclip",
+            b"BT /F1 16 Tf 0 500 Td 7 Tr (WINDOW) Tj ET @",
+            (0, 0, 400, 600),
+            "STALE OLD OCR OF EARLIER EDITION",
+            0,
+        ),
+    ]
+    for name, ops, limits, label, expected_count in cases:
+        src_pdf = tmp_path / f"{name}.pdf"
+        with pikepdf.Pdf.new() as pdf:
+            p = pdf.add_blank_page(page_size=(400, 600))
+            im_obj = pdf.make_stream(
+                scan_img.tobytes(),
+                Type=Name.XObject,
+                Subtype=Name.Image,
+                ColorSpace=Name.DeviceGray,
+                BitsPerComponent=8,
+                Width=360,
+                Height=300,
+            )
+            fonts = Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+            text = f"BT /F1 15 Tf 26 375 Td 0 Tr ({label}) Tj ET".encode()
+            form = pdf.make_stream(text, Type=Name.XObject, Subtype=Name.Form, BBox=Array(limits))
+            form.Resources = Dictionary(Font=fonts)
+            p.Resources = Dictionary(XObject=Dictionary(Im=im_obj, Fm=form), Font=fonts)
+            p.Contents = pdf.make_stream(b"q 360 0 0 300 20 150 cm /Im Do Q q " + ops.replace(b"@", text) + b" Q")
+            pdf.save(src_pdf)
+
+        item = next(iter_pages(src_pdf))
+        assert item.source is not None
+        assert item.source.has_text is False, f"{name} must not suppress OCR"
+        with pdfium.PdfDocument(src_pdf) as doc:
+            assert _visible_text_char_count(doc[0]) == expected_count, name
+        boxes = _visible_text_boxes(str(src_pdf), 0)
+        assert (len(boxes) == 1) if expected_count > 0 else (boxes == []), name
+
+        out_pdf = tmp_path / f"{name}_out.pdf"
+        pg = Page(
+            "p0001",
+            *item.image.size,
+            [Line((70, 540, 665, 653), "REAL SCAN", "REAL SCAN")],
+            [0],
+            [],
+            [],
+            source=item.source,
+        )
+        assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
+        with pdfium.PdfDocument(out_pdf) as d_out:
+            assert d_out[0].get_size() == (400.0, 600.0), name
+            extracted = d_out[0].get_textpage().get_text_bounded().strip()
+        assert extracted == "REAL SCAN", f"{name}: unexpected extracted text {extracted!r}"

@@ -113,11 +113,7 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
 
             rasterized = not _copy_without_invisible_text(out, originals[src.pdf].pages[src.index])
             if rasterized:
-                buffer = io.BytesIO()
-                _raster_page_image(page, image_dir, src).save(buffer, "PDF", resolution=72 * src.scale)
-                one = pikepdf.Pdf.open(io.BytesIO(buffer.getvalue()))
-                keep_open.append(one)
-                out.pages.append(one.pages[0])
+                _append_raster_page(out, page, image_dir, src)
 
             pdf_page = out.pages[-1]
             vb = _visible_box(pdf_page)
@@ -171,6 +167,54 @@ STREAM_PRIVATE_KEYS = {
 }
 
 
+def _append_raster_page(out: pikepdf.Pdf, page: Page, image_dir: str | Path, src: Source) -> None:
+    """Embed a rasterized render of ``src`` onto a page with exact source view dimensions."""
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument(src.pdf)
+    try:
+        pdf_page = doc[src.index]
+        width, height = pdf_page.get_size()
+        img = pdf_page.render(scale=src.scale).to_pil()
+    finally:
+        doc.close()
+    if img.mode == "RGBA" or img.mode not in ("L", "RGB"):
+        img = img.convert("RGB")
+    colorspace = Name.DeviceGray if img.mode == "L" else Name.DeviceRGB
+    dst_page = out.add_blank_page(page_size=(width, height))
+    im_stream = out.make_stream(
+        img.tobytes(),
+        Type=Name.XObject,
+        Subtype=Name.Image,
+        ColorSpace=colorspace,
+        BitsPerComponent=8,
+        Width=img.width,
+        Height=img.height,
+    )
+    dst_page.Resources = Dictionary(XObject=Dictionary(Im=im_stream))
+    dst_page.Contents = out.make_stream(f"q {width:g} 0 0 {height:g} 0 0 cm /Im Do Q\n".encode())
+
+
+def _stripped_page_has_invisible_text(copy: pikepdf.Page) -> bool:
+    """Return True when a stripped vector page still retains clipped/invisible non-clipping text."""
+    import pypdfium2 as pdfium
+
+    from .source import _has_unstripped_invisible_text
+
+    probe = pikepdf.Pdf.new()
+    try:
+        probe.pages.append(copy)
+        buf = io.BytesIO()
+        probe.save(buf)
+    finally:
+        probe.close()
+    doc = pdfium.PdfDocument(buf.getvalue())
+    try:
+        return _has_unstripped_invisible_text(doc[0])
+    finally:
+        doc.close()
+
+
 def _copy_without_invisible_text(out: pikepdf.Pdf, page: pikepdf.Page) -> bool:
     out.pages.append(page)
     copy = out.pages[-1]
@@ -184,6 +228,9 @@ def _copy_without_invisible_text(out: pikepdf.Pdf, page: pikepdf.Page) -> bool:
         copy.obj.Contents = out.make_stream(stripped)
         if updated_res is not None:
             copy.obj[Name.Resources] = updated_res
+        if _stripped_page_has_invisible_text(copy):
+            del out.pages[-1]
+            return False
     except (pikepdf.PdfError, ValueError, TypeError, _UnsafeMixedTextBlock):
         del out.pages[-1]
         return False
