@@ -1005,11 +1005,15 @@ def _run_oriented(
         vx0, vy0 = visible_box[0], visible_box[1]
         t_shift = vx0 * dbx + vy0 * dby
         centers = [0.5 * (gt0 + gt1) + t_shift for _, gt0, gt1 in glyph_slots]
-        max_step = max((gt1 - gt0 for ch, gt0, gt1 in glyph_slots if not ch.isspace()), default=0.5 * size)
+        max_adj = 0.0
         for k in range(len(glyph_slots) - 1):
             if not glyph_slots[k][0].isspace() and not glyph_slots[k + 1][0].isspace():
-                max_step = max(max_step, centers[k + 1] - centers[k])
-        glyph_w = max(0.5 * size, max_step)
+                max_adj = max(max_adj, centers[k + 1] - centers[k])
+        if max_adj > 0.0:
+            glyph_w = max(0.5 * size, max_adj)
+        else:
+            min_w = min((gt1 - gt0 for ch, gt0, gt1 in glyph_slots if not ch.isspace()), default=0.5 * size)
+            glyph_w = max(1.0, min(0.5 * size, min_w))
         tz = 100.0 * glyph_w / (0.5 * size)
         starts = [center - 0.5 * glyph_w for center in centers]
         ox = starts[0] * dbx + s_base * pux

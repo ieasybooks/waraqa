@@ -6761,3 +6761,61 @@ def test_unanchored_spanning_table_or_figure_bounds_column_transitions():
                     expected.extend(["LATE", "END"])
                     pos = [out.index(tok) for tok in expected]
                     assert pos == sorted(pos), (span_kind, narrow_x2, anchored, label, out)
+
+
+def test_oriented_tj_glyph_width_does_not_bleed_narrow_boundary_glyphs_into_neighbors(tmp_path):
+    from contextlib import closing
+
+    import pikepdf
+    import pypdfium2 as pdfium
+    from pikepdf import Dictionary
+
+    from waraqa.book.searchable_pdf import _glyphless_font, _run_oriented
+
+    vb = [0.0, 0.0, 400.0, 600.0]
+    basis = (1.0, 0.0, 0.0, 1.0)
+
+    # 1. Single-glyph tokens separated by spaces ('A /') next to '34-12': the wide 'A' must not inflate
+    # the narrow trailing '/' box into the gap before '34-12'.
+    slash_slots = (("A", 25.3, 38.2), (" ", 38.2, 43.0), ("/", 43.0, 48.5))
+    num_slots = (("3", 54.8, 62.1), ("4", 63.2, 71.8), ("-", 72.8, 77.5), ("1", 80.1, 85.4), ("2", 87.6, 95.9))
+    # 2. Tight adjacent LTR words ('Chapter' then 'One') on a second line: wide 'O' in 'One' must not
+    # inflate its box left into the inter-word gap and cause PDFium to fuse 'ChapterOne'.
+    chapter_slots = (
+        ("C", 39.65, 50.95),
+        ("h", 52.18, 61.10),
+        ("a", 61.48, 69.04),
+        ("p", 69.18, 77.86),
+        ("t", 78.31, 83.28),
+        ("e", 83.47, 90.91),
+        ("r", 91.19, 97.35),
+    )
+    one_slots = (("O", 102.65, 114.86), ("n", 116.19, 124.94), ("e", 125.47, 132.91))
+
+    stream = "".join(
+        [
+            "q\n0 Tc 0 Tw 0 Ts 100 Tz\n",
+            _run_oriented([25.3, 52.3, 48.5, 65.2], "A /", vb, basis, glyph_slots=slash_slots),
+            _run_oriented([54.8, 52.3, 95.9, 65.2], "34-12", vb, basis, glyph_slots=num_slots),
+            _run_oriented([102.65, 152.3, 132.91, 165.2], "One", vb, basis, glyph_slots=one_slots),
+            _run_oriented([39.65, 152.2, 97.35, 169.0], "Chapter", vb, basis, glyph_slots=chapter_slots),
+            _run_oriented([27.07, 152.3, 32.35, 164.9], "1", vb, basis),
+            _run_oriented([139.02, 147.9, 210.34, 169.5], "ول الأ الفصل", vb, basis),
+            "Q\n",
+        ]
+    )
+    out_pdf = tmp_path / "tight_neighbors.pdf"
+    with pikepdf.Pdf.new() as pdf:
+        pg = pdf.add_blank_page(page_size=(400, 600))
+        pg.Resources = Dictionary(Font=Dictionary(FGL=_glyphless_font(pdf)))
+        pg.Contents = pdf.make_stream(stream.encode())
+        pdf.save(out_pdf)
+
+    with closing(pdfium.PdfDocument(out_pdf)) as doc:
+        tp = doc[0].get_textpage()
+        lines = [line.strip() for line in tp.get_text_bounded().splitlines() if line.strip()]
+        slash_idx = tp.get_text_bounded().index("/")
+        slash_right = tp.get_charbox(slash_idx)[2]
+    assert slash_right <= 49.0, slash_right
+    assert lines[0] == "A / 34-12", lines
+    assert "One Chapter 1" in lines[1] and "ChapterOne" not in lines[1], lines
