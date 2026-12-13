@@ -194,6 +194,15 @@ def build_page(
         for i, (b, t, v, r) in enumerate(zip(det.boxes, det.texts, det.visuals, roles))
     ]
     assets, crops = _assets(name, gray, regions, det.boxes, det.texts, texty, tables)
+    # Every line suppressed as TABLE or FIGURE_TEXT must belong to a retained asset.
+    asset_boxes = {
+        Role.TABLE: [a.box for a in assets if a.label == "table"],
+        Role.FIGURE_TEXT: [a.box for a in assets if a.label == "picture"],
+    }
+    for line in lines:
+        boxes_for_role = asset_boxes.get(line.role)
+        if boxes_for_role is not None and not any(contains_center(box, line.box) for box in boxes_for_role):
+            line.role = Role.BODY
     _link_captions(assets, lines, height)
     page = Page(
         name=name,
@@ -347,7 +356,11 @@ def _read(models: Models, gray: np.ndarray, boxes: list[Box]) -> tuple[list[str]
 
 
 def _hint(box: Box, regions: list[Region]) -> Role:
-    hits = [r for r in regions if contains_center(r.box, box)]
+    hits = [
+        r
+        for r in regions
+        if contains_center(r.box, box) and not (r.label in ("picture", "table") and r.score < ASSET_MIN_SCORE)
+    ]
     if not hits:
         return Role.BODY
     return REGION_ROLE.get(min(hits, key=lambda r: area(r.box)).label, Role.OTHER)

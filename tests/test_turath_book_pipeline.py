@@ -1176,3 +1176,33 @@ def test_convert_to_benchmark_pages_matches_exported_dataset_names_without_renam
     assert benchmark.main(["pages", "--pred-dir", str(dup_out), "--truth-dir", str(truth_dir)]) == 1
     captured = capsys.readouterr()
     assert "Ambiguous predictions (1): hindawi_0000" in captured.err
+
+
+def test_low_confidence_picture_and_table_regions_do_not_drop_recognized_lines():
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+    from waraqa.book.render import BookRenderer
+
+    class _NoCouplets:
+        def pairs(self, *args, **kwargs):
+            return []
+
+    gray = Image.new("L", (800, 600), 255)
+    boxes = [(100.0, 100.0, 700.0, 140.0), (100.0, 200.0, 700.0, 240.0), (100.0, 300.0, 700.0, 340.0)]
+    texts = ["السطر الأول من الصفحة", "السطر الأوسط المهم جداً", "السطر الأخير من الصفحة"]
+    for label in ("picture", "table"):
+        det = Detections(
+            boxes=boxes,
+            texts=texts,
+            visuals=texts,
+            english=set(),
+            regions=[Region(label, (80.0, 185.0, 720.0, 255.0), score=0.4)],
+        )
+        res = build_page("p0001", gray, det, _NoCouplets())
+        assert res.page.assets == []
+        assert res.page.lines[1].role == Role.BODY
+        assert "السطر الأوسط المهم جداً" in res.page.text
+        html = "\n".join(BookRenderer().render([res.page]))
+        assert "السطر الأوسط المهم جداً" in html
