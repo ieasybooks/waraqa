@@ -672,6 +672,7 @@ def _section_starts(
     intervening_ys: Sequence[float] = (),
     hm: float = 0.0,
     disjoint_cols: Sequence[tuple[float, float]] = (),
+    block_boxes: Sequence[tuple[float, float, float, float]] = (),
 ) -> tuple[list[int], list[float], list[bool]]:
     """Partition flow runs into vertical sections at full-page headings and spanning separators."""
     run_y0 = [min(boxes[flow[p]][1] for p in run) for run, _, _ in cur_runs]
@@ -707,6 +708,53 @@ def _section_starts(
                         j = -1
                         break
                     if j >= 0:
+                        continue
+                    next_span_idx = len(cur_runs)
+                    other_cols_after: set[int] = set()
+                    for k in range(r_idx + 1, len(cur_runs)):
+                        _k_run, kx0, kx2 = cur_runs[k]
+                        k_hits = [c for c, (cx0, cx2) in enumerate(disjoint_cols) if min(kx2, cx2) > max(kx0, cx0)]
+                        if len(k_hits) >= 2:
+                            next_span_idx = k
+                            break
+                        if len(k_hits) == 1 and k_hits[0] != col_k:
+                            other_cols_after.add(k_hits[0])
+                    next_span_y = run_y0[next_span_idx] if next_span_idx < len(cur_runs) else float("inf")
+                    has_pending_other_block = any(
+                        ab[3] > hy
+                        and ab[1] < next_span_y
+                        and len(
+                            ab_hits := [
+                                c for c, (cx0, cx2) in enumerate(disjoint_cols) if min(ab[2], cx2) > max(ab[0], cx0)
+                            ]
+                        )
+                        == 1
+                        and ab_hits[0] != col_k
+                        and ab_hits[0] not in other_cols_after
+                        for ab in block_boxes
+                    )
+                    if has_pending_other_block:
+                        continue
+                    _pr, prev_x0, prev_x2 = cur_runs[r_idx - 1]
+                    prev_hits = [
+                        c for c, (cx0, cx2) in enumerate(disjoint_cols) if min(prev_x2, cx2) > max(prev_x0, cx0)
+                    ]
+                    if (
+                        not other_cols_after
+                        and prev_hits == [col_k]
+                        and any(
+                            len(
+                                b_hits := [
+                                    c
+                                    for c, (cx0, cx2) in enumerate(disjoint_cols)
+                                    if min(cur_runs[b][2], cx2) > max(cur_runs[b][1], cx0)
+                                ]
+                            )
+                            == 1
+                            and b_hits[0] != col_k
+                            for b in range(section_starts[-1], r_idx)
+                        )
+                    ):
                         continue
         if all(run_y2[j] <= hy for j in range(r_idx)) and all(run_y0[j] >= hy for j in range(r_idx + 1, len(cur_runs))):
             section_starts.append(r_idx)
@@ -752,6 +800,7 @@ def _insert_out_of_flow_blocks(
         return len(hits) == 1
 
     intervening_ys = [boxes[i][1] for i in kind_ids]
+    block_boxes = [boxes[i] for i in kind_ids]
     init_starts, init_run_y0, init_is_sep = _section_starts(
         runs,
         flow,
@@ -761,6 +810,7 @@ def _insert_out_of_flow_blocks(
         intervening_ys=intervening_ys,
         hm=hm,
         disjoint_cols=disjoint_cols,
+        block_boxes=block_boxes,
     )
     section_breaks = [init_run_y0[s] for s in init_starts[1:]]
     if (
@@ -792,6 +842,7 @@ def _insert_out_of_flow_blocks(
                     intervening_ys=intervening_ys,
                     hm=hm,
                     disjoint_cols=disjoint_cols,
+                    block_boxes=block_boxes,
                 )
                 if cur_runs and run_is_sep[0] and y0 < run_y0[0]:
                     r0_run, r0_x0, r0_x2 = cur_runs[0]

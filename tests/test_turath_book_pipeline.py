@@ -9258,3 +9258,61 @@ def test_local_column_heading_below_second_full_width_intro_does_not_flush_left_
         for global_header in (True, False):
             for anchored in (False, True):
                 _run_case(prior, global_header, anchored)
+
+
+def test_later_left_column_subheading_does_not_push_right_table_past_left_column():
+    import re
+
+    from PIL import Image
+
+    from waraqa.book.analyze import Detections, build_page
+    from waraqa.book.layout_detector import Region
+    from waraqa.book.render import BookRenderer
+
+    class _NoCouplets:
+        def pairs(self, *_a):
+            return []
+
+    def _run_case(anchored: bool) -> None:
+        boxes: list[tuple[int, int, int, int]] = []
+        texts: list[str] = []
+        regions: list[Region] = []
+
+        def _line(x0: int, x1: int, y: int, name: str, head: bool = False) -> None:
+            box = (x0, y, x1, y + 40)
+            boxes.append(box)
+            texts.append(name)
+            if head:
+                regions.append(Region("section_header", box, score=0.98))
+
+        def _table(x0: int, x1: int, y0: int, y1: int) -> None:
+            regions.append(Region("table", (x0, y0, x1, y1), score=0.98))
+
+        for y in (100, 225, 350, 475, 600):
+            _line(650, 1100, y, f"R{y}")
+        _table(650, 1100, 785, 905)
+        if anchored:
+            _line(650, 1100, 805, "RIGHTCELL")
+        _table(100, 550, 85, 215)
+        _line(120, 210, 105, "LEFTCELL")
+        _line(360, 550, 240, "LEFTHEAD", head=True)
+        _line(285, 550, 310, "L310")
+        _line(100, 550, 425, "L425", head=True)
+        _line(100, 550, 540, "L540")
+        _line(100, 550, 655, "L655", head=True)
+        _line(100, 550, 770, "L770")
+        _line(100, 1100, 960, "END")
+
+        page = build_page(
+            "p1", Image.new("L", (1200, 1600), 255), Detections(boxes, texts, texts, set(), regions), _NoCouplets()
+        ).page
+        for a in page.assets:
+            a.cells = [["RIGHT_TABLE" if a.box[0] > 600 else "LEFT_TABLE"]]
+        plain = " ".join(page.text.split())
+        html = " ".join(re.sub(r"<[^>]+>", " ", BookRenderer().render([page])[0]).split())
+        want = "R100 R225 R350 R475 R600 RIGHT_TABLE LEFT_TABLE LEFTHEAD L310 L425 L540 L655 L770 END"
+        assert plain == want, (anchored, plain)
+        assert html == want, (anchored, html)
+
+    for anchored in (True, False):
+        _run_case(anchored)

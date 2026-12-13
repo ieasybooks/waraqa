@@ -325,6 +325,55 @@ def flow_run_section_end_ys(
                         break
                     if j >= 0:
                         continue
+                    next_span_idx = len(group)
+                    other_cols_after: set[int] = set()
+                    for k in range(pos + 1, len(group)):
+                        kx0, _, kx2 = run_bounds[group[k]]
+                        k_hits = [c for c, (cx0, cx2) in enumerate(disjoint_cols) if min(kx2, cx2) > max(kx0, cx0)]
+                        if len(k_hits) >= 2:
+                            next_span_idx = k
+                            break
+                        if len(k_hits) == 1 and k_hits[0] != col_k:
+                            other_cols_after.add(k_hits[0])
+                    next_span_y = (
+                        float(run_bounds[group[next_span_idx]][1]) if next_span_idx < len(group) else float("inf")
+                    )
+                    has_pending_other_asset = any(
+                        ab[3] > hy
+                        and ab[1] < next_span_y
+                        and len(
+                            ab_hits := [
+                                c for c, (cx0, cx2) in enumerate(disjoint_cols) if min(ab[2], cx2) > max(ab[0], cx0)
+                            ]
+                        )
+                        == 1
+                        and ab_hits[0] != col_k
+                        and ab_hits[0] not in other_cols_after
+                        for ab in side_asset_boxes
+                    )
+                    if has_pending_other_asset:
+                        continue
+                    prev_x0, _, prev_x2 = run_bounds[prev_r]
+                    prev_hits = [
+                        c for c, (cx0, cx2) in enumerate(disjoint_cols) if min(prev_x2, cx2) > max(prev_x0, cx0)
+                    ]
+                    if (
+                        not other_cols_after
+                        and prev_hits == [col_k]
+                        and any(
+                            len(
+                                b_hits := [
+                                    c
+                                    for c, (cx0, cx2) in enumerate(disjoint_cols)
+                                    if min(run_bounds[group[b]][2], cx2) > max(run_bounds[group[b]][0], cx0)
+                                ]
+                            )
+                            == 1
+                            and b_hits[0] != col_k
+                            for b in range(section_starts[-1], pos)
+                        )
+                    ):
+                        continue
             if all(run_y2[group[j]] <= hy for j in range(pos)) and all(
                 run_bounds[group[j]][1] >= hy for j in range(pos + 1, len(group))
             ):
