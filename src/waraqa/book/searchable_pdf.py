@@ -149,17 +149,14 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
 
 
 def _raster_page_image(page: Page, image_dir: str | Path, src: Source) -> Image.Image:
-    jpg = Path(image_dir) / f"{page.name}.jpg"
-    if jpg.exists():
-        img = Image.open(jpg)
-    else:
-        import pypdfium2 as pdfium
+    """Render the current source PDF page directly so stale JPEGs in ``image_dir`` can never bleed across runs."""
+    import pypdfium2 as pdfium
 
-        doc = pdfium.PdfDocument(src.pdf)
-        try:
-            img = doc[src.index].render(scale=src.scale).to_pil()
-        finally:
-            doc.close()
+    doc = pdfium.PdfDocument(src.pdf)
+    try:
+        img = doc[src.index].render(scale=src.scale).to_pil()
+    finally:
+        doc.close()
     return img.convert("RGB") if img.mode == "RGBA" else img
 
 
