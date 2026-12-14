@@ -204,7 +204,7 @@ def cmd_lines(args: argparse.Namespace) -> int:
     return 0
 
 
-def _resolve_prediction_index(pred_dir: Path) -> tuple[dict[str, Path], dict[str, Path], set[str]]:
+def _resolve_prediction_index(pred_dir: Path) -> tuple[dict[str, Path], dict[str, Path], set[str], bool]:
     """Map source stems and page IDs to prediction JSONs via ``manifest.json`` (or page JSON metadata)."""
     by_source: dict[str, Path] = {}
     by_id: dict[str, Path] = {}
@@ -230,15 +230,13 @@ def _resolve_prediction_index(pred_dir: Path) -> tuple[dict[str, Path], dict[str
             if not rel:
                 continue
             pred_path = pred_dir / rel
-            if not pred_path.exists():
-                continue
             page_id = entry.get("id")
             if page_id:
                 by_id[page_id] = pred_path
             _register_source(entry.get("source_name"), pred_path)
             if entry.get("source_page") is None and entry.get("source_path"):
                 _register_source(Path(entry["source_path"]).stem, pred_path)
-        return by_source, by_id, ambiguous
+        return by_source, by_id, ambiguous, True
 
     pages_dir = pred_dir / "pages"
     if pages_dir.is_dir():
@@ -250,7 +248,7 @@ def _resolve_prediction_index(pred_dir: Path) -> tuple[dict[str, Path], dict[str
                 continue
             if isinstance(data, dict):
                 _register_source(data.get("source_name"), pred_path)
-    return by_source, by_id, ambiguous
+    return by_source, by_id, ambiguous, False
 
 
 def cmd_pages(args: argparse.Namespace) -> int:
@@ -259,7 +257,7 @@ def cmd_pages(args: argparse.Namespace) -> int:
     if not truth_files:
         print(f"error: no ground-truth *.txt files found in {args.truth_dir}", file=sys.stderr)
         return 2
-    by_source, by_id, ambiguous = _resolve_prediction_index(args.pred_dir)
+    by_source, by_id, ambiguous, has_manifest = _resolve_prediction_index(args.pred_dir)
     err = tot = 0
     n = 0
     missing: list[str] = []
@@ -269,8 +267,10 @@ def cmd_pages(args: argparse.Namespace) -> int:
         if stem in ambiguous:
             ambiguous_hits.append(stem)
             continue
-        pred_json = by_source.get(stem) or by_id.get(stem) or (args.pred_dir / "pages" / f"{stem}.json")
-        if not pred_json.exists():
+        pred_json = by_source.get(stem) or by_id.get(stem)
+        if pred_json is None and not has_manifest:
+            pred_json = args.pred_dir / "pages" / f"{stem}.json"
+        if pred_json is None or not pred_json.exists():
             missing.append(stem)
             continue
         page = json.loads(pred_json.read_text(encoding="utf-8"))
