@@ -1147,10 +1147,15 @@ def test_convert_to_benchmark_pages_matches_exported_dataset_names_without_renam
     assert sorted(p.name for p in (pred_dir / "pages").glob("*.json")) == ["p0001.json", "p0002.json"]
     assert res.manifest == pred_dir / "manifest.json"
     manifest = json.loads(res.manifest.read_text(encoding="utf-8"))
-    assert [entry["source_name"] for entry in manifest["pages"]] == ["hindawi_0000", "hindawi_0001"]
-    assert [entry["file"] for entry in manifest["pages"]] == ["pages/p0001.json", "pages/p0002.json"]
+    assert manifest["schema_version"] == 1
+    assert manifest["pages"] == [
+        {"id": "p0001", "source_name": "hindawi_0000"},
+        {"id": "p0002", "source_name": "hindawi_0001"},
+    ]
+    assert "manifest.json" not in manifest["artifact_digests"]
+    assert {"pages/p0001.json", "pages/p0002.json", "book.epub", "book.txt"} <= set(manifest["artifact_digests"])
 
-    # load_pages ignores manifest.json and round-trips source_name/source_path.
+    # load_pages loads strictly via manifest.json v1 and round-trips source_name/source_path.
     loaded = load_pages(pred_dir)
     assert [(p.name, p.source_name) for p in loaded] == [("p0001", "hindawi_0000"), ("p0002", "hindawi_0001")]
 
@@ -2009,7 +2014,9 @@ def test_benchmark_pages_isolates_source_vs_artifact_namespaces_and_rejects_dupl
     out = capsys.readouterr().out
     assert "Pages scored: 1/2 (missing: 1)" in out
 
-    # 3. Duplicate alias mapping to the same prediction file (source_name + distinct source_path stem) is rejected.
+    # 3. Duplicate alias mapping to the same prediction file is rejected.
+    import json
+
     pages_alias = [
         Page(
             "p0001",
@@ -2020,11 +2027,24 @@ def test_benchmark_pages_isolates_source_vs_artifact_namespaces_and_rejects_dupl
             [],
             [],
             source_name="alias_a",
-            image_path=str(tmp_path / "alias_b.png"),
+            image_path=str(tmp_path / "alias_a.png"),
         )
     ]
     out_alias = tmp_path / "out_alias"
     build_outputs(pages_alias, out_alias, "مكرر")
+    (out_alias / "manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "pages": [
+                    {"id": "p0001", "source_name": "alias_a"},
+                    {"id": "p0001", "source_name": "alias_b"},
+                ],
+                "artifact_digests": {},
+            }
+        ),
+        encoding="utf-8",
+    )
     truth_alias = tmp_path / "truth_alias"
     truth_alias.mkdir()
     (truth_alias / "alias_a.txt").write_text("نص واحد\n", encoding="utf-8")
@@ -10624,3 +10644,629 @@ def test_standalone_searchable_pdf_verifies_sha256_snapshots_and_guards_destinat
     with pytest.raises(ValueError, match="content changed"):
         write_searchable_pdf([pg_pdf], tmp_path, bad_nested)
     assert not bad_nested.parent.exists()
+
+
+def test_uniform_sha256_ownership_protects_untracked_and_modified_artifacts(tmp_path: Path, monkeypatch):
+    import importlib
+    import json
+
+    import pytest
+    from PIL import Image
+
+    from waraqa.book.analyze import AnalyzedPage, _safe_asset_stem
+    from waraqa.book.convert import build_outputs
+
+    conv = importlib.import_module("waraqa.book.convert")
+
+    def fake_analyze(models, name, image, source=None):
+        stem = _safe_asset_stem(name)
+        crop_name = f"{stem}_00_picture.png"
+        pg = Page(
+            name,
+            image.width,
+            image.height,
+            [Line((10, 10, 140, 40), f"نص {name}", f"نص {name}", Role.BODY, start=True)],
+            [0],
+            [],
+            [Asset("picture", (10, 50, 80, 110), crop_name, 0.95)],
+            source=source,
+        )
+        return AnalyzedPage(pg, {crop_name: Image.new("RGB", (30, 30), "green")})
+
+    monkeypatch.setattr(conv, "analyze_page", fake_analyze)
+
+    pdf1 = tmp_path / "scan1.pdf"
+    pdf2 = tmp_path / "scan2.pdf"
+    Image.new("RGB", (200, 260), "red").save(pdf1)
+    Image.new("RGB", (200, 260), "blue").save(pdf2)
+    img1 = tmp_path / "single.png"
+    Image.new("L", (160, 200), 255).save(img1)
+
+    # 1. Untracked pre-existing files at any export destination (root, pages, assets) are never overwritten.
+    for rel, content in (
+        ("book.txt", b"user notes"),
+        ("searchable.pdf", b"user pdf"),
+        ("pages/p0001.json", b'{"custom": true}'),
+        ("pages/p0001.jpg", b"user photo"),
+        ("assets/p0001_00_picture.png", b"user art"),
+    ):
+        d = tmp_path / f"untracked_{rel.replace('/', '_')}"
+        target = d / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+        with pytest.raises(ValueError, match="unowned or modified"):
+            conv.convert(pdf1, d, models=object())
+        assert target.read_bytes() == content
+
+    # 2. Valid initial conversion produces manifest v1 with uniform artifact_digests.
+    out = tmp_path / "book_out"
+    res1 = conv.convert([pdf1, pdf2], out, models=object())
+    assert res1.searchable_pdf is not None and res1.searchable_pdf.is_file()
+    m1 = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert m1["schema_version"] == 1
+    assert "manifest.json" not in m1["artifact_digests"]
+    assert {
+        "book.txt",
+        "searchable.pdf",
+        "pages/p0001.json",
+        "pages/p0001.jpg",
+        "pages/p0002.json",
+        "pages/p0002.jpg",
+        "assets/p0001_00_picture.png",
+        "assets/p0002_00_picture.png",
+    } <= set(m1["artifact_digests"])
+
+    # 3. Modifying ANY owned artifact blocks overwrite and preserves every file intact.
+    for rel in (
+        "book.txt",
+        "searchable.pdf",
+        "pages/p0001.json",
+        "pages/p0001.jpg",
+        "assets/p0001_00_picture.png",
+    ):
+        target = out / rel
+        orig = target.read_bytes()
+        target.write_bytes(orig + b"\nUSER_EDIT")
+        with pytest.raises(ValueError, match="unowned or modified"):
+            conv.convert(pdf1, out, models=object())
+        assert target.read_bytes() == orig + b"\nUSER_EDIT"
+        target.write_bytes(orig)
+
+    # 4. Unrelated files and user-modified stale artifacts survive rerun; unmodified stale artifacts are retired.
+    unrelated = out / "notes.txt"
+    unrelated.write_text("keep me", encoding="utf-8")
+    edited_stale = out / "pages" / "p0002.jpg"
+    edited_stale.write_bytes(b"edited stale scan")
+
+    res2 = conv.convert(img1, out, models=object())
+    assert res2.searchable_pdf is None
+    assert unrelated.read_text(encoding="utf-8") == "keep me"
+    assert edited_stale.read_bytes() == b"edited stale scan"
+    assert not (out / "searchable.pdf").exists()
+    assert not (out / "pages" / "p0002.json").exists()
+    assert not (out / "pages" / "p0001.jpg").exists()
+    assert not (out / "assets" / "p0002_00_picture.png").exists()
+
+    # 5. Direct build_outputs also refuses to overwrite an edited root export or untracked page JSON.
+    (out / "book.md").write_text("# user edited markdown\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="unowned or modified"):
+        build_outputs(res2.pages, out, "rebuild")
+    assert (out / "book.md").read_text(encoding="utf-8") == "# user edited markdown\n"
+
+
+def test_convert_and_build_outputs_reject_input_collisions_symlinks_fifos_and_unsafe_names(tmp_path: Path, monkeypatch):
+    import importlib
+    import os
+
+    import pytest
+    from PIL import Image
+
+    from waraqa.book.analyze import AnalyzedPage
+    from waraqa.book.convert import build_outputs
+
+    conv = importlib.import_module("waraqa.book.convert")
+
+    def fake_analyze(models, name, image, source=None):
+        pg = Page(
+            name, image.width, image.height, [Line((5, 5, 80, 25), "ok", "ok", Role.BODY)], [0], [], [], source=source
+        )
+        return AnalyzedPage(pg, {})
+
+    monkeypatch.setattr(conv, "analyze_page", fake_analyze)
+
+    # 1. Input PDF named searchable.pdf inside output dir (and hard-linked input) cannot be overwritten.
+    out_in = tmp_path / "in_out"
+    out_in.mkdir()
+    src_pdf = out_in / "searchable.pdf"
+    Image.new("RGB", (180, 220), "red").save(src_pdf)
+    orig_pdf = src_pdf.read_bytes()
+    with pytest.raises(ValueError, match="collides with input"):
+        conv.convert(src_pdf, out_in, models=object())
+    assert src_pdf.read_bytes() == orig_pdf
+
+    # Input image inside out/pages/p0001.jpg survives conversion even if a scan PDF would write p0001.jpg.
+    out_hl = tmp_path / "hl_out"
+    (out_hl / "pages").mkdir(parents=True)
+    real_img = tmp_path / "real.jpg"
+    Image.new("RGB", (120, 120), "yellow").save(real_img)
+    os.link(real_img, out_hl / "pages" / "p0001.jpg")
+    other_pdf = tmp_path / "other.pdf"
+    Image.new("RGB", (160, 200), "red").save(other_pdf)
+    with pytest.raises(ValueError, match="collides with input|unowned or modified"):
+        conv.convert([other_pdf, real_img], out_hl, models=object())
+    assert (out_hl / "pages" / "p0001.jpg").read_bytes() == real_img.read_bytes()
+
+    # 2. Symlinked output subdirectories, symlink manifest, dangling output symlink, and FIFO destinations are rejected.
+    base_pg = Page("p0001", 200, 300, [Line((10, 10, 100, 30), "x", "x", Role.BODY)], [0], [], [])
+
+    sym_pages_out = tmp_path / "sym_pages"
+    sym_pages_out.mkdir()
+    ext_dir = tmp_path / "ext"
+    ext_dir.mkdir()
+    (sym_pages_out / "pages").symlink_to(ext_dir)
+    with pytest.raises(ValueError, match="symlinked output subdirectory"):
+        build_outputs([base_pg], sym_pages_out, "t")
+
+    sym_assets_out = tmp_path / "sym_assets"
+    sym_assets_out.mkdir()
+    (sym_assets_out / "assets").symlink_to(ext_dir)
+    with pytest.raises(ValueError, match="symlinked output subdirectory"):
+        build_outputs([base_pg], sym_assets_out, "t")
+
+    sym_manifest_out = tmp_path / "sym_manifest"
+    sym_manifest_out.mkdir()
+    real_m = tmp_path / "real_manifest.json"
+    real_m.write_text('{"schema_version": 1, "pages": [], "artifact_digests": {}}', encoding="utf-8")
+    (sym_manifest_out / "manifest.json").symlink_to(real_m)
+    with pytest.raises(ValueError, match="symlink destination"):
+        build_outputs([base_pg], sym_manifest_out, "t")
+
+    dangling_out = tmp_path / "dangling_out"
+    dangling_out.symlink_to(tmp_path / "nonexistent_target")
+    with pytest.raises(ValueError, match="dangling symlink"):
+        build_outputs([base_pg], dangling_out, "t")
+    with pytest.raises(ValueError, match="dangling symlink"):
+        build_outputs([base_pg], dangling_out / "nested", "t")
+    assert not (tmp_path / "nonexistent_target").exists()
+
+    fifo_out = tmp_path / "fifo_out"
+    fifo_out.mkdir()
+    os.mkfifo(fifo_out / "book.txt")
+    with pytest.raises(ValueError, match="non-regular destination"):
+        build_outputs([base_pg], fifo_out, "t")
+
+    # 3. Unsafe and duplicate Page.name / Asset.file are rejected before writing anything.
+    bad_dir = tmp_path / "bad_names"
+    for bad_pages in (
+        [Page("../escape", 200, 300, [], [], [], [])],
+        [Page("a/b", 200, 300, [], [], [], [])],
+        [Page("p0001", 200, 300, [], [], [], []), Page("p0001", 200, 300, [], [], [], [])],
+        [Page("p0001", 200, 300, [], [], [], [Asset("picture", (0, 0, 10, 10), "../x.png", 0.9)])],
+    ):
+        with pytest.raises(ValueError):
+            build_outputs(bad_pages, bad_dir, "t")
+    assert not bad_dir.exists()
+
+
+def test_atomic_publication_rollback_preserves_prior_book_on_failure(tmp_path: Path, monkeypatch):
+    import importlib
+    import os
+
+    import pytest
+
+    from waraqa.book.convert import build_outputs, load_pages
+
+    conv = importlib.import_module("waraqa.book.convert")
+    out = tmp_path / "book"
+    p_v1 = Page("p0001", 200, 300, [Line((10, 10, 120, 35), "النسخة الأولى", "", Role.BODY, start=True)], [0], [], [])
+    build_outputs([p_v1], out, "v1")
+    snap_before = {
+        rel: (out / rel).read_bytes() for rel in ("manifest.json", "book.txt", "book.md", "pages/p0001.json")
+    }
+
+    p_v2 = Page("p0001", 200, 300, [Line((10, 10, 120, 35), "النسخة الثانية", "", Role.BODY, start=True)], [0], [], [])
+    p_new = Page("p0002", 200, 300, [Line((10, 10, 120, 35), "صفحة جديدة", "", Role.BODY, start=True)], [0], [], [])
+
+    real_replace = os.replace
+    calls = {"n": 0}
+
+    def failing_replace(src, dst):
+        calls["n"] += 1
+        # Fail partway through promotion after backing up & replacing early files.
+        if str(dst).endswith("manifest.json"):
+            raise OSError("simulated disk full during manifest promotion")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(conv.os, "replace", failing_replace)
+    with pytest.raises(OSError, match="simulated disk full"):
+        build_outputs([p_v2, p_new], out, "v2")
+
+    # Every prior file is restored byte-for-byte, newly placed p0002.json is removed, no stage dir lingers.
+    for rel, expected in snap_before.items():
+        assert (out / rel).read_bytes() == expected
+    assert not (out / "pages" / "p0002.json").exists()
+    assert not list(out.glob(".waraqa-stage-*"))
+    assert [p.text for p in load_pages(out)] == ["النسخة الأولى"]
+
+    # Failed fresh build into a non-existent nested directory cleans up all newly created empty dirs.
+    fresh_nested = tmp_path / "new_parent" / "new_book"
+    with pytest.raises(OSError, match="simulated disk full"):
+        build_outputs([p_v1], fresh_nested, "v1")
+    assert not (tmp_path / "new_parent").exists()
+
+
+def test_cached_rebuild_preserves_caller_assets_reads_offline_and_rejects_modified_pdf_or_old_schema(
+    tmp_path: Path, monkeypatch
+):
+    import importlib
+    import json
+
+    import pikepdf
+    import pytest
+    from pikepdf import Dictionary, Name
+    from PIL import Image
+
+    from waraqa.book.analyze import AnalyzedPage, _safe_asset_stem
+    from waraqa.book.convert import build_outputs, load_pages
+
+    conv = importlib.import_module("waraqa.book.convert")
+
+    # Mixed 2-page PDF: page 1 digital text, page 2 scanned image.
+    mixed_pdf = tmp_path / "mixed.pdf"
+    scan_tmp = tmp_path / "scan_tmp.pdf"
+    Image.new("RGB", (200, 280), "red").save(scan_tmp)
+    with pikepdf.Pdf.new() as doc, pikepdf.Pdf.open(scan_tmp) as sdoc:
+        p1 = doc.add_blank_page(page_size=(200, 280))
+        p1.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        p1.Contents = doc.make_stream(
+            b"BT /F1 12 Tf 20 200 Td (This is a real digital text page with plenty of chars) Tj ET"
+        )
+        doc.pages.append(sdoc.pages[0])
+        doc.save(mixed_pdf)
+    orig_pdf_bytes = mixed_pdf.read_bytes()
+
+    def fake_analyze(models, name, image, source=None):
+        stem = _safe_asset_stem(name)
+        crop_name = f"{stem}_00_picture.png"
+        pg = Page(
+            name,
+            image.width,
+            image.height,
+            [Line((10, 10, 150, 40), f"صفحة {name}", f"صفحة {name}", Role.BODY, start=True)],
+            [0],
+            [],
+            [Asset("picture", (10, 60, 90, 120), crop_name, 0.9)],
+            source=source,
+        )
+        return AnalyzedPage(pg, {crop_name: Image.new("RGB", (24, 24), "purple")})
+
+    monkeypatch.setattr(conv, "analyze_page", fake_analyze)
+
+    out = tmp_path / "cached_book"
+    res = conv.convert(mixed_pdf, out, models=object())
+    assert [p.source.has_text for p in res.pages] == [True, False]
+    assert res.searchable_pdf is not None and res.searchable_pdf.is_file()
+
+    # 1. Offline readability: cached pages remain loadable even when the source PDF is deleted.
+    mixed_pdf.unlink()
+    loaded = load_pages(out)
+    assert [p.name for p in loaded] == ["p0001", "p0002"]
+    assert [p.text for p in loaded] == ["صفحة p0001", "صفحة p0002"]
+    assert all(p.source is not None and p.source.sha256 is not None for p in loaded)
+
+    # 2. Replacing source PDF with different bytes causes cached rebuild to fail loudly.
+    Image.new("RGB", (200, 280), "green").save(mixed_pdf)
+    with pytest.raises(ValueError, match="content changed"):
+        build_outputs(loaded, out, "changed")
+
+    # 3. Restoring original PDF allows cached rebuild, retains unmodified converter crops, and preserves caller assets.
+    mixed_pdf.write_bytes(orig_pdf_bytes)
+    caller_asset = out / "assets" / "caller_logo.png"
+    Image.new("RGB", (16, 16), "orange").save(caller_asset)
+    caller_bytes = caller_asset.read_bytes()
+    loaded[0].assets.append(Asset("picture", (100, 60, 140, 100), "caller_logo.png", 1.0))
+
+    res_rebuilt = build_outputs(loaded, out, "rebuilt")
+    assert res_rebuilt.searchable_pdf is not None and res_rebuilt.searchable_pdf.is_file()
+    m_rebuilt = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert "assets/p0001_00_picture.png" in m_rebuilt["artifact_digests"]
+    assert "pages/p0002.jpg" in m_rebuilt["artifact_digests"]
+    assert (out / "pages" / "p0002.jpg").is_file()
+    assert "assets/caller_logo.png" not in m_rebuilt["artifact_digests"]
+    assert caller_asset.read_bytes() == caller_bytes
+
+    # Dropping page 2 retires p0002's owned crop and scan JPEG while keeping caller_logo.png intact.
+    build_outputs([loaded[0]], out, "page1_only")
+    assert not (out / "assets" / "p0002_00_picture.png").exists()
+    assert not (out / "pages" / "p0002.jpg").exists()
+    assert caller_asset.read_bytes() == caller_bytes
+
+    # 4. Incompatible caches (missing manifest, legacy v0.1.1 manifest, bad digest key, name mismatch) fail clearly.
+    no_manifest = tmp_path / "no_manifest"
+    (no_manifest / "pages").mkdir(parents=True)
+    (no_manifest / "pages" / "p0001.json").write_text(json.dumps(loaded[0].to_dict()), encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match="missing manifest.json"):
+        load_pages(no_manifest)
+
+    legacy_dir = tmp_path / "legacy_cache"
+    legacy_dir.mkdir()
+    (legacy_dir / "manifest.json").write_text(
+        json.dumps({"pages": [{"id": "p0001", "file": "pages/p0001.json"}]}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="regenerate into a fresh output directory"):
+        load_pages(legacy_dir)
+    with pytest.raises(ValueError, match="regenerate into a fresh output directory"):
+        build_outputs([loaded[0]], legacy_dir, "legacy")
+
+    bad_key_dir = tmp_path / "bad_digest_key"
+    bad_key_dir.mkdir()
+    (bad_key_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "pages": [{"id": "p0001", "source_name": "x"}],
+                "artifact_digests": {"manifest.json": "0" * 64},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="invalid artifact_digests key"):
+        build_outputs([loaded[0]], bad_key_dir, "bad")
+
+    mismatch_dir = tmp_path / "mismatch"
+    (mismatch_dir / "pages").mkdir(parents=True)
+    (mismatch_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "pages": [{"id": "p0001", "source_name": None}],
+                "artifact_digests": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    wrong_name = Page("p9999", 200, 300, [], [], [], [])
+    (mismatch_dir / "pages" / "p0001.json").write_text(json.dumps(wrong_name.to_dict()), encoding="utf-8")
+    with pytest.raises(ValueError, match="expected 'p0001'"):
+        load_pages(mismatch_dir)
+
+
+def test_convert_extensionless_symlink_input_and_single_snapshot_worker_chunk(tmp_path: Path, monkeypatch):
+    import importlib
+
+    from PIL import Image
+
+    from waraqa.book.analyze import AnalyzedPage
+
+    conv = importlib.import_module("waraqa.book.convert")
+
+    # Extensionless backing blob accessed through a .pdf symlink works for planning, workers, and searchable PDF.
+    blob = tmp_path / "blob_data"
+    tmp_pdf = tmp_path / "tmp.pdf"
+    Image.new("RGB", (180, 240), "red").save(tmp_pdf)
+    blob.write_bytes(tmp_pdf.read_bytes())
+    tmp_pdf.unlink()
+    pdf_alias = tmp_path / "volume.pdf"
+    pdf_alias.symlink_to(blob)
+
+    def fake_analyze(models, name, image, source=None):
+        pg = Page(
+            name,
+            image.width,
+            image.height,
+            [Line((10, 10, 120, 35), "محتوى", "محتوى", Role.BODY, start=True)],
+            [0],
+            [],
+            [],
+            source=source,
+        )
+        return AnalyzedPage(pg, {})
+
+    monkeypatch.setattr(conv, "analyze_page", fake_analyze)
+    monkeypatch.setattr(conv, "_WORKER_MODELS", object())
+
+    # Exercise _worker_run_chunk directly with a verified snapshot (same path ProcessPoolExecutor runs).
+    snap_dir = tmp_path / "snaps"
+    snap_dir.mkdir()
+    snaps = conv._snapshot_pdf_inputs([pdf_alias], snap_dir)
+    canonical = str(blob.resolve())
+    assert canonical in snaps
+    snap_path, sha = snaps[canonical]
+
+    stage = tmp_path / "stage"
+    (stage / "pages").mkdir(parents=True)
+    (stage / "assets").mkdir(parents=True)
+    chunk_out = conv._worker_run_chunk((str(pdf_alias), canonical, str(snap_path), sha, [1], str(stage), [0], 1))
+    assert len(chunk_out) == 1
+    idx, page_dict, scan_rel, gen_assets = chunk_out[0]
+    assert idx == 0
+    assert scan_rel == "pages/p0001.jpg"
+    assert gen_assets == {}
+    reloaded = Page.from_dict(page_dict)
+    assert reloaded.source is not None
+    assert reloaded.source.pdf == canonical
+    assert reloaded.source.sha256 == sha
+    assert reloaded.source_name == "volume_p0001"
+
+    # Full convert() also handles the extensionless symlink cleanly and deletes the PDF mid-progress without breaking.
+    def remove_pdf_in_progress(_i, _p):
+        blob.unlink()
+
+    out = tmp_path / "out_sym"
+    res = conv.convert(pdf_alias, out, models=object(), progress=remove_pdf_in_progress)
+    assert res.searchable_pdf is not None and res.searchable_pdf.is_file()
+    assert res.pages[0].source is not None and res.pages[0].source.pdf == canonical
+
+
+def test_convert_dotdot_symlink_referenced_asset_manifest_edits_digital_verify_and_hardlink_dedup(
+    tmp_path: Path, monkeypatch
+):
+    import importlib
+    import json
+    import os
+
+    import pikepdf
+    import pytest
+    from pikepdf import Dictionary, Name
+    from PIL import Image
+
+    from waraqa.book.analyze import AnalyzedPage, _safe_asset_stem
+    from waraqa.book.convert import build_outputs, load_pages
+
+    conv = importlib.import_module("waraqa.book.convert")
+
+    def fake_analyze(models, name, image, source=None):
+        stem = _safe_asset_stem(name)
+        crop_name = f"{stem}_00_picture.png"
+        pg = Page(
+            name,
+            image.width,
+            image.height,
+            [Line((10, 10, 140, 40), f"نص {name}", f"نص {name}", Role.BODY, start=True)],
+            [0],
+            [],
+            [Asset("picture", (10, 50, 90, 110), crop_name, 0.9)],
+            source=source,
+        )
+        return AnalyzedPage(pg, {crop_name: Image.new("RGB", (24, 24), "teal")})
+
+    monkeypatch.setattr(conv, "analyze_page", fake_analyze)
+
+    # 1. Directory-symlink + '..' input path resolves via POSIX semantics and is never deleted during stale cleanup.
+    pdf1 = tmp_path / "p1.pdf"
+    pdf2 = tmp_path / "p2.pdf"
+    Image.new("RGB", (180, 220), "red").save(pdf1)
+    Image.new("RGB", (180, 220), "blue").save(pdf2)
+    out = tmp_path / "book_out"
+    conv.convert([pdf1, pdf2], out, models=object())
+    stale_scan = out / "pages" / "p0002.jpg"
+    assert stale_scan.is_file()
+    stale_scan_bytes = stale_scan.read_bytes()
+
+    # Decoy at lexical tmp_path/p0002.jpg vs real target via dir_link/../p0002.jpg -> out/pages/p0002.jpg.
+    decoy = tmp_path / "p0002.jpg"
+    Image.new("RGB", (50, 50), "yellow").save(decoy)
+    nested = out / "pages" / "nested"
+    nested.mkdir()
+    dir_link = tmp_path / "dir_link"
+    dir_link.symlink_to(nested)
+    via_dotdot = dir_link / ".." / "p0002.jpg"
+
+    res_dotdot = conv.convert(via_dotdot, out, models=object())
+    assert res_dotdot.pages[0].image_path == str(stale_scan.resolve())
+    assert stale_scan.is_file() and stale_scan.read_bytes() == stale_scan_bytes
+
+    # 1b. Dangling directory symlink + '..' (current -> library/deleted; current/../photo.png) must fail and keep book.
+    out_keep = tmp_path / "keep_book"
+    res_keep = conv.convert(pdf1, out_keep, models=object())
+    assert res_keep.searchable_pdf is not None and res_keep.searchable_pdf.is_file()
+    keep_pdf_bytes = res_keep.searchable_pdf.read_bytes()
+    keep_scan_bytes = (out_keep / "pages" / "p0001.jpg").read_bytes()
+    library = tmp_path / "library"
+    library.mkdir()
+    lib_photo = library / "photo.png"
+    Image.new("RGB", (80, 80), "green").save(lib_photo)
+    dangling_cur = tmp_path / "current"
+    dangling_cur.symlink_to(library / "deleted")
+    with pytest.raises(FileNotFoundError):
+        conv.convert(dangling_cur / ".." / "photo.png", out_keep, models=object())
+    assert res_keep.searchable_pdf.read_bytes() == keep_pdf_bytes
+    assert (out_keep / "pages" / "p0001.jpg").read_bytes() == keep_scan_bytes
+
+    # 2. Directly referenced symlinked asset target survives stale cleanup and subsequent rebuilds.
+    out_ref = tmp_path / "ref_asset_out"
+    conv.convert([pdf1, pdf2], out_ref, models=object())
+    loaded_ref = load_pages(out_ref)
+    crop2 = out_ref / "assets" / "p0002_00_picture.png"
+    assert crop2.is_file()
+    crop2_bytes = crop2.read_bytes()
+    cover_link = out_ref / "assets" / "cover.png"
+    cover_link.symlink_to(crop2.name)
+    loaded_ref[0].assets.append(Asset("picture", (100, 50, 150, 100), "cover.png", 1.0))
+
+    build_outputs([loaded_ref[0]], out_ref, "drop_p2_keep_cover")
+    assert crop2.is_file() and crop2.read_bytes() == crop2_bytes
+    assert cover_link.exists()
+    # Second rebuild continues to succeed with intact cover.png -> p0002_00_picture.png.
+    build_outputs(load_pages(out_ref), out_ref, "second_rebuild")
+    assert crop2.is_file() and crop2.read_bytes() == crop2_bytes
+
+    # 3. Manual edits to manifest.json (changed source_name or added custom metadata) are not overwritten on rebuild.
+    m_path = out_ref / "manifest.json"
+    orig_manifest_bytes = m_path.read_bytes()
+    edited_src_name = json.loads(orig_manifest_bytes.decode("utf-8"))
+    edited_src_name["pages"][0]["source_name"] = "manually_corrected_name"
+    m_path.write_text(json.dumps(edited_src_name, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    assert len(load_pages(out_ref)) == 1
+    with pytest.raises(ValueError, match="unowned or modified manifest"):
+        build_outputs(load_pages(out_ref), out_ref, "should_fail_name_edit")
+
+    edited_custom = json.loads(orig_manifest_bytes.decode("utf-8"))
+    edited_custom["custom_metadata"] = {"editor": "user"}
+    m_path.write_text(json.dumps(edited_custom, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="unowned or modified manifest"):
+        build_outputs(load_pages(out_ref), out_ref, "should_fail_custom_key")
+    m_path.write_bytes(orig_manifest_bytes)
+
+    # 4. Digital-only cached rebuild rejects replaced PDF contents while remaining offline-safe when PDF is absent.
+    digital_pdf = tmp_path / "digital.pdf"
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(220, 300))
+        p.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        p.Contents = doc.make_stream(
+            b"BT /F1 12 Tf 20 220 Td (Original digital book page with enough characters for has_text) Tj ET"
+        )
+        doc.save(digital_pdf)
+    out_dig = tmp_path / "digital_out"
+    res_dig = conv.convert(digital_pdf, out_dig, models=object())
+    assert res_dig.searchable_pdf is None
+    assert res_dig.pages[0].source is not None and res_dig.pages[0].source.has_text is True
+    loaded_dig = load_pages(out_dig)
+
+    with pikepdf.Pdf.new() as doc:
+        p = doc.add_blank_page(page_size=(220, 300))
+        p.Resources = Dictionary(
+            Font=Dictionary(F1=Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        )
+        p.Contents = doc.make_stream(
+            b"BT /F1 12 Tf 20 220 Td (Replaced digital book page with completely different content) Tj ET"
+        )
+        doc.save(digital_pdf)
+    with pytest.raises(ValueError, match="content changed"):
+        build_outputs(loaded_dig, out_dig, "replaced_digital")
+
+    # Deleting the digital PDF still allows offline cached rebuild.
+    digital_pdf.unlink()
+    res_dig_offline = build_outputs(loaded_dig, out_dig, "offline_digital")
+    assert res_dig_offline.searchable_pdf is None
+
+    # 5. Hard-linked PDF aliases deduplicate to a single snapshot in _snapshot_pdf_inputs.
+    hard_pdf = tmp_path / "p1_hard.pdf"
+    os.link(pdf1, hard_pdf)
+    snap_dir = tmp_path / "hard_snaps"
+    snap_dir.mkdir()
+    snaps = conv._snapshot_pdf_inputs([pdf1, hard_pdf], snap_dir)
+    assert snaps[str(pdf1.resolve())] == snaps[str(hard_pdf.resolve())]
+    assert len(list(snap_dir.iterdir())) == 1
+
+    # 6. Staged conversion succeeds even on filesystems lacking os.link and renameat2, while keeping destination checks.
+    import errno as errno_mod
+
+    import waraqa.book.searchable_pdf as sp_mod
+
+    out_no_atomic = tmp_path / "no_atomic_out"
+    monkeypatch.setattr(
+        sp_mod.os, "link", lambda _s, _d: (_ for _ in ()).throw(OSError(errno_mod.EOPNOTSUPP, "no link"))
+    )
+    monkeypatch.setattr(sp_mod, "_rename_noreplace", lambda _s, _d: False)
+    res_no_atomic = conv.convert(pdf1, out_no_atomic, models=object())
+    assert res_no_atomic.searchable_pdf is not None and res_no_atomic.searchable_pdf.is_file()
+    # Destination ownership check still rejects overwriting a user-edited searchable.pdf.
+    res_no_atomic.searchable_pdf.write_bytes(b"edited searchable")
+    with pytest.raises(ValueError, match="unowned or modified"):
+        conv.convert(pdf1, out_no_atomic, models=object())
+    assert res_no_atomic.searchable_pdf.read_bytes() == b"edited searchable"

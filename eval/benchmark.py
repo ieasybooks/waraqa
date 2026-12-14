@@ -246,8 +246,6 @@ def _resolve_prediction_index(pred_dir: Path) -> tuple[dict[str, Path], dict[str
             if page_id:
                 by_id[page_id] = pred_path
             _register_source(entry.get("source_name"), pred_path)
-            if entry.get("source_page") is None and entry.get("source_path"):
-                _register_source(Path(entry["source_path"]).stem, pred_path)
         return by_source, by_id, ambiguous, True
 
     pages_dir = pred_dir / "pages"
