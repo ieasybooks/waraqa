@@ -10202,3 +10202,110 @@ def test_two_column_adjacent_tables_with_minor_gutter_overhang_keep_reading_orde
                 plain, html, expected = _run(left_over, right_over, anchor_right, anchor_left, with_header)
                 assert plain == expected, (anchor_right, anchor_left, with_header, left_over, right_over, plain)
                 assert html == expected, (anchor_right, anchor_left, with_header, left_over, right_over, html)
+
+
+def test_paths_helpers_collision_index_and_benchmark_read_guards(tmp_path: Path):
+    import hashlib
+    import os
+
+    import pytest
+
+    from eval import benchmark
+    from waraqa.book._paths import (
+        _check_destination_file_type,
+        _check_regular_read_target,
+        _cleanup_empty_dirs,
+        _copy_and_hash_regular_file,
+        _file_sha256,
+        _InputProtectionIndex,
+        _mkdir_tracked,
+        _validate_safe_component,
+    )
+
+    real_file = tmp_path / "real.pdf"
+    payload = b"%PDF-1.4\nhello world\n"
+    real_file.write_bytes(payload)
+    expected_sha = hashlib.sha256(payload).hexdigest()
+    assert _file_sha256(real_file) == expected_sha
+
+    link1 = tmp_path / "hop1.pdf"
+    link2 = tmp_path / "hop2.pdf"
+    link1.symlink_to(real_file)
+    link2.symlink_to(link1)
+    hard = tmp_path / "hard.pdf"
+    os.link(real_file, hard)
+
+    # _file_sha256 refuses symlinks; _copy_and_hash_regular_file follows input symlinks safely.
+    with pytest.raises(ValueError, match="symlink"):
+        _file_sha256(link1)
+    snap = tmp_path / "snap.pdf"
+    assert _copy_and_hash_regular_file(link2, snap) == expected_sha
+    assert snap.read_bytes() == payload
+
+    # _InputProtectionIndex detects direct paths, symlink chains, targets, and hard links.
+    idx = _InputProtectionIndex([link2])
+    assert idx.colliding_source(link2) == link2
+    assert idx.colliding_source(link1) == link2
+    assert idx.colliding_source(real_file) == link2
+    assert idx.colliding_source(hard) == link2
+    assert idx.colliding_source(tmp_path / "other.pdf") is None
+
+    # Destination type & safe-component checks reject symlinks, directories, FIFOs, and traversal names.
+    with pytest.raises(ValueError, match="symlink"):
+        _check_destination_file_type(link1)
+    with pytest.raises(ValueError, match="non-regular"):
+        _check_destination_file_type(tmp_path)
+    for bad in ("", ".", "..", "a/b", "a\\b", "a\x00b"):
+        with pytest.raises(ValueError):
+            _validate_safe_component(bad)
+
+    fifo = tmp_path / "pipe.json"
+    os.mkfifo(fifo)
+    with pytest.raises(ValueError, match="non-regular"):
+        _check_regular_read_target(fifo)
+    with pytest.raises(ValueError, match="non-regular"):
+        _check_destination_file_type(fifo)
+    with pytest.raises(ValueError, match="non-regular"):
+        _file_sha256(fifo)
+
+    # Benchmark refuses FIFO or dangling symlink manifest and FIFO ground-truth files without blocking.
+    pred_dir = tmp_path / "pred"
+    pred_dir.mkdir()
+    os.mkfifo(pred_dir / "manifest.json")
+    truth_dir = tmp_path / "truth"
+    truth_dir.mkdir()
+    (truth_dir / "p0001.txt").write_text("ok\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="non-regular"):
+        benchmark.main(["pages", "--pred-dir", str(pred_dir), "--truth-dir", str(truth_dir)])
+    (pred_dir / "manifest.json").unlink()
+    (pred_dir / "manifest.json").symlink_to(tmp_path / "does_not_exist.json")
+    with pytest.raises(FileNotFoundError):
+        benchmark.main(["pages", "--pred-dir", str(pred_dir), "--truth-dir", str(truth_dir)])
+    (pred_dir / "manifest.json").unlink()
+    fifo_truth = tmp_path / "fifo_truth"
+    fifo_truth.mkdir()
+    os.mkfifo(fifo_truth / "p0001.txt")
+    with pytest.raises(ValueError, match="non-regular"):
+        benchmark.main(["pages", "--pred-dir", str(pred_dir), "--truth-dir", str(fifo_truth)])
+
+    # POSIX directory-symlink + '..' traversal resolves the real target (never collapsing '..' lexically first).
+    deep_parent = tmp_path / "real_root" / "sub"
+    deep_parent.mkdir(parents=True)
+    real_via_dotdot = tmp_path / "real_root" / "target.png"
+    real_via_dotdot.write_bytes(b"real")
+    decoy_lex = tmp_path / "target.png"
+    decoy_lex.write_bytes(b"decoy")
+    dir_link = tmp_path / "dir_link"
+    dir_link.symlink_to(deep_parent)
+    traversed = dir_link / ".." / "target.png"
+    idx_dotdot = _InputProtectionIndex([traversed])
+    assert idx_dotdot.colliding_source(real_via_dotdot) == traversed
+    assert idx_dotdot.colliding_source(dir_link) == traversed
+    assert idx_dotdot.colliding_source(decoy_lex) is None
+
+    # Tracked mkdir + rollback removes only newly created empty dirs.
+    nested = tmp_path / "new_a" / "new_b"
+    created = _mkdir_tracked(nested)
+    assert created == [tmp_path / "new_a", nested]
+    _cleanup_empty_dirs(created)
+    assert not (tmp_path / "new_a").exists()

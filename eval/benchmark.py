@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from collections import Counter
@@ -26,6 +27,7 @@ from pathlib import Path
 from PIL import Image
 
 from waraqa.alphabet import base_text, normalize_label, strip_diacritics
+from waraqa.book._paths import _check_regular_read_target
 from waraqa.book.geometry import iou
 from waraqa.book.layout_detector import LayoutDetector
 from waraqa.ocr import Waraqa
@@ -227,8 +229,14 @@ def _resolve_prediction_index(pred_dir: Path) -> tuple[dict[str, Path], dict[str
             by_source[key] = path
 
     manifest_path = pred_dir / "manifest.json"
-    if manifest_path.exists():
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_present = True
+    try:
+        os.lstat(manifest_path)
+    except FileNotFoundError:
+        manifest_present = False
+    if manifest_present:
+        _check_regular_read_target(manifest_path)
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
         for entry in manifest.get("pages", []):
             rel = entry.get("file") or (f"pages/{entry['id']}.json" if entry.get("id") else None)
             if not rel:
@@ -245,6 +253,7 @@ def _resolve_prediction_index(pred_dir: Path) -> tuple[dict[str, Path], dict[str
     pages_dir = pred_dir / "pages"
     if pages_dir.is_dir():
         for pred_path in sorted(pages_dir.glob("*.json")):
+            _check_regular_read_target(pred_path)
             by_id[pred_path.stem] = pred_path
             try:
                 data = json.loads(pred_path.read_text(encoding="utf-8"))
@@ -283,6 +292,7 @@ def cmd_pages(args: argparse.Namespace) -> int:
     duplicate_reuse: list[str] = []
     used_preds: dict[tuple[int, int] | Path, str] = {}
     for truth_file in truth_files:
+        _check_regular_read_target(truth_file)
         stem = truth_file.stem
         if use_source_ns and stem in ambiguous:
             ambiguous_hits.append(stem)
@@ -293,11 +303,8 @@ def cmd_pages(args: argparse.Namespace) -> int:
         if pred_json is None or not pred_json.exists():
             missing.append(stem)
             continue
-        try:
-            st = pred_json.stat()
-            pred_key: tuple[int, int] | Path = (st.st_dev, st.st_ino)
-        except OSError:
-            pred_key = pred_json.resolve(strict=False)
+        st = _check_regular_read_target(pred_json)
+        pred_key: tuple[int, int] | Path = (st.st_dev, st.st_ino)
         if pred_key in used_preds:
             duplicate_reuse.append(f"{stem} (duplicates {used_preds[pred_key]} -> {pred_json.name})")
             continue
