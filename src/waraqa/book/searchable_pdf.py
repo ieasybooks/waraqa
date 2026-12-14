@@ -3,19 +3,33 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import errno
 import io
 import math
+import os
 import struct
+import sys
 import tempfile
 import unicodedata
-from collections.abc import Callable, Sequence
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import pikepdf
 from pikepdf import Array, ContentStreamInstruction, Dictionary, Name, Operator, Stream
 from PIL import Image
 
+from ._paths import (
+    _check_destination_file_type,
+    _check_regular_read_target,
+    _cleanup_empty_dirs,
+    _copy_and_hash_regular_file,
+    _InputProtectionIndex,
+    _missing_ancestors,
+    _mkdir_tracked,
+    _protected_input_paths,
+    _validate_dir_ancestors,
+)
 from .page import Page, Source, _GlyphSlot
 
 _GlyphSlotInput = _GlyphSlot | tuple[str, float, float]
@@ -63,20 +77,92 @@ class _UnsafeMixedTextBlock(Exception):
     """Raised when stripping invisible text would shift a subsequent visible text-showing op."""
 
 
-def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str | Path) -> int:
+def _rename_noreplace(src: Path, dst: Path) -> bool:
+    """Atomically rename ``src`` to ``dst`` without overwriting on Linux (returns False if unsupported)."""
+    if sys.platform != "linux":
+        return False
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        fn = libc.renameat2
+    except (OSError, AttributeError):
+        return False
+    fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    fn.restype = ctypes.c_int
+    ctypes.set_errno(0)
+    if fn(-100, os.fsencode(src), -100, os.fsencode(dst), 1) == 0:
+        return True
+    err = ctypes.get_errno()
+    if err == errno.EEXIST:
+        raise FileExistsError(err, os.strerror(err), str(dst))
+    if err in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP, errno.ENOTSUP):
+        return False
+    raise OSError(err, os.strerror(err), str(dst))
+
+
+def _publish_exclusive(tmp_path: Path, out_path: Path) -> None:
+    """Publish ``tmp_path`` to ``out_path`` atomically without overwriting existing files."""
+    try:
+        os.link(tmp_path, out_path)
+    except FileExistsError:
+        raise
+    except OSError as exc:
+        if _rename_noreplace(tmp_path, out_path):
+            return
+        raise OSError(
+            exc.errno,
+            f"cannot atomically publish {out_path} with overwrite=False on this filesystem "
+            f"(pass overwrite=True to allow replacement): {exc.strerror}",
+            str(out_path),
+        ) from exc
+    with contextlib.suppress(OSError):
+        tmp_path.unlink()
+
+
+def write_searchable_pdf(
+    pages: Sequence[Page],
+    image_dir: str | Path,
+    path: str | Path,
+    *,
+    overwrite: bool = False,
+    _verified_snapshots: Mapping[str, tuple[Path, str]] | None = None,
+) -> int:
     """Build a searchable PDF preserving every PDF page in order.
 
     - Pages with ``source.has_text == True`` are copied unchanged (never omitted).
     - Scanned pages strip only prior invisible OCR text (``3 Tr``), preserving visible text overlays.
     - Auto-rotated pages (``page.rotation in (90, 270)``) transform OCR boxes and text orientation
       back into the original PDF page's coordinate system.
+    - Refuses to overwrite existing files unless ``overwrite=True`` (and never overwrites current inputs,
+      symlinks, directories, or special files).
     """
     if not any(p.source is not None and not p.source.has_text for p in pages):
         return 0
 
+    raw_out = Path(path)
+    parent = _validate_dir_ancestors(raw_out.parent)
+    if raw_out.name in ("", ".", ".."):
+        raise ValueError(f"invalid output PDF path: {raw_out}")
+    out_path = parent / raw_out.name
+    existing = _check_destination_file_type(out_path)
+
+    input_paths = _protected_input_paths(pages)
+    if input_paths:
+        protected_index = _InputProtectionIndex(input_paths)
+        if (colliding := protected_index.colliding_source(out_path)) is not None:
+            raise ValueError(f"refusing to overwrite input source {colliding}: {raw_out}")
+        for ancestor in _missing_ancestors(parent):
+            if (colliding := protected_index.colliding_source(ancestor)) is not None:
+                raise ValueError(f"refusing to create directory colliding with input {colliding}: {ancestor}")
+
+    if existing is not None and not overwrite:
+        raise FileExistsError(f"refusing to overwrite existing file {out_path}; pass overwrite=True to replace it")
+
     out = pikepdf.Pdf.new()
     keep_open: list[pikepdf.Pdf] = []
     originals: dict[str, pikepdf.Pdf] = {}
+    resolved_snaps: dict[str, tuple[str, str]] = {}
+    snaps_by_file_id: dict[tuple[int, int], tuple[str, str]] = {}
+    snap_dir: tempfile.TemporaryDirectory[str] | None = None
     ckpt_dir: tempfile.TemporaryDirectory[str] | None = None
     prev_ckpt: Path | None = None
     ckpt_seq = 0
@@ -87,7 +173,38 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
             src = page.source
             if src is None:
                 continue
-            if src.pdf not in originals:
+            cached = resolved_snaps.get(src.pdf)
+            if cached is None and _verified_snapshots is not None and src.pdf in _verified_snapshots:
+                snap_p, actual_sha = _verified_snapshots[src.pdf]
+                cached = (str(snap_p), actual_sha)
+                resolved_snaps[src.pdf] = cached
+            if cached is None:
+                src_path = Path(src.pdf)
+                st = _check_regular_read_target(src_path)
+                pdf_key = str(src_path.resolve(strict=True))
+                cached = resolved_snaps.get(pdf_key)
+                if cached is None and _verified_snapshots is not None and pdf_key in _verified_snapshots:
+                    snap_p, actual_sha = _verified_snapshots[pdf_key]
+                    cached = (str(snap_p), actual_sha)
+                if cached is None:
+                    fid = (st.st_dev, st.st_ino)
+                    cached = snaps_by_file_id.get(fid)
+                    if cached is None:
+                        if snap_dir is None:
+                            snap_dir = tempfile.TemporaryDirectory(prefix=".waraqa-pdfsrc-")
+                        snap_file = Path(snap_dir.name) / f"src_{len(snaps_by_file_id)}.pdf"
+                        actual_sha = _copy_and_hash_regular_file(src_path, snap_file)
+                        cached = (str(snap_file), actual_sha)
+                        snaps_by_file_id[fid] = cached
+                resolved_snaps[pdf_key] = cached
+                resolved_snaps[src.pdf] = cached
+            src_pdf, actual_sha = cached
+            if src.sha256 is not None and actual_sha != src.sha256:
+                raise ValueError(
+                    f"PDF source {src.pdf!r} content changed (expected SHA-256 {src.sha256}, got {actual_sha})"
+                )
+
+            if src_pdf not in originals:
                 if len(originals) >= MAX_OPEN_SOURCE_PDFS:
                     if ckpt_dir is None:
                         ckpt_dir = tempfile.TemporaryDirectory(prefix="waraqa-pdf-ckpt-")
@@ -107,15 +224,15 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
                     prev_ckpt = next_ckpt
                     out = pikepdf.Pdf.open(next_ckpt)
                     font = None
-                originals[src.pdf] = pikepdf.Pdf.open(src.pdf)
+                originals[src_pdf] = pikepdf.Pdf.open(src_pdf)
             if src.has_text:
-                out.pages.append(originals[src.pdf].pages[src.index])
+                out.pages.append(originals[src_pdf].pages[src.index])
                 written += 1
                 continue
 
-            rasterized = not _copy_without_invisible_text(out, originals[src.pdf].pages[src.index])
+            rasterized = not _copy_without_invisible_text(out, originals[src_pdf].pages[src.index])
             if rasterized:
-                _append_raster_page(out, page, image_dir, src)
+                _append_raster_page(out, page, image_dir, src, src_pdf=src_pdf)
 
             pdf_page = out.pages[-1]
             vb = _visible_box(pdf_page)
@@ -131,11 +248,11 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
                 ]
             ] = []
             if rasterized:
-                native_runs, existing_visible = _visible_text_runs_for_raster(src.pdf, src.index)
+                native_runs, existing_visible = _visible_text_runs_for_raster(src_pdf, src.index)
             else:
-                existing_visible = _visible_text_boxes(src.pdf, src.index)
+                existing_visible = _visible_text_boxes(src_pdf, src.index)
             if existing_visible:
-                gap_ink_checker = _make_gap_ink_checker(src.pdf, src.index, vb, pdf_rot)
+                gap_ink_checker = _make_gap_ink_checker(src_pdf, src.index, vb, pdf_rot)
                 native_spans: list[tuple[tuple[float, float, float, float], str]] | None = None
                 filtered_runs: list[tuple[list[float], str]] = []
                 for box, full_box, text in runs_with_full:
@@ -150,7 +267,7 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
                     ):
                         continue
                     if native_spans is None:
-                        src_native = native_runs if rasterized else _visible_text_runs_for_raster(src.pdf, src.index)[0]
+                        src_native = native_runs if rasterized else _visible_text_runs_for_raster(src_pdf, src.index)[0]
                         native_spans = [
                             (_run_user_box(n_box, vb, 0, pdf_rot), n_text)
                             for n_box, n_text, _basis, _slots in src_native
@@ -183,7 +300,25 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
             written += 1
 
         if written:
-            out.save(path)
+            created_dirs: list[Path] = []
+            try:
+                created_dirs.extend(_mkdir_tracked(parent))
+                fd, tmp_name = tempfile.mkstemp(dir=parent, prefix=f".{out_path.name}.", suffix=".tmp")
+                os.close(fd)
+                tmp_path = Path(tmp_name)
+                try:
+                    out.save(tmp_path)
+                    if overwrite:
+                        os.replace(tmp_path, out_path)
+                    else:
+                        _publish_exclusive(tmp_path, out_path)
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        tmp_path.unlink()
+                    raise
+            except BaseException:
+                _cleanup_empty_dirs(created_dirs)
+                raise
     finally:
         for doc in originals.values():
             doc.close()
@@ -192,14 +327,16 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
         out.close()
         if ckpt_dir is not None:
             ckpt_dir.cleanup()
+        if snap_dir is not None:
+            snap_dir.cleanup()
     return written
 
 
-def _raster_page_image(page: Page, image_dir: str | Path, src: Source) -> Image.Image:
+def _raster_page_image(page: Page, image_dir: str | Path, src: Source, *, src_pdf: str | None = None) -> Image.Image:
     """Render the current source PDF page directly so stale JPEGs in ``image_dir`` can never bleed across runs."""
     import pypdfium2 as pdfium
 
-    doc = pdfium.PdfDocument(src.pdf)
+    doc = pdfium.PdfDocument(src_pdf if src_pdf is not None else src.pdf)
     try:
         img = doc[src.index].render(scale=src.scale).to_pil()
     finally:
@@ -218,11 +355,18 @@ STREAM_PRIVATE_KEYS = {
 }
 
 
-def _append_raster_page(out: pikepdf.Pdf, page: Page, image_dir: str | Path, src: Source) -> None:
+def _append_raster_page(
+    out: pikepdf.Pdf,
+    page: Page,
+    image_dir: str | Path,
+    src: Source,
+    *,
+    src_pdf: str | None = None,
+) -> None:
     """Embed a rasterized render of ``src`` onto a page with exact source view dimensions."""
     import pypdfium2 as pdfium
 
-    doc = pdfium.PdfDocument(src.pdf)
+    doc = pdfium.PdfDocument(src_pdf if src_pdf is not None else src.pdf)
     try:
         pdf_page = doc[src.index]
         width, height = pdf_page.get_size()

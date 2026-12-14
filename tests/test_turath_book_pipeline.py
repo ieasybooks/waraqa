@@ -10404,3 +10404,223 @@ def test_versioned_page_schema_immutable_source_and_pdf_sha256_capture(tmp_path:
         Page.from_dict({**rec, "schema_version": True})
     with pytest.raises(ValueError, match="sha256"):
         Page.from_dict({**rec, "source": {**rec["source"], "sha256": "not-a-digest"}})
+
+
+def test_standalone_searchable_pdf_verifies_sha256_snapshots_and_guards_destinations(tmp_path: Path):
+    import os
+
+    import pytest
+    from PIL import Image
+
+    from waraqa.book.page import Source
+    from waraqa.book.searchable_pdf import write_searchable_pdf
+    from waraqa.book.source import iter_pages
+
+    src_pdf = tmp_path / "book.pdf"
+    Image.new("RGB", (200, 300), "red").save(src_pdf)
+    orig_bytes = src_pdf.read_bytes()
+    item = next(iter_pages(src_pdf))
+    assert item.source is not None and item.source.sha256 is not None
+
+    img_input = tmp_path / "cover.png"
+    Image.new("L", (100, 100), 255).save(img_input)
+    pg_pdf = Page(
+        "p0001",
+        item.image.width,
+        item.image.height,
+        [Line((10, 10, 120, 40), "SCAN", "SCAN", Role.BODY)],
+        [0],
+        [],
+        [],
+        source=item.source,
+    )
+    pg_img = Page(
+        "p0002",
+        100,
+        100,
+        [Line((5, 5, 50, 20), "IMG", "IMG", Role.BODY)],
+        [0],
+        [],
+        [],
+        image_path=str(img_input.resolve()),
+    )
+
+    # Refuse overwriting current input PDF, hard link to input PDF, standalone image input, symlinks, or FIFOs.
+    hard_pdf = tmp_path / "hard.pdf"
+    os.link(src_pdf, hard_pdf)
+    sym_out = tmp_path / "link_out.pdf"
+    sym_out.symlink_to(tmp_path / "target.pdf")
+    fifo_out = tmp_path / "fifo_out.pdf"
+    os.mkfifo(fifo_out)
+
+    for bad_dst in (src_pdf, hard_pdf, img_input, sym_out, fifo_out):
+        with pytest.raises(ValueError):
+            write_searchable_pdf([pg_pdf, pg_img], tmp_path, bad_dst)
+    assert src_pdf.read_bytes() == orig_bytes
+
+    # Normal write succeeds into a fresh nested path, then refuses overwrite unless overwrite=True.
+    out_pdf = tmp_path / "nested" / "searchable.pdf"
+    assert write_searchable_pdf([pg_pdf, pg_img], tmp_path, out_pdf) == 1
+    assert out_pdf.is_file()
+    out_pdf.write_bytes(b"user edited pdf")
+    with pytest.raises(FileExistsError, match="overwrite=True"):
+        write_searchable_pdf([pg_pdf, pg_img], tmp_path, out_pdf)
+    assert out_pdf.read_bytes() == b"user edited pdf"
+    assert write_searchable_pdf([pg_pdf, pg_img], tmp_path, out_pdf, overwrite=True) == 1
+    assert out_pdf.read_bytes() != b"user edited pdf"
+    # Even with overwrite=True, current inputs and symlinks are never overwritten.
+    with pytest.raises(ValueError, match="input source"):
+        write_searchable_pdf([pg_pdf], tmp_path, src_pdf, overwrite=True)
+    with pytest.raises(ValueError, match="symlink"):
+        write_searchable_pdf([pg_pdf], tmp_path, sym_out, overwrite=True)
+
+    # Hard-linked PDF aliases deduplicate to a single snapshot during standalone export.
+    import waraqa.book.searchable_pdf as sp_mod
+
+    orig_copy = sp_mod._copy_and_hash_regular_file
+    copy_calls = {"n": 0}
+
+    def counted_copy(src, dst):
+        copy_calls["n"] += 1
+        return orig_copy(src, dst)
+
+    pg_hard = Page(
+        "p0003",
+        item.image.width,
+        item.image.height,
+        [Line((10, 10, 120, 40), "HARD", "HARD", Role.BODY)],
+        [0],
+        [],
+        [],
+        source=Source(str(hard_pdf), 0, item.source.scale, False, True, sha256=item.source.sha256),
+    )
+    old_fn = sp_mod._copy_and_hash_regular_file
+    sp_mod._copy_and_hash_regular_file = counted_copy
+    try:
+        assert write_searchable_pdf([pg_pdf, pg_hard], tmp_path, tmp_path / "dedup_hard.pdf") == 2
+    finally:
+        sp_mod._copy_and_hash_regular_file = old_fn
+    assert copy_calls["n"] == 1
+
+    # Without hard-link support on Linux, concurrent overwrite=False processes publish atomically via renameat2
+    # with 0600 mode, and never overwrite or delete a concurrent overwrite=True replacement.
+    import errno as errno_mod
+    import stat as stat_mod
+    import subprocess
+    import sys
+
+    orig_link = sp_mod.os.link
+    orig_rename = sp_mod._rename_noreplace
+    if sys.platform == "linux":
+        worker_code = (
+            "import errno, os, sys, time\n"
+            "from pathlib import Path\n"
+            "import waraqa.book.searchable_pdf as sp\n"
+            "from waraqa.book.page import Line, Page, Role, Source\n"
+            "src_pdf, dst_pdf, ready_dir, idx, sha = sys.argv[1:6]\n"
+            "def no_hardlink(_s, _d):\n"
+            "    Path(ready_dir, f'ready_{idx}').write_text('1')\n"
+            "    deadline = time.monotonic() + 10.0\n"
+            "    while not (Path(ready_dir, 'ready_0').exists() and Path(ready_dir, 'ready_1').exists()):\n"
+            "        if time.monotonic() > deadline:\n"
+            "            break\n"
+            "        time.sleep(0.001)\n"
+            "    raise OSError(errno.EOPNOTSUPP, 'hard links unsupported')\n"
+            "sp.os.link = no_hardlink\n"
+            "pg = Page('p1', 200, 300, [Line((10, 10, 120, 40), f'W{idx}', f'W{idx}', Role.BODY)],\n"
+            "          [0], [], [], source=Source(src_pdf, 0, 1.0, False, True, sha256=sha))\n"
+            "try:\n"
+            "    assert sp.write_searchable_pdf([pg], Path(src_pdf).parent, dst_pdf, overwrite=False) == 1\n"
+            "    sys.exit(0)\n"
+            "except FileExistsError:\n"
+            "    sys.exit(2)\n"
+        )
+        for trial in range(4):
+            race_dst = tmp_path / f"race_{trial}.pdf"
+            ready_dir = tmp_path / f"ready_{trial}"
+            ready_dir.mkdir()
+            procs = [
+                subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-c",
+                        worker_code,
+                        str(src_pdf),
+                        str(race_dst),
+                        str(ready_dir),
+                        str(i),
+                        item.source.sha256,
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                for i in range(2)
+            ]
+            rcs = []
+            for proc in procs:
+                _out, err = proc.communicate(timeout=30)
+                assert proc.returncode in (0, 2), err
+                rcs.append(proc.returncode)
+            assert sorted(rcs) == [0, 2], rcs
+            assert race_dst.is_file() and race_dst.stat().st_size > 0
+            assert stat_mod.S_IMODE(race_dst.stat().st_mode) == 0o600
+
+        replaced_dst = tmp_path / "replace_race.pdf"
+        writer_b_bytes: dict[str, bytes] = {}
+
+        def link_fail_after_writer_b(_s, _d):
+            sp_mod.os.link = orig_link
+            assert write_searchable_pdf([pg_pdf], tmp_path, replaced_dst, overwrite=True) == 1
+            writer_b_bytes["data"] = replaced_dst.read_bytes()
+            raise OSError(errno_mod.EOPNOTSUPP, "hard links unsupported")
+
+        sp_mod.os.link = link_fail_after_writer_b
+        try:
+            with pytest.raises(FileExistsError):
+                write_searchable_pdf([pg_pdf], tmp_path, replaced_dst, overwrite=False)
+        finally:
+            sp_mod.os.link = orig_link
+        assert replaced_dst.is_file() and replaced_dst.read_bytes() == writer_b_bytes["data"]
+        assert not list(tmp_path.glob(f".{replaced_dst.name}.*.tmp"))
+
+    # When neither os.link nor renameat2(RENAME_NOREPLACE) is supported, fail safely without creating dst.
+    unsupported_dst = tmp_path / "unsupported_fs.pdf"
+
+    def no_hardlink_local(_s, _d):
+        raise OSError(errno_mod.EOPNOTSUPP, "hard links unsupported")
+
+    sp_mod.os.link = no_hardlink_local
+    sp_mod._rename_noreplace = lambda _s, _d: False
+    try:
+        with pytest.raises(OSError, match="overwrite=True"):
+            write_searchable_pdf([pg_pdf], tmp_path, unsupported_dst, overwrite=False)
+    finally:
+        sp_mod.os.link = orig_link
+        sp_mod._rename_noreplace = orig_rename
+    assert not unsupported_dst.exists()
+    assert not list(tmp_path.glob(f".{unsupported_dst.name}.*.tmp"))
+
+    # Dangling parent symlink with '..' is never resolved past the broken symlink even if target is cached.
+    dangling_parent = tmp_path / "broken_dir"
+    dangling_parent.symlink_to(tmp_path / "deleted_sub")
+    pg_dangling = Page(
+        "p0004",
+        item.image.width,
+        item.image.height,
+        [Line((10, 10, 120, 40), "BROKEN", "BROKEN", Role.BODY)],
+        [0],
+        [],
+        [],
+        source=Source(str(dangling_parent / ".." / src_pdf.name), 0, item.source.scale, False, True),
+    )
+    with pytest.raises(FileNotFoundError):
+        write_searchable_pdf([pg_pdf, pg_dangling], tmp_path, tmp_path / "should_not_exist.pdf")
+    assert not (tmp_path / "should_not_exist.pdf").exists()
+
+    # Replacing source PDF content on disk is rejected by SHA-256 verification and leaves no stray dirs.
+    Image.new("RGB", (200, 300), "blue").save(src_pdf)
+    bad_nested = tmp_path / "fresh_fail" / "searchable.pdf"
+    with pytest.raises(ValueError, match="content changed"):
+        write_searchable_pdf([pg_pdf], tmp_path, bad_nested)
+    assert not bad_nested.parent.exists()
