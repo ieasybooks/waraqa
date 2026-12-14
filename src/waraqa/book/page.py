@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from ._paths import _is_valid_sha256_hex
 from .geometry import contains_center
 from .roles import OUT_OF_FLOW, Role
 
+SCHEMA_VERSION = 1
 _GlyphSlot = tuple[str, float, float, float, float]
 
 
@@ -812,15 +815,48 @@ class Asset:
     text: bool = False  # picture made mostly of text lines (chart of labelled boxes)
 
 
-@dataclass
+@dataclass(frozen=True)
 class Source:
-    """Where a page came from (PDF pages only)."""
+    """Immutable PDF page metadata needed to build ``searchable.pdf``."""
 
     pdf: str
     index: int  # 0-based page index in the PDF
     scale: float  # pixels per PDF point of the rendered image
-    has_text: bool  # the PDF page already carries real text (no text layer needed)
-    scan: bool  # the page is one big image
+    has_text: bool = False  # the PDF page already carries real text (no text layer needed)
+    scan: bool = False  # the page is one big image
+    sha256: str | None = None  # SHA-256 hex digest of the source PDF bytes
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "pdf": self.pdf,
+            "sha256": self.sha256,
+            "index": self.index,
+            "scale": self.scale,
+            "has_text": self.has_text,
+            "scan": self.scan,
+        }
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> Source:
+        if not isinstance(d, Mapping):
+            raise ValueError("source must be a JSON object")
+        pdf = d.get("pdf")
+        if not isinstance(pdf, str) or not pdf or "\x00" in pdf:
+            raise ValueError("source.pdf must be a non-empty string")
+        sha256 = d.get("sha256")
+        if sha256 is not None and not _is_valid_sha256_hex(sha256):
+            raise ValueError("source.sha256 must be a 64-character lowercase hex SHA-256 digest or null")
+        index = d.get("index")
+        if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+            raise ValueError("source.index must be a non-negative integer")
+        scale = d.get("scale")
+        if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not math.isfinite(scale) or scale <= 0:
+            raise ValueError("source.scale must be a positive finite number")
+        has_text = d.get("has_text", False)
+        scan = d.get("scan", False)
+        if not isinstance(has_text, bool) or not isinstance(scan, bool):
+            raise ValueError("source.has_text and source.scan must be booleans")
+        return cls(pdf=pdf, index=index, scale=float(scale), has_text=has_text, scan=scan, sha256=sha256)
 
 
 @dataclass
@@ -836,7 +872,16 @@ class Page:
     entries: list[tuple[int, int]] = field(default_factory=list)  # contents rows: (title, page number)
     rotation: int = 0  # CCW degrees applied by auto-orientation (0, 90, or 270)
     source_name: str | None = None  # original input stem or PDF page label preserved separately from artifact ID
-    source_path: str | None = None  # original input file path (standalone images and PDFs)
+    image_path: str | None = None  # canonical path for standalone image pages (None for PDF/synthetic pages)
+
+    def __post_init__(self) -> None:
+        if self.source is not None and self.image_path is not None:
+            raise ValueError("Page cannot set both source and image_path")
+
+    @property
+    def source_path(self) -> str | None:
+        """Canonical source file path derived from ``source.pdf`` or ``image_path``."""
+        return self.source.pdf if self.source is not None else self.image_path
 
     def in_order(self) -> list[Line]:
         order = self.order if self.order else list(range(len(self.lines)))
@@ -1216,21 +1261,76 @@ class Page:
         d = asdict(self)
         for line in d["lines"]:
             line["role"] = str(line["role"])
-        return d
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "name": d["name"],
+            "width": d["width"],
+            "height": d["height"],
+            "lines": d["lines"],
+            "order": d["order"],
+            "pairs": [list(p) for p in self.pairs],
+            "assets": d["assets"],
+            "entries": [list(e) for e in self.entries],
+            "rotation": d["rotation"],
+            "source_name": d["source_name"],
+            "image_path": d["image_path"],
+            "source": self.source.to_dict() if self.source is not None else None,
+        }
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> Page:
+    def from_dict(cls, d: Mapping[str, Any]) -> Page:
+        if not isinstance(d, Mapping):
+            raise ValueError("page record must be a JSON object")
+        version = d.get("schema_version")
+        if type(version) is not int or version != SCHEMA_VERSION:
+            raise ValueError(
+                f"unsupported page schema_version {version!r} (expected {SCHEMA_VERSION}); "
+                "regenerate into a fresh output directory"
+            )
+        name = d.get("name")
+        if not isinstance(name, str) or not name or "\x00" in name:
+            raise ValueError("page.name must be a non-empty string")
+        width = d.get("width")
+        height = d.get("height")
+        if isinstance(width, bool) or not isinstance(width, int) or width <= 0:
+            raise ValueError("page.width must be a positive integer")
+        if isinstance(height, bool) or not isinstance(height, int) or height <= 0:
+            raise ValueError("page.height must be a positive integer")
+        rotation = d.get("rotation", 0)
+        if isinstance(rotation, bool) or not isinstance(rotation, int) or rotation not in (0, 90, 180, 270):
+            raise ValueError("page.rotation must be one of 0, 90, 180, 270")
+        source_name = d.get("source_name")
+        if source_name is not None and (not isinstance(source_name, str) or "\x00" in source_name):
+            raise ValueError("page.source_name must be a string or null")
+        image_path = d.get("image_path")
+        if image_path is not None and (not isinstance(image_path, str) or not image_path or "\x00" in image_path):
+            raise ValueError("page.image_path must be a non-empty string or null")
+        raw_source = d.get("source")
+        source = Source.from_dict(raw_source) if raw_source is not None else None
+        raw_lines = d.get("lines")
+        raw_order = d.get("order")
+        raw_pairs = d.get("pairs")
+        raw_assets = d.get("assets")
+        raw_entries = d.get("entries", [])
+        if (
+            not isinstance(raw_lines, list)
+            or not isinstance(raw_order, list)
+            or not isinstance(raw_pairs, list)
+            or not isinstance(raw_assets, list)
+            or not isinstance(raw_entries, list)
+        ):
+            raise ValueError("page lines, order, pairs, assets, and entries must be lists")
         return cls(
-            name=d["name"],
-            width=d["width"],
-            height=d["height"],
-            lines=[Line(**{**x, "box": tuple(x["box"]), "role": Role(x["role"])}) for x in d["lines"]],
-            order=list(d["order"]),
-            pairs=[tuple(p) for p in d["pairs"]],  # type: ignore[misc]
-            assets=[Asset(**{**a, "box": tuple(a["box"])}) for a in d["assets"]],
-            source=Source(**d["source"]) if d.get("source") else None,
-            entries=[tuple(e) for e in d.get("entries", [])],  # type: ignore[misc]
-            rotation=int(d.get("rotation", 0)),
-            source_name=d.get("source_name"),
-            source_path=d.get("source_path"),
+            name=name,
+            width=width,
+            height=height,
+            lines=[Line(**{**x, "box": tuple(x["box"]), "role": Role(x["role"])}) for x in raw_lines],
+            order=list(raw_order),
+            pairs=[tuple(p) for p in raw_pairs],  # type: ignore[misc]
+            assets=[Asset(**{**a, "box": tuple(a["box"])}) for a in raw_assets],
+            source=source,
+            entries=[tuple(e) for e in raw_entries],  # type: ignore[misc]
+            rotation=rotation,
+            source_name=source_name,
+            image_path=image_path,
         )

@@ -1975,7 +1975,7 @@ def test_benchmark_pages_isolates_source_vs_artifact_namespaces_and_rejects_dupl
             [],
             [],
             source_name="p0000",
-            source_path=str(tmp_path / "p0000.png"),
+            image_path=str(tmp_path / "p0000.png"),
         ),
         Page(
             "p0002",
@@ -1986,7 +1986,7 @@ def test_benchmark_pages_isolates_source_vs_artifact_namespaces_and_rejects_dupl
             [],
             [],
             source_name="p0001",
-            source_path=str(tmp_path / "p0001.png"),
+            image_path=str(tmp_path / "p0001.png"),
         ),
     ]
     out_dir = tmp_path / "out"
@@ -2020,7 +2020,7 @@ def test_benchmark_pages_isolates_source_vs_artifact_namespaces_and_rejects_dupl
             [],
             [],
             source_name="alias_a",
-            source_path=str(tmp_path / "alias_b.png"),
+            image_path=str(tmp_path / "alias_b.png"),
         )
     ]
     out_alias = tmp_path / "out_alias"
@@ -2244,8 +2244,9 @@ def test_form_xobject_ctm_transforms_child_bounds_for_scans_and_visible_text(tmp
         p.Contents = doc.make_stream(b"q 1 0 0 1 100 400 cm /Fm Do Q")
         doc.save(shift_pdf)
 
-    src_shift = list(iter_pages(shift_pdf))[0].source
-    src_shift.scale = 1.0
+    from dataclasses import replace
+
+    src_shift = replace(list(iter_pages(shift_pdf))[0].source, scale=1.0)
     out_shift = tmp_path / "shift_out.pdf"
     pg = Page(
         "p0001",
@@ -2319,11 +2320,13 @@ def test_zero_opacity_text_counts_as_invisible_and_is_stripped(tmp_path: Path):
         )
         doc.save(alpha_pdf)
 
+    from dataclasses import replace
+
     src = list(iter_pages(alpha_pdf))[0].source
     assert src.has_text is False
     assert _visible_text_boxes(str(alpha_pdf), 0) == []
 
-    src.scale = 1.0
+    src = replace(src, scale=1.0)
     out_pdf = tmp_path / "alpha_out.pdf"
     pg = Page("p0001", 400, 600, [Line((10, 130, 295, 154), "NEWSCAN", "NEWSCAN")], [0], [], [], source=src)
     assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
@@ -2357,8 +2360,9 @@ def test_nested_form_xobject_inherits_parent_resources_for_stripping(tmp_path: P
         p.Contents = doc.make_stream(b"q 3 Tr /Outer Do Q")
         doc.save(inherit_pdf)
 
-    src = list(iter_pages(inherit_pdf))[0].source
-    src.scale = 1.0
+    from dataclasses import replace
+
+    src = replace(list(iter_pages(inherit_pdf))[0].source, scale=1.0)
     out_pdf = tmp_path / "inherit_out.pdf"
     pg = Page("p0001", 400, 600, [Line((9, 530, 95, 554), "SCAN", "SCAN")], [0], [], [], source=src)
     assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
@@ -2592,10 +2596,20 @@ def test_clipping_text_rendering_modes_are_preserved_without_corrupting_artwork(
             )
             doc.save(src_pdf)
 
+        from dataclasses import replace
+
         item = next(iter_pages(src_pdf))
         assert item.source is not None
-        item.source.scale = 1.0
-        pg = Page("p1", 400, 600, [Line((20, 130, 380, 155), "FRESH", "FRESH")], [0], [], [], source=item.source)
+        pg = Page(
+            "p1",
+            400,
+            600,
+            [Line((20, 130, 380, 155), "FRESH", "FRESH")],
+            [0],
+            [],
+            [],
+            source=replace(item.source, scale=1.0),
+        )
         out_pdf = tmp_path / f"clip_{mode}_{len(prefix)}_out.pdf"
         assert write_searchable_pdf([pg], tmp_path, out_pdf) == 1
 
@@ -3524,7 +3538,7 @@ def test_benchmark_pages_rejects_hard_linked_duplicate_predictions(tmp_path: Pat
             [],
             [],
             source_name=src,
-            source_path=f"{src}.png",
+            image_path=f"{src}.png",
         )
         for i, src in enumerate(("a", "b"), 1)
     ]
@@ -10309,3 +10323,84 @@ def test_paths_helpers_collision_index_and_benchmark_read_guards(tmp_path: Path)
     assert created == [tmp_path / "new_a", nested]
     _cleanup_empty_dirs(created)
     assert not (tmp_path / "new_a").exists()
+
+
+def test_versioned_page_schema_immutable_source_and_pdf_sha256_capture(tmp_path: Path):
+    import dataclasses
+    import hashlib
+
+    import pytest
+    from PIL import Image
+
+    from waraqa.book.page import SCHEMA_VERSION
+    from waraqa.book.source import iter_pages
+
+    # PDF input captures canonical resolved path and exact SHA-256 digest on an immutable Source.
+    real_pdf = tmp_path / "volume1.pdf"
+    Image.new("RGB", (200, 300), "white").save(real_pdf)
+    pdf_sha = hashlib.sha256(real_pdf.read_bytes()).hexdigest()
+    pdf_alias = tmp_path / "alias.pdf"
+    pdf_alias.symlink_to(real_pdf)
+
+    item = next(iter_pages(pdf_alias))
+    assert item.source is not None
+    assert item.source.pdf == str(real_pdf.resolve())
+    assert item.source.sha256 == pdf_sha
+    assert item.source_path == str(real_pdf.resolve())
+    assert item.image_path is None
+    assert item.name == "alias_p0001"
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        item.source.pdf = "other.pdf"  # type: ignore[misc]
+
+    # Standalone image captures canonical image_path with source=None and derived source_path.
+    real_img = tmp_path / "scan.png"
+    Image.new("L", (120, 160), 255).save(real_img)
+    img_item = next(iter_pages(real_img))
+    assert img_item.source is None
+    assert img_item.image_path == str(real_img.resolve())
+    assert img_item.source_path == str(real_img.resolve())
+
+    # Page cannot hold both source and image_path simultaneously.
+    with pytest.raises(ValueError, match="both source and image_path"):
+        Page("p0001", 200, 300, [], [], [], [], source=item.source, image_path=str(real_img))
+
+    # Pure serialization writes schema_version=1 and reloads offline even after the PDF is deleted.
+    pg = Page(
+        "p0001",
+        200,
+        300,
+        [Line((10, 10, 180, 40), "مرحبا", "ابحرم", Role.BODY, start=True)],
+        [0],
+        [],
+        [],
+        source=item.source,
+        source_name=item.name,
+    )
+    rec = pg.to_dict()
+    assert rec["schema_version"] == SCHEMA_VERSION
+    assert rec["image_path"] is None
+    assert rec["source"] == {
+        "pdf": str(real_pdf.resolve()),
+        "sha256": pdf_sha,
+        "index": 0,
+        "scale": item.source.scale,
+        "has_text": item.source.has_text,
+        "scan": item.source.scan,
+    }
+    real_pdf.unlink()
+    reloaded = Page.from_dict(rec)
+    assert reloaded == pg
+    assert reloaded.text == "مرحبا"
+    assert reloaded.source_path == str(real_pdf.resolve())
+
+    # Missing or unsupported schema_version fails with an actionable regeneration message.
+    legacy_rec = dict(rec)
+    legacy_rec.pop("schema_version")
+    with pytest.raises(ValueError, match="regenerate into a fresh output directory"):
+        Page.from_dict(legacy_rec)
+    with pytest.raises(ValueError, match="unsupported page schema_version"):
+        Page.from_dict({**rec, "schema_version": 99})
+    with pytest.raises(ValueError, match="unsupported page schema_version"):
+        Page.from_dict({**rec, "schema_version": True})
+    with pytest.raises(ValueError, match="sha256"):
+        Page.from_dict({**rec, "source": {**rec["source"], "sha256": "not-a-digest"}})

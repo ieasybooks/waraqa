@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import math
+import tempfile
 import unicodedata
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ import pypdfium2.raw as pdfium_c
 from PIL import Image
 
 from ..ocr import flatten_alpha, to_luma_image
+from ._paths import _check_regular_read_target, _copy_and_hash_regular_file
 from .page import Source, _GlyphSlot
 
 DPI = 200
@@ -27,29 +29,58 @@ class PageImage:
     name: str
     image: Image.Image
     source: Source | None
-    source_path: str | None = None
+    image_path: str | None = None
+
+    @property
+    def source_path(self) -> str | None:
+        return self.source.pdf if self.source is not None else self.image_path
 
 
-def iter_pages(path: str | Path, pages: Sequence[int] | None = None) -> Iterator[PageImage]:
+def iter_pages(
+    path: str | Path,
+    pages: Sequence[int] | None = None,
+    *,
+    _snapshot_path: Path | None = None,
+    _pdf_sha256: str | None = None,
+    _canonical_pdf: str | None = None,
+    _display_stem: str | None = None,
+) -> Iterator[PageImage]:
     """``pages``: 1-based page numbers of a PDF to convert (all when None)."""
     path = Path(path)
-    if path.suffix.lower() == ".pdf":
-        yield from _pdf_pages(path, pages)
-    elif path.suffix.lower() in IMAGE_SUFFIXES:
-        yield PageImage(path.stem, colour_or_gray(Image.open(path)), None, str(path))
+    suffix = path.suffix.lower()
+    if suffix == ".pdf":
+        yield from _pdf_pages(
+            path,
+            pages,
+            snapshot_path=_snapshot_path,
+            pdf_sha256=_pdf_sha256,
+            canonical_pdf=_canonical_pdf,
+            display_stem=_display_stem,
+        )
+    elif suffix in IMAGE_SUFFIXES:
+        _check_regular_read_target(path)
+        canonical_img = str(path.resolve(strict=False))
+        with Image.open(path) as opened:
+            img = colour_or_gray(opened)
+        yield PageImage(_display_stem or path.stem, img, None, image_path=canonical_img)
     else:
         raise ValueError(f"not a PDF or an image: {path}")
 
 
-def _pdf_pages(path: Path, pages: Sequence[int] | None) -> Iterator[PageImage]:
-    if pages is not None and len(pages) == 0:
-        raise ValueError("page selection must not be empty")
-    pdf = pdfium.PdfDocument(path)
+def _yield_pdf_pages(
+    pdf_path: Path,
+    display_name: str,
+    display_stem: str,
+    canonical_pdf: str,
+    pdf_sha256: str | None,
+    pages: Sequence[int] | None,
+) -> Iterator[PageImage]:
+    pdf = pdfium.PdfDocument(pdf_path)
     try:
         numbers = range(1, len(pdf) + 1) if pages is None else pages
         for number in numbers:
             if not 1 <= number <= len(pdf):
-                raise ValueError(f"{path.name} has {len(pdf)} pages, no page {number}")
+                raise ValueError(f"{display_name} has {len(pdf)} pages, no page {number}")
             page = pdf[number - 1]
             width, height = page.get_size()
             scale = min(DPI / 72, MAX_SIDE / max(width, height))
@@ -57,13 +88,34 @@ def _pdf_pages(path: Path, pages: Sequence[int] | None) -> Iterator[PageImage]:
             has_text = not scan and _visible_text_char_count(page) > 20
             image = colour_or_gray(page.render(scale=scale).to_pil())
             yield PageImage(
-                f"{path.stem[:30]}_p{number:04d}",
+                f"{display_stem[:30]}_p{number:04d}",
                 image,
-                Source(str(path), number - 1, scale, has_text, scan),
-                str(path),
+                Source(canonical_pdf, number - 1, scale, has_text, scan, sha256=pdf_sha256),
             )
     finally:
         pdf.close()
+
+
+def _pdf_pages(
+    path: Path,
+    pages: Sequence[int] | None,
+    *,
+    snapshot_path: Path | None = None,
+    pdf_sha256: str | None = None,
+    canonical_pdf: str | None = None,
+    display_stem: str | None = None,
+) -> Iterator[PageImage]:
+    if pages is not None and len(pages) == 0:
+        raise ValueError("page selection must not be empty")
+    stem = display_stem or path.stem
+    resolved_pdf = canonical_pdf or str(path.resolve(strict=False))
+    if snapshot_path is not None:
+        yield from _yield_pdf_pages(snapshot_path, path.name, stem, resolved_pdf, pdf_sha256, pages)
+        return
+    with tempfile.TemporaryDirectory(prefix=".waraqa-pdfsnap-") as snap_dir:
+        snap_file = Path(snap_dir) / "source.pdf"
+        digest = _copy_and_hash_regular_file(path, snap_file)
+        yield from _yield_pdf_pages(snap_file, path.name, stem, resolved_pdf, digest, pages)
 
 
 def colour_or_gray(image: Image.Image) -> Image.Image:

@@ -178,7 +178,7 @@ def _worker_run_chunk(args: tuple[str, list[int] | None, str, list[int], int]) -
         page_id = _page_id(idx, total)
         result = analyze_page(_WORKER_MODELS, page_id, item.image, item.source)
         result.page.source_name = item.name
-        result.page.source_path = item.source_path or (item.source.pdf if item.source else None)
+        result.page.image_path = item.image_path if item.source is None else None
         for name, crop in result.crops.items():
             crop.save(out / "assets" / name)
         data = result.page.to_dict()
@@ -260,7 +260,7 @@ def convert(
         page_id = _page_id(k, total)
         result = analyze_page(models, page_id, item.image, item.source)
         result.page.source_name = item.name
-        result.page.source_path = item.source_path or (item.source.pdf if item.source else None)
+        result.page.image_path = item.image_path if item.source is None else None
         for name, crop in result.crops.items():
             crop.save(out / "assets" / name)
         (out / "pages" / f"{page_id}.json").write_text(
