@@ -7,7 +7,8 @@ then populates each cell with Waraqa's recognized Arabic text lines.
 from __future__ import annotations
 
 import logging
-from bisect import bisect_left
+import math
+from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,7 +17,8 @@ import cv2
 import numpy as np
 
 from .._onnx import session
-from .geometry import area
+from .geometry import area, center
+from .table_rules import Rules, detect_rules, table_crop
 
 log = logging.getLogger(__name__)
 
@@ -24,7 +26,6 @@ SIZE = 488
 MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 STD = np.array([0.229, 0.224, 0.225], np.float32)
 TD = {"<td>", "<td", "<td></td>"}
-PAD = 8
 
 
 @dataclass
@@ -62,10 +63,7 @@ class TableModel:
         self.input = self.session.get_inputs()[0].name
 
     def cells(self, gray: np.ndarray, box: Sequence[float]) -> list[Cell]:
-        height, width = gray.shape[:2]
-        x0, y0 = max(0, int(box[0]) - PAD), max(0, int(box[1]) - PAD)
-        x1, y1 = min(width, int(box[2]) + PAD), min(height, int(box[3]) + PAD)
-        crop = gray[y0:y1, x0:x1]
+        crop, x0, y0 = table_crop(gray, box)
         if crop.size == 0:
             return []
         h, w = crop.shape[:2]
@@ -150,6 +148,8 @@ class _Grid:
 
     def __init__(self, cells: Sequence[Cell]):
         self.cells = cells
+        self.horizontal: Rules | None = None
+        self.vertical: Rules | None = None
         self.starts: dict[int, list[int]] = {}
         for k, cell in enumerate(cells):
             self.starts.setdefault(cell.row, []).append(k)
@@ -194,14 +194,44 @@ class _Grid:
             return layout
         return self.rows
 
+    def use_rulings(self, gray: np.ndarray, box: Sequence[float], lines: Sequence[Sequence[float]]) -> None:
+        if not self.complete() or any(not all(map(math.isfinite, c.box)) or not area(c.box) for c in self.cells):
+            return
+        self.horizontal, self.vertical = detect_rules(
+            gray,
+            box,
+            lines,
+            [(c.row, c.row_end, center(c.box)[1]) for c in self.cells],
+            [(c.col, c.col_end, center(c.box)[0]) for c in self.cells],
+        )
+
     def assign(self, line: Sequence[float]) -> int:
         x0, y0, x1, y1 = line
-        row = max(self.rows, key=lambda r: _axis_fit(y0, y1, *self.bounds[r]))
+        cx, cy = center(line)
+        row = self.horizontal.slot(cy) if self.horizontal else None
+        col = self.vertical.slot(cx) if self.vertical else None
+        candidates = range(len(self.cells))
+        if row is not None:
+            # In a complete tiling a row with no starts is covered by exactly
+            # the same cells as the preceding row.
+            candidates = self.covering[self.rows[bisect_right(self.rows, row) - 1]]
+        if col is not None:
+            column = [k for k in candidates if self.cells[k].col <= col < self.cells[k].col_end]
+            if column:
+                best = max(
+                    column,
+                    key=lambda k: (_axis_fit(y0, y1, self.cells[k].box[1], self.cells[k].box[3]), -self.cells[k].row),
+                )
+                return self._check_coverage(line, best, column)
+        if row is None:
+            row = max(self.rows, key=lambda r: _axis_fit(y0, y1, *self.bounds[r]))
+            in_row = self.covering[row]
+        else:
+            in_row = candidates
         best = max(
-            self.covering[row],
-            key=lambda k: (_axis_fit(x0, x1, self.cells[k].box[0], self.cells[k].box[2]), -self.cells[k].col),
+            in_row, key=lambda k: (_axis_fit(x0, x1, self.cells[k].box[0], self.cells[k].box[2]), -self.cells[k].col)
         )
-        return self._check_coverage(line, best, range(len(self.cells)))
+        return self._check_coverage(line, best, candidates)
 
     def _check_coverage(self, line: Sequence[float], best: int, candidates: Sequence[int]) -> int:
         # A short neighbouring cell can put the bottom of a rowspan outside
@@ -226,7 +256,14 @@ class _Grid:
         return best
 
 
-def grid_table(cells: Sequence[Cell], boxes: Sequence[Sequence[float]], texts: Sequence[str]) -> Table | None:
+def grid_table(
+    cells: Sequence[Cell],
+    boxes: Sequence[Sequence[float]],
+    texts: Sequence[str],
+    *,
+    gray: np.ndarray | None = None,
+    table_box: Sequence[float] | None = None,
+) -> Table | None:
     if len(boxes) != len(texts):
         raise ValueError("Expected one text per table line box")
     if len(cells) < 2:
@@ -235,6 +272,8 @@ def grid_table(cells: Sequence[Cell], boxes: Sequence[Sequence[float]], texts: S
     if not indices:
         return None
     grid = _Grid(cells)
+    if gray is not None and table_box is not None:
+        grid.use_rulings(gray, table_box, [boxes[i] for i in indices])
     got: dict[int, list[int]] = {}
     misses = 0
     for i in indices:

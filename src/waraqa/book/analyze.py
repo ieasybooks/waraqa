@@ -514,6 +514,7 @@ def _assets(
             kept.append(r)
     assets: list[Asset] = []
     crops: dict[str, Image.Image] = {}
+    pixels = None
     for r in sorted(kept, key=lambda r: r.box[1]):
         x0, y0, x1, y1 = (int(v) for v in r.box)
         file = f"{stem}_{len(assets):02d}_{r.label}.png"
@@ -521,15 +522,19 @@ def _assets(
         asset = Asset(label=r.label, box=(x0, y0, x1, y1), file=file, score=round(r.score, 3), text=id(r) in texty)
         if r.label == "table":
             inside = [i for i, b in enumerate(boxes) if contains_center(asset.box, b)]
+            line_boxes = [boxes[i] for i in inside]
+            line_texts = [texts[i] for i in inside]
             found = None
             if table_model is not None:
-                cells = table_model.cells(np.asarray(gray), asset.box)
-                found = grid_table(cells, [boxes[i] for i in inside], [texts[i] for i in inside])
+                if pixels is None:
+                    pixels = np.asarray(gray)
+                cells = table_model.cells(pixels, asset.box)
+                found = grid_table(cells, line_boxes, line_texts, gray=pixels, table_box=asset.box)
             if found is not None:
                 asset.cells = found.rows
                 asset.spans = [[list(s) for s in row] for row in found.spans]
             else:
-                asset.cells = table_cells([boxes[i] for i in inside], [texts[i] for i in inside])
+                asset.cells = table_cells(line_boxes, line_texts)
         assets.append(asset)
     return assets, crops
 

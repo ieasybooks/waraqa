@@ -158,3 +158,11 @@ def test_sparse_ids_and_invalid_spans_do_not_expand_the_grid(span):
 def test_mismatched_line_inputs_rejected():
     with pytest.raises(ValueError, match="one text"):
         grid_table([], [(10, 10, 40, 40)], [])
+
+
+def test_no_predicted_table_without_structure_or_text():
+    cells = [Cell((0, 0, 100, 40), 0, 0), Cell((100, 0, 200, 40), 0, 1)]
+    boxes = [(10, 5, 80, 25)]
+    assert grid_table(cells[:1], boxes, ["word"]) is None
+    assert grid_table(cells, boxes, ["  "]) is None
+    assert grid_table(cells, [], []) is None
