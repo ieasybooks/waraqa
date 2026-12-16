@@ -1,0 +1,524 @@
+{
+  "schema_version": 1,
+  "external_total_items": 4222,
+  "kitab_printed_items": 1750,
+  "kitab_out_of_scope_items": 2010,
+  "mixed_documents_items": 462,
+  "turath_case_study_items": 50,
+  "geometry_router": {
+    "name": "nuqta_is_page_v1",
+    "predicate": "max(w, h) / max(min(w, h), 1) <= 2.0 and min(w, h) >= 450",
+    "page_branch": "isolated single-page analyze_page + fix_book([page]) with include_headers=True",
+    "non_page_branch": "Waraqa.read(image, crop=True, split=True) with pinned book/lines.onnx"
+  },
+  "waraqa_models": {
+    "hf_repo": "ieasybooks-org/waraqa",
+    "commit_sha": "6b7b57c6ce46d284612b5995106e5c7d3964c816",
+    "files": {
+      "models/v1.onnx": {
+        "size_bytes": 24262301,
+        "sha256": "4b365feb518204c465543c94174d839234c07d3f00444d1ed9b7d963ee3b65d5"
+      },
+      "models/v1-int8.onnx": {
+        "size_bytes": 14430201,
+        "sha256": "37acb6288f5d557b0dbf16cbd864baa7aedd6cd10e630fbf8f4f2b5ce5b9f8a6"
+      },
+      "book/lines.onnx": {
+        "size_bytes": 4826590,
+        "sha256": "6e58ad7b36ebe196f8dfabc26bb5a47e2dde247d8aba0c084149a00ef67af85e"
+      },
+      "book/layout.onnx": {
+        "size_bytes": 171773250,
+        "sha256": "5ce841cb310364d095f77e3093f5c105f87ee31292b3699cc8827713740b399e"
+      },
+      "book/couplets.onnx": {
+        "size_bytes": 7651657,
+        "sha256": "dde9a28ca81d40702cce02293f76321425727a976eb74cddb74b15693f649139"
+      },
+      "book/english.onnx": {
+        "size_bytes": 7851242,
+        "sha256": "4fe33db7096d5f684c4432f857f395c82a6cdfae783bee493aff207ee1e888fb"
+      },
+      "book/tables.onnx": {
+        "size_bytes": 7758305,
+        "sha256": "d57a942af6a2f57d6a4a0372573c696a2379bf5857c45e2ac69993f3b334514b"
+      },
+      "config.json": {
+        "size_bytes": 477,
+        "sha256": "52d9e85c34bcea8cd0c048a6af02cf2b187e4bdb84adfd9c9ae917603841cfae"
+      }
+    }
+  },
+  "datasets": {
+    "kitab_arabicocr": {
+      "hf_repo": "ahmedheakl/arocrbench_arabicocr",
+      "commit_sha": "23f27f0905157fe1f4eeb6e2f68e2d8e440ca65c",
+      "split": "train",
+      "parquet_files": [
+        "data/train-00000-of-00001.parquet"
+      ],
+      "parquet_sha256": {
+        "data/train-00000-of-00001.parquet": "d61ee8f6c064f0f0ca2e4def3b0a2b05deadbd2b67f9b5738b974238eea16037"
+      },
+      "text_cols": [
+        "text"
+      ],
+      "row_indices": null,
+      "row_count": 50,
+      "unique_refs_count": 50,
+      "duplicate_ref_clusters_count": 0,
+      "track": "kitab_printed",
+      "domain": "printed_block",
+      "recipe": "kitab",
+      "redistribute_allowed": false,
+      "license_note": "KITAB-Bench (upstream dataset license not declared; publish hypotheses only)",
+      "ids_sha256": "97bc0ac168a8bcbcab42b458a01232d78101cce2773dd67d8da01178e4ef4d1e",
+      "refs_sha256": "cbe00d92c89a1aa70a286f1dd16a56f914447af3f5a38d576181d4ae7475e819",
+      "images_sha256": "8a377cf0c31d156c7db369cf77c8b9b7b5f65a9ff194a9fa6e18e533baa92546"
+    },
+    "kitab_hindawi": {
+      "hf_repo": "ahmedheakl/arocrbench_hindawi",
+      "commit_sha": "5693b901e43bb5c72b4b77e4a3efeadfd01739a8",
+      "split": "train",
+      "parquet_files": [
+        "data/train-00000-of-00001.parquet"
+      ],
+      "parquet_sha256": {
+        "data/train-00000-of-00001.parquet": "eef27f76d0e3a985641d9ee1eae78290e445dcc690699d52446566d2a7d8c366"
+      },
+      "text_cols": [
+        "text"
+      ],
+      "row_indices": null,
+      "row_count": 200,
+      "unique_refs_count": 190,
+      "duplicate_ref_clusters_count": 8,
+      "track": "kitab_printed",
+      "domain": "printed_book",
+      "recipe": "kitab",
+      "redistribute_allowed": false,
+      "license_note": "KITAB-Bench / Hindawi (upstream license not declared; publish hypotheses only)",
+      "ids_sha256": "cd4da603bc4c9897da0c8d0aad01f78b1b18d5bdd12768f4ba26b4927aadc4a3",
+      "refs_sha256": "10e21d16d6f34c095e32263a2e8b7dc7de0f7a4dfb71a2ef49585eb3fc535cb8",
+      "images_sha256": "d05bf27f28fbe2a3f3b51245dda7d93e32734b5c747f18b5e49845883c2ca90d"
+    },
+    "kitab_synthesizear": {
+      "hf_repo": "ahmedheakl/arocrbench_synthesizear",
+      "commit_sha": "01a9a05f08c4b75dc54e66a3805b2d945ef954ae",
+      "split": "train",
+      "parquet_files": [
+        "data/train-00000-of-00001.parquet"
+      ],
+      "parquet_sha256": {
+        "data/train-00000-of-00001.parquet": "94fc0e86cfc3a614224bfd9b05f46dc7eb9b55c7fe0244df1ca8059ffef61aeb"
+      },
+      "text_cols": [
+        "text"
+      ],
+      "row_indices": null,
+      "row_count": 500,
+      "unique_refs_count": 478,
+      "duplicate_ref_clusters_count": 21,
+      "track": "kitab_printed",
+      "domain": "printed_line_synthetic",
+      "recipe": "kitab",
+      "redistribute_allowed": false,
+      "license_note": "KITAB-Bench (upstream license not declared; publish hypotheses only)",
+      "ids_sha256": "d07a4dad077714054968b892ff75dc8696f20a98cab91dbc3e71886c73c82118",
+      "refs_sha256": "f1a4331e4b94b1e177e2c2ddbc7be36c1fcd93df541ccc43f568c908d92ac628",
+      "images_sha256": "0153661c6f6cb50a6f52017e1b932bdd4848717567282c39e17158732db13cad"
+    },
+    "kitab_patsocr": {
+      "hf_repo": "ahmedheakl/arocrbench_patsocr",
+      "commit_sha": "b43dcde0a749fef3ab49690fe07f855b420acff1",
+      "split": "train",
+      "parquet_files": [
+        "data/train-00000-of-00001.parquet"
+      ],
+      "parquet_sha256": {
+        "data/train-00000-of-00001.parquet": "fe06f83f6bb626d65bcdf7084a258dedfb1ef737288ff7560151815895e48b12"
+      },
+      "text_cols": [
+        "answer"
+      ],
+      "row_indices": null,
+      "row_count": 500,
+      "unique_refs_count": 460,
+      "duplicate_ref_clusters_count": 38,
+      "track": "kitab_printed",
+      "domain": "printed_line_8font",
+      "recipe": "kitab",
+      "redistribute_allowed": false,
+      "license_note": "KITAB-Bench / PATS-A01 (upstream license not declared; publish hypotheses only)",
+      "ids_sha256": "d07a4dad077714054968b892ff75dc8696f20a98cab91dbc3e71886c73c82118",
+      "refs_sha256": "b6db92efa13ed46a1daf2de641c1e3317883cdb5b0b62e72850cc5707be7c5c0",
+      "images_sha256": "a112a5406af175e795e09f3ddd9f97d5d4b2ee1acdb2d877ad029a95b886e496"
+    },
+    "kitab_isippt": {
+      "hf_repo": "ahmedheakl/arocrbench_isippt",
+      "commit_sha": "6f4a6c330923cab4fabb3bccbc28a31a8f4e5c7a",
+      "split": "train",
+      "parquet_files": [
+        "data/train-00000-of-00001.parquet"
+      ],
+      "parquet_sha256": {
+        "data/train-00000-of-00001.parquet": "44aa0b2634d205a6ae268f13d39bdda5b76eca7913c952709a423aa8745ddf25"
+      },
+      "text_cols": [
+        "text"
+      ],
+      "row_indices": null,
+      "row_count": 500,
+      "unique_refs_count": 499,
+      "duplicate_ref_clusters_count": 1,
+      "track": "kitab_printed",
+      "domain": "printed_slide",
+      "recipe": "kitab",
+      "redistribute_allowed": false,
+      "license_note": "KITAB-Bench / ISI-PPT (upstream license not declared; publish hypotheses only)",
+      "ids_sha256": "d07a4dad077714054968b892ff75dc8696f20a98cab91dbc3e71886c73c82118",
+      "refs_sha256": "4958b265407c32c7f993936361374cf453590b4cd4adf1a4be0173a4e2a13de3",
+      "images_sha256": "aeaef1d8a687ea966e0b4b1a83b5ad800e1bb287b0f5721d45205a876c1fc018"
+    },
+    "kitab_khatt": {
+      "hf_repo": "ahmedheakl/arocrbench_khatt",
+      "commit_sha": "0535f85e967ee715f1ac01f2af802130d26567ac",
+      "split": "train",
+      "parquet_files": [
+        "data/train-00000-of-00001.parquet"
+      ],
+      "parquet_sha256": {
+        "data/train-00000-of-00001.parquet": "edb5eab1c971768c0094e56fafaabcdea19558facd0f242d7c02550fcc3bd51c"
+      },
+      "text_cols": [
+        "text"
+      ],
+      "row_indices": null,
+      "row_count": 200,
+      "unique_refs_count": 194,
+      "duplicate_ref_clusters_count": 5,
+      "track": "kitab_out_of_scope",
+      "domain": "handwriting",
+      "recipe": "kitab",
+      "redistribute_allowed": false,
+      "license_note": "KITAB-Bench / KHATT (upstream license not declared; publish hypotheses only)",
+      "ids_sha256": "cd4da603bc4c9897da0c8d0aad01f78b1b18d5bdd12768f4ba26b4927aadc4a3",
+      "refs_sha256": "a2a4f8baa8caea4d8072e3be135b1325f592f03c743515902b5aa8710f6c1108",
+      "images_sha256": "fddd3543ea31139f27aa9c6de6acc0bc86dfa6e102e67ce4b4702136f2ef54f4"
+    },
+    "kitab_khattparagraph": {
+      "hf_repo": "ahmedheakl/arocrbench_khattparagraph",
+      "commit_sha": "d0e44472833d6de53ff23ca0cb1d36c77a213581",
+      "split": "train",
+      "parquet_files": [
+        "data/train-00000-of-00001.parquet"
+      ],
+      "parquet_sha256": {
+        "data/train-00000-of-00001.parquet": "e078b69b3bd704b4ca2a2717cab63d763f9d23fd8626dcc0833e6cfa0e34c3c5"
+      },
+      "text_cols": [
+        "answer"
+      ],
+      "row_indices": null,
+      "row_count": 200,
+      "unique_refs_count": 195,
+      "duplicate_ref_clusters_count": 1,
+      "track": "kitab_out_of_scope",
+      "domain": "handwriting_paragraph",
+      "recipe": "kitab",
+      "redistribute_allowed": false,
+      "license_note": "KITAB-Bench / KHATT paragraph train split ONLY (excludes obsolete old-00000-of-00001.parquet)",
+      "ids_sha256": "cd4da603bc4c9897da0c8d0aad01f78b1b18d5bdd12768f4ba26b4927aadc4a3",
+      "refs_sha256": "647cad96f4811718d9dfb6e477076df0b57e4f6d8dbd9b5fb1892be341f4c7a3",
+      "images_sha256": "492c29fa98e43e26b74530884084d824ff49bcd1bfaa0ddcb7b419a1f1aa185e"
+    },
+    "kitab_onlinekhatt": {
+      "hf_repo": "ahmedheakl/arocrbench_onlinekhatt",
+      "commit_sha": "8c90441e48754066b1440d53c12098ece35684cd",
+      "split": "train",
+      "parquet_files": [
+        "data/train-00000-of-00001.parquet"
+      ],
+      "parquet_sha256": {
+        "data/train-00000-of-00001.parquet": "439e62a73d5afb26cd9f0ec8ff175dab432cbe48e51238ed6bae333aefbd973f"
+      },
+      "text_cols": [
+        "text"
+      ],
+      "row_indices": null,
+      "row_count": 200,
+      "unique_refs_count": 197,
+      "duplicate_ref_clusters_count": 2,
+      "track": "kitab_out_of_scope",
+      "domain": "handwriting_online",
+      "recipe": "kitab",
+      "redistribute_allowed": false,
+      "license_note": "KITAB-Bench / OnlineKHATT (upstream license not declared; publish hypotheses only)",
+      "ids_sha256": "cd4da603bc4c9897da0c8d0aad01f78b1b18d5bdd12768f4ba26b4927aadc4a3",
+      "refs_sha256": "86f014c38e477971f82b7c66561b8cb14cb222b37c7f142fa53fff25b66c9320",
+      "images_sha256": "aa6255d8e63ed075e1015fe36e55a0ee17c2a5f59b199321b21dbae39fb70632"
+    },
+    "kitab_adab": {
+      "hf_repo": "ahmedheakl/arocrbench_adab",
+      "commit_sha": "a3e21b255b386517a57d5ed7c19f3eeda0246876",
+      "split": "train",
+      "parquet_files": [
+        "data/train-00000-of-00001.parquet"
+      ],
+      "parquet_sha256": {
+        "data/train-00000-of-00001.parquet": "5deaefaff07fa8b65a31fed77bc7b5946a727edbe9125bbac66e96038e8e5009"
+      },
+      "text_cols": [
+        "text"
+      ],
+      "row_indices": null,
+      "row_count": 200,
+      "unique_refs_count": 180,
+      "duplicate_ref_clusters_count": 18,
+      "track": "kitab_out_of_scope",
+      "domain": "handwriting_word",
+      "recipe": "kitab",
+      "redistribute_allowed": false,
+      "license_note": "KITAB-Bench / ADAB (upstream license not declared; publish hypotheses only)",
+      "ids_sha256": "cd4da603bc4c9897da0c8d0aad01f78b1b18d5bdd12768f4ba26b4927aadc4a3",
+      "refs_sha256": "35ee7d208e3c03de77366b9b81da3e53a1fc4dd8e0863c7152d5af5195f3f583",
+      "images_sha256": "3308169d7ee7a4fd1067fd2173676a1606a0e23896b5b4dbee942aca43e788a6"
+    },
+    "kitab_muharaf": {
+      "hf_repo": "ahmedheakl/arocrbench_muharaf",
+      "commit_sha": "36579daf4929d82da45c90e24398041da3019a0d",
+      "split": "train",
+      "parquet_files": [
+        "data/train-00000-of-00001.parquet"
+      ],
+      "parquet_sha256": {
+        "data/train-00000-of-00001.parquet": "501c5a13e361354eab9f02942a846da47466ab3b9fc88eb2ea559292b4bb355b"
+      },
+      "text_cols": [
+        "text"
+      ],
+      "row_indices": null,
+      "row_count": 200,
+      "unique_refs_count": 200,
+      "duplicate_ref_clusters_count": 0,
+      "track": "kitab_out_of_scope",
+      "domain": "handwriting_historical",
+      "recipe": "kitab",
+      "redistribute_allowed": false,
+      "license_note": "KITAB-Bench / Muharaf (upstream license not declared; publish hypotheses only)",
+      "ids_sha256": "cd4da603bc4c9897da0c8d0aad01f78b1b18d5bdd12768f4ba26b4927aadc4a3",
+      "refs_sha256": "e0f44f9f42c30aceba6874f9c008ab7864267f26663e7413bb67fbdc0c38b411",
+      "images_sha256": "a6d01edba73b1ac1b1ace0b3234513649d8a083f265017eb33534d68ee11e3a9"
+    },
+    "kitab_historyar": {
+      "hf_repo": "ahmedheakl/arocrbench_historyar",
+      "commit_sha": "4e8d71775498cb10b873453910a2819714b46463",
+      "split": "train",
+      "parquet_files": [
+        "data/train-00000-of-00001.parquet"
+      ],
+      "parquet_sha256": {
+        "data/train-00000-of-00001.parquet": "a6c23eca88699ff9d448c77d118d5b6640f2eb5071aec422bd839f6886f7ff91"
+      },
+      "text_cols": [
+        "text"
+      ],
+      "row_indices": null,
+      "row_count": 200,
+      "unique_refs_count": 197,
+      "duplicate_ref_clusters_count": 2,
+      "track": "kitab_out_of_scope",
+      "domain": "medieval_manuscript",
+      "recipe": "kitab",
+      "redistribute_allowed": false,
+      "license_note": "KITAB-Bench / HistoryAr (upstream license not declared; publish hypotheses only)",
+      "ids_sha256": "cd4da603bc4c9897da0c8d0aad01f78b1b18d5bdd12768f4ba26b4927aadc4a3",
+      "refs_sha256": "d3988baec172f02d90622a97e23c8279db07858a8fe4f065b8ea9103973d68a3",
+      "images_sha256": "d2ba70796b754fb7acd9be25b8ec409cfb5b8b3e3de3478e47d1029ae02480c4"
+    },
+    "kitab_historicalbooks": {
+      "hf_repo": "ahmedheakl/arocrbench_historicalbooks",
+      "commit_sha": "cbe0684cfc878f281be6d6b11c22f41d32842c00",
+      "split": "train",
+      "parquet_files": [
+        "data/train-00000-of-00001.parquet"
+      ],
+      "parquet_sha256": {
+        "data/train-00000-of-00001.parquet": "3f0850911686a915de222dbbc8cedb9b5dbd4dba5b3f1f8715bec663a7c8d52d"
+      },
+      "text_cols": [
+        "answer"
+      ],
+      "row_indices": null,
+      "row_count": 10,
+      "unique_refs_count": 10,
+      "duplicate_ref_clusters_count": 0,
+      "track": "kitab_out_of_scope",
+      "domain": "antique_print",
+      "recipe": "kitab",
+      "redistribute_allowed": false,
+      "license_note": "KITAB-Bench / HistoricalBooks (upstream license not declared; publish hypotheses only)",
+      "ids_sha256": "324263b65662023c5be18a909f11e495ec2900ae51bb96b4321f9856b1ffea59",
+      "refs_sha256": "8adff6656f5ff4eb80ba13d1382e8a932fa57dcdef0b92d186f15d1423efaf67",
+      "images_sha256": "ae79125e78b83da212f8ef551217fb75242ea3a85ea3711a77935d77196d7f72"
+    },
+    "kitab_evarest": {
+      "hf_repo": "ahmedheakl/arocrbench_evarest",
+      "commit_sha": "f9eac11881d008f21d3a766556526660752caaf9",
+      "split": "train",
+      "parquet_files": [
+        "data/train-00000-of-00001.parquet"
+      ],
+      "parquet_sha256": {
+        "data/train-00000-of-00001.parquet": "a0f242f10c86a027d57c981216e6bfcb171a4d4af2cb5eafb4b0887de213e5e2"
+      },
+      "text_cols": [
+        "text"
+      ],
+      "row_indices": null,
+      "row_count": 800,
+      "unique_refs_count": 643,
+      "duplicate_ref_clusters_count": 70,
+      "track": "kitab_out_of_scope",
+      "domain": "scene_text",
+      "recipe": "kitab",
+      "redistribute_allowed": false,
+      "license_note": "KITAB-Bench / EvArEST (upstream license not declared; publish hypotheses only)",
+      "ids_sha256": "6b1928e70ca51e6b9e139b86a4f2101bb9b19643f3e69602a1c3a1657533389a",
+      "refs_sha256": "ed29ee86808b7047768b206086c717100a976bcbfb4eea63391d832915be90c4",
+      "images_sha256": "be24303226ec901681d3fd0aa4154a45c8b247774250ace2328648e20ae2a5f8"
+    },
+    "misraj_dococr": {
+      "hf_repo": "Misraj/Misraj-DocOCR",
+      "commit_sha": "7177bf70f77ce259890d6af0bef53f18faf26ec9",
+      "split": "train",
+      "parquet_files": [
+        "data/train-00000-of-00002.parquet",
+        "data/train-00001-of-00002.parquet"
+      ],
+      "parquet_sha256": {
+        "data/train-00000-of-00002.parquet": "8afa47430982ec5b827290aca2e78fb9c57edf080f173561c02c2b462e116ffe",
+        "data/train-00001-of-00002.parquet": "c9fac8883b9729e4d61ca4bcff1bfd023e5065110a8a780917e14c6491f99a6c"
+      },
+      "text_cols": [
+        "markdown"
+      ],
+      "row_indices": null,
+      "row_count": 400,
+      "unique_refs_count": 400,
+      "duplicate_ref_clusters_count": 0,
+      "track": "mixed_documents",
+      "domain": "mixed_doc",
+      "recipe": "misraj",
+      "redistribute_allowed": false,
+      "license_note": "Misraj-DocOCR (publish hypotheses only; retrieve images/refs from pinned HF commit)",
+      "ids_sha256": "7b07c81e204c0e52cef11a766f262c294fd71261a7aae16b22356caf244df6f5",
+      "refs_sha256": "a48aaf62fb3f32458b3266827083de6c1e60f0b772073ac80e11536178f0187d",
+      "images_sha256": "e84b9c97e7282ac2a478a1c9ee83250bab4346a751ab9dad80f8951bc45a0e65"
+    },
+    "kitab_pdf2md_reviewed": {
+      "hf_repo": "Misraj/KITAB_pdf_to_markdown_reviewed",
+      "commit_sha": "8890d721c660cd027839bc8bc48634552fe7aec6",
+      "split": "train",
+      "parquet_files": [
+        "data/train-00000-of-00001.parquet"
+      ],
+      "parquet_sha256": {
+        "data/train-00000-of-00001.parquet": "f2b96507736f75c842f9186c16320850777aac68f481064d3a18d6832301ecf5"
+      },
+      "text_cols": [
+        "markdown"
+      ],
+      "row_indices": null,
+      "row_count": 62,
+      "unique_refs_count": 62,
+      "duplicate_ref_clusters_count": 0,
+      "track": "mixed_documents",
+      "domain": "mixed_doc_pdf",
+      "recipe": "misraj",
+      "redistribute_allowed": false,
+      "license_note": "KITAB PDF-to-Markdown Reviewed (publish hypotheses only; retrieve images/refs from pinned HF commit)",
+      "ids_sha256": "94b6d2740d180ea0fa0bb4aa1ba56e66fc3bdc1a3e6f173275fb8c731a84892c",
+      "refs_sha256": "9f8bc79163ead08cb24e0f9aeffb756532deec48665c60fb822d65dd1eea724c",
+      "images_sha256": "beb7831ebedb11cfc5c10682b3ea6e5c549b58835e333872c1a6f55cc2dd9b91"
+    },
+    "al_ghayah_50": {
+      "hf_repo": "freococo/ocr_arabic_books",
+      "commit_sha": "ab7d666b521a77c531cd6569df1ae259ce3476dc",
+      "split": "train",
+      "parquet_files": [
+        "al_ghayah/train-00000-of-00001.parquet"
+      ],
+      "parquet_sha256": {
+        "al_ghayah/train-00000-of-00001.parquet": "6b8d76c5d0a6f2bb3a5c7364ce8c7c0bebdc242a5da6c58f3ffbbd7236f9faff"
+      },
+      "text_cols": [
+        "body",
+        "footnotes"
+      ],
+      "row_indices": [
+        30,
+        70,
+        110,
+        150,
+        190,
+        230,
+        270,
+        310,
+        350,
+        390,
+        430,
+        470,
+        510,
+        550,
+        590,
+        630,
+        670,
+        710,
+        790,
+        830,
+        870,
+        910,
+        950,
+        990,
+        1030,
+        1070,
+        1110,
+        1150,
+        1190,
+        1230,
+        1270,
+        1310,
+        1350,
+        1390,
+        1430,
+        1470,
+        1510,
+        1550,
+        1590,
+        1630,
+        1670,
+        1710,
+        1750,
+        1790,
+        1830,
+        1870,
+        1910,
+        1950,
+        1990,
+        2030
+      ],
+      "row_count": 50,
+      "unique_refs_count": 50,
+      "duplicate_ref_clusters_count": 0,
+      "track": "turath_case_study",
+      "domain": "classical_turath_single_book",
+      "recipe": "kitab",
+      "redistribute_allowed": false,
+      "license_note": "CC BY-NC-ND 4.0 — DO NOT redistribute images or modified refs; retrieve by pinned row_indices only",
+      "ids_sha256": "8640656cc8f8af489299ababfa994a0463eec9a49beceedc8bfe36c5657ceaad",
+      "refs_sha256": "5a82cb2696dba6354166e88d411ea8cc20b7396e41023fa7afff4bd82dc024b5",
+      "images_sha256": "7768fa364244ce67cd62456b2d6177dc0eb2038d4c8dd85b8334de567da7baa9"
+    }
+  }
+}
