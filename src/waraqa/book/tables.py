@@ -128,7 +128,7 @@ def grid_table(cells: Sequence[Cell], boxes: Sequence[Sequence[float]], texts: S
         return None
     got: dict[int, list[int]] = {}
     for i, b in enumerate(boxes):
-        k = max(range(len(cells)), key=lambda k: _fit(b, cells[k].box))
+        k = _assign(cells, b)
         got.setdefault(k, []).append(i)
     rows: list[list[str]] = []
     spans: list[list[tuple[int, int]]] = []
@@ -143,6 +143,42 @@ def grid_table(cells: Sequence[Cell], boxes: Sequence[Sequence[float]], texts: S
     return Table(rows, spans)
 
 
+def _assign(cells: Sequence[Cell], line: Sequence[float]) -> int:
+    """Pick the cell for a recognized line, matching row first, then column.
+
+    Raw intersection area lets a line whose box spills past a row rule (or whose
+    predicted cell box stops short of the glyphs) land in the row below when
+    that cell happens to overlap it by a few more pixels, and a line with no
+    overlap at all falls through to nearest-centre, which can also jump a row.
+    The predicted grid already knows the rows, so choose the row by vertical
+    overlap (centre distance breaks ties) and only then the column inside it.
+    """
+    cy = (line[1] + line[3]) / 2
+    row_ranges: dict[int, tuple[float, float]] = {}
+    for r in sorted({c.row for c in cells}):
+        single = [c.box for c in cells if c.row == r and c.rowspan == 1]
+        boxes = single or [c.box for c in cells if c.row == r]
+        row_ranges[r] = (min(b[1] for b in boxes), max(b[3] for b in boxes))
+    row = max(
+        row_ranges,
+        key=lambda r: (
+            max(0.0, min(line[3], row_ranges[r][1]) - max(line[1], row_ranges[r][0])),
+            -abs(cy - (row_ranges[r][0] + row_ranges[r][1]) / 2),
+        ),
+    )
+    candidates = [k for k, c in enumerate(cells) if c.row <= row < c.row + c.rowspan]
+    if not candidates:
+        return max(range(len(cells)), key=lambda k: _fit(line, cells[k].box))
+    cx = (line[0] + line[2]) / 2
+    return max(
+        candidates,
+        key=lambda k: (
+            max(0.0, min(line[2], cells[k].box[2]) - max(line[0], cells[k].box[0])),
+            -abs(cx - (cells[k].box[0] + cells[k].box[2]) / 2),
+        ),
+    )
+
+
 def _fit(line: Sequence[float], cell: Sequence[float]) -> tuple[float, float]:
     overlap = max(0.0, min(line[2], cell[2]) - max(line[0], cell[0])) * max(
         0.0, min(line[3], cell[3]) - max(line[1], cell[1])
@@ -155,7 +191,23 @@ def _join(ids: list[int], boxes: Sequence[Sequence[float]], texts: Sequence[str]
     if not ids:
         return ""
     h = float(np.median([boxes[i][3] - boxes[i][1] for i in ids])) or 1.0
-    order = sorted(ids, key=lambda i: (round(boxes[i][1] / (0.7 * h)), -boxes[i][2]))
+    # Group pieces of one visual line (centres within half a line height) and
+    # read each group right to left; groups themselves go top to bottom.
+    # Bucketing y0 by a fixed fraction of h instead put two stacked lines in
+    # one bucket whenever they straddled no bucket boundary, letting the
+    # right-edge tie-break reverse them.
+    order: list[int] = []
+    group: list[int] = []
+    group_cy = 0.0
+    for i in sorted(ids, key=lambda i: (boxes[i][1] + boxes[i][3]) / 2):
+        cy = (boxes[i][1] + boxes[i][3]) / 2
+        if group and cy - group_cy >= 0.5 * h:
+            order.extend(sorted(group, key=lambda j: -boxes[j][2]))
+            group = []
+        if not group:
+            group_cy = cy
+        group.append(i)
+    order.extend(sorted(group, key=lambda j: -boxes[j][2]))
     return " ".join(texts[i] for i in order if texts[i]).strip()
 
 
