@@ -529,7 +529,7 @@ def _assets(
                 if pixels is None:
                     pixels = np.asarray(gray)
                 cells = table_model.cells(pixels, asset.box)
-                found = grid_table(cells, line_boxes, line_texts, gray=pixels, table_box=asset.box)
+                found = grid_table(cells, line_boxes, line_texts, gray=pixels, table_box=asset.box, table_id=file)
             if found is not None:
                 asset.cells = found.rows
                 asset.spans = [[list(s) for s in row] for row in found.spans]

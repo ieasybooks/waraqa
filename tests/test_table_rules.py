@@ -89,7 +89,7 @@ def test_visible_light_rules_and_off_white_paper(paper, ink):
     assert place(ruled_page([20, 220], [20, 120, 220], paper=paper, ink=ink)) == [["x", ""], ["", ""]]
 
 
-def test_separate_tables_use_page_coordinates():
+def test_separate_tables_use_page_coordinates_and_identify_the_affected_asset(caplog):
     class Model:
         def cells(self, gray, box):
             left, top, right, bottom = box
@@ -101,6 +101,7 @@ def test_separate_tables_use_page_coordinates():
         "page", Image.fromarray(page), regions, [LINE, (90, 314, 110, 334)], ["a", "b"], table_model=Model()
     )
     assert [a.cells for a in assets] == [[["a"], [""]], [[""], ["b"]]]
+    assert assets[0].file in caplog.text and assets[1].file not in caplog.text
 
 
 def test_shading_and_dotted_leaders_are_not_separators():
@@ -153,11 +154,13 @@ def test_unreliable_topology_disables_raster_matching():
         assert place(page, cells=cells)[-1] == ["x", ""]
 
 
-def test_partial_rule_in_merged_header_does_not_cut_its_text():
+@pytest.mark.parametrize("bottom", [55, 75, 78])
+def test_partial_rule_in_merged_header_does_not_cut_its_text(bottom):
     cells = [Cell((20, 20, 220, 75), 4, 2, colspan=2), *CELLS[2:]]
     page = ruled_page([20, 120, 220], [20, 75, 220])
     page[22:74, 119:122] = 255
-    table = grid_table(cells, [(80, 30, 160, 55), LINE], ["title", "x"], gray=page, table_box=LAYOUT)
+    page[32:54:5, 90:148] = 0  # Text ink aligned with a rule in the body.
+    table = grid_table(cells, [(80, 30, 160, bottom), LINE], ["title", "x"], gray=page, table_box=LAYOUT)
     assert table is not None and table.rows == [["title"], ["", "x"]]
     assert table.spans == [[(1, 2)], [(1, 1), (1, 1)]]
 
@@ -172,7 +175,8 @@ def test_rule_can_select_row_with_no_cell_starts():
     assert place(page, cells=cells, line=(40, 135, 60, 150)) == [["", "x"], [], [""]]
 
 
-def test_vertical_rules_still_allow_text_in_the_bottom_of_a_rowspan():
+@pytest.mark.parametrize("line", [(25, 150, 125, 174), (25, 150, 115, 190)])
+def test_vertical_rules_still_allow_text_in_the_bottom_of_a_rowspan(line):
     cells = [
         Cell((20, 20, 120, 175), 0, 0, rowspan=2),
         Cell((120, 20, 220, 60), 0, 1),
@@ -181,4 +185,20 @@ def test_vertical_rules_still_allow_text_in_the_bottom_of_a_rowspan():
         Cell((120, 180, 220, 220), 2, 1),
     ]
     page = ruled_page([20, 120, 220], [20, 220])
-    assert place(page, cells=cells, line=(25, 150, 125, 174)) == [["", "x"], [""], ["", ""]]
+    assert place(page, cells=cells, line=line) == [["", "x"], [""], ["", ""]]
+
+
+def test_rule_coverage_is_relative_to_the_unpadded_table():
+    page = ruled_page([20, 220], [20, 120, 220])
+    page[119:122, 140:] = 255
+    assert place(page) == [["x", ""], ["", ""]]
+    page[119:122, 120:] = 255
+    assert place(page) == [["", ""], ["x", ""]]
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_invalid_line_cannot_prevent_assignment_of_other_text(bad):
+    page = ruled_page([20, 120, 220], [20, 120, 220])
+    table = grid_table(CELLS, [LINE, (90, 90, bad, 110)], ["good", "bad"], gray=page, table_box=LAYOUT)
+    assert table is not None and "good" in table.rows[0][1].split()
+    assert sorted(word for row in table.rows for cell in row for word in cell.split()) == ["bad", "good"]

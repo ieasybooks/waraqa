@@ -157,6 +157,8 @@ class _Grid:
         self.starts: dict[int, list[int]] = {}
         for k, cell in enumerate(cells):
             self.starts.setdefault(cell.row, []).append(k)
+        for indices in self.starts.values():
+            indices.sort(key=lambda k: -cells[k].col)
         self.rows = sorted(self.starts)
         self.covering: dict[int, list[int]] = {r: [] for r in self.rows}
         for k, cell in enumerate(cells):
@@ -167,7 +169,6 @@ class _Grid:
 
         self.bounds = {}
         for r, indices in self.starts.items():
-            indices.sort(key=lambda k: -cells[k].col)
             single = [k for k in indices if cells[k].rowspan <= 1]
             boxes = [cells[k].box for k in single or indices]
             self.bounds[r] = min(b[1] for b in boxes), max(b[3] for b in boxes)
@@ -238,26 +239,32 @@ class _Grid:
         return self._check_coverage(line, best, candidates)
 
     def _check_coverage(self, line: Sequence[float], best: int, candidates: Sequence[int]) -> int:
-        # A short neighbouring cell can put the bottom of a rowspan outside
-        # every row envelope. Don't lose clear local evidence in that case.
+        if len(candidates) == 1:
+            return best
         size = area(line)
         covered = intersection_area(line, self.cells[best].box)
         if covered >= size:
             return best
         x0, y0, x1, y1 = line
         full = []
+        dominant = []
         for k in candidates:
-            left, top, right, bottom = self.cells[k].box
+            cell = self.cells[k]
+            left, top, right, bottom = cell.box
+            if top >= y1 or bottom <= y0 or left >= x1 or right <= x0:
+                continue
             if top <= y0 and bottom >= y1 and left <= x0 and right >= x1:
                 full.append(k)
+            if covered < size / 2 and intersection_area(line, cell.box) > size / 2:
+                dominant.append(k)
         if len(full) == 1:
             return full[0]
-        # A small spill can touch the next cell. Only override such a graze
-        # when a single alternative holds most of the line.
-        if covered < size / 10:
-            dominant = [k for k in candidates if intersection_area(line, self.cells[k].box) > size / 2]
-            if len(dominant) == 1:
-                return dominant[0]
+        # The row envelope deliberately excludes tall spanning cells. Their
+        # own extent can be decisive even when a spill exceeds a small graze.
+        if len(dominant) == 1:
+            k = dominant[0]
+            if covered < size / 10 or self.cells[k].rowspan > 1:
+                return k
         return best
 
 
@@ -268,6 +275,7 @@ def grid_table(
     *,
     gray: np.ndarray | None = None,
     table_box: Sequence[float] | None = None,
+    table_id: str = "Table",
 ) -> Table | None:
     if len(boxes) != len(texts):
         raise ValueError("Expected one text per table line box")
@@ -287,7 +295,8 @@ def grid_table(
             example = boxes[i], cells[k].row, cells[k].col
     if misses:
         log.warning(
-            "Table: %d line(s) placed without overlap with their predicted cell (example %s, row %d, column %d)",
+            "%s: %d line(s) placed without overlap with their predicted cell (example %s, row %d, column %d)",
+            table_id,
             misses,
             *example,
         )

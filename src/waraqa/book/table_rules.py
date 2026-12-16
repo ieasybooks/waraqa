@@ -74,15 +74,17 @@ def _axis_rules(
         return None
 
     # A spurious stroke can take the place of a missing border and still
-    # pass the count check. Test only where the stroke actually runs.
+    # pass the count check. Check the middle of each text box in both
+    # directions so a border touching the edge of a merged title is harmless.
     for line in lines:
         lo, hi = line[axis], line[axis + 2]
         left, right = line[1 - axis], line[3 - axis]
-        if lo >= hi or left >= right:
+        if not all(map(math.isfinite, line)) or lo >= hi or left >= right:
             continue
-        inset = (hi - lo) / 4
+        inset, cross_inset = (hi - lo) / 4, (right - left) / 4
         y0, y1 = max(0, int(lo + inset) - origin), math.ceil(hi - inset) - origin
-        x0, x1 = max(0, int(left) - cross_origin), min(ink.shape[1], math.ceil(right) - cross_origin)
+        x0 = max(0, int(left + cross_inset) - cross_origin)
+        x1 = min(ink.shape[1], math.ceil(right - cross_inset) - cross_origin)
         if y0 >= y1 or x0 >= x1 or not bands[y0:y1].any():
             continue
         # A break can leave a shorter segment across the text itself, even

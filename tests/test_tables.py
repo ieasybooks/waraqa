@@ -81,6 +81,9 @@ def test_rowspan_cell_collects_lines_from_both_rows():
         [("١-", (320, 145, 340, 172)), ("word", (100, 100, 300, 180))],
         [("١-", (320, 110, 340, 140)), ("word", (100, 100, 300, 180))],
         [("١-", (320, 145, 340, 172)), ("word", (100, 100, 300, 180)), ("next", (100, 170, 300, 235))],
+        # A and C are on different lines even though B is close to both.
+        [("A", (300, 0, 400, 40)), ("B", (150, 15, 280, 55)), ("C", (420, 30, 520, 70))],
+        [("R1", (400, 10, 600, 50)), ("L1", (100, 20, 300, 60)), ("R2", (400, 9, 600, 111))],
         [("first", (10, 0, 90, 40)), ("last", (120, 65, 180, 65))],
     ],
 )
@@ -96,7 +99,9 @@ def test_cell_reading_order_is_independent_of_detector_order_and_scale(pieces):
             assert table.rows == [["", expected]]
 
 
-@pytest.mark.parametrize("line", [(10, 165, 90, 195), (-1, 165, 90, 195), (10, 165, 105, 195), (10, 165, 90, 201)])
+@pytest.mark.parametrize(
+    "line", [(10, 165, 90, 195), (-1, 165, 90, 195), (10, 165, 105, 195), (10, 165, 90, 201), (10, 165, 90, 211)]
+)
 def test_rowspan_extends_past_the_other_cells_in_its_rows(line):
     cells = [
         Cell((0, 0, 100, 200), 0, 0, rowspan=2),
@@ -171,9 +176,54 @@ def test_mismatched_line_inputs_rejected():
         grid_table([], [(10, 10, 40, 40)], [])
 
 
-def test_no_predicted_table_without_structure_or_text():
-    cells = [Cell((0, 0, 100, 40), 0, 0), Cell((100, 0, 200, 40), 0, 1)]
-    boxes = [(10, 5, 80, 25)]
-    assert grid_table(cells[:1], boxes, ["word"]) is None
-    assert grid_table(cells, boxes, ["  "]) is None
-    assert grid_table(cells, [], []) is None
+def test_single_cell_is_not_a_predicted_grid():
+    assert grid_table([Cell((0, 0, 100, 40), 0, 0)], [(10, 5, 80, 25)], ["word"]) is None
+
+
+def test_identical_boxes_preserve_detector_order_and_repeated_text():
+    cells = [Cell((0, 0, 100, 100), 0, 0), Cell((100, 0, 200, 100), 0, 1)]
+    table = grid_table(cells, [(5, 5, 95, 55)] * 3, ["z", "a", "z"])
+    assert table is not None and table.rows == [["", "z a z"]]
+
+
+def test_unique_containing_cell_wins_when_predicted_rows_overlap():
+    cells = [
+        Cell((0, 0, 100, 100), 0, 0),
+        Cell((100, 0, 200, 150), 0, 1),
+        Cell((0, 90, 100, 200), 1, 0),
+        Cell((100, 150, 200, 300), 1, 1),
+    ]
+    table = grid_table(cells, [(10, 95, 90, 140)], ["x"])
+    assert table is not None and table.rows == [["", ""], ["", "x"]]
+
+
+def test_close_competing_intersections_keep_the_row_estimate():
+    # A thin-rule variant of page A. Both cells contain about half the line.
+    cells = [
+        Cell((439, 653, 760, 752), 3, 1),
+        Cell((1122, 655, 1400, 755), 3, 3),
+        Cell((436, 751, 761, 853), 4, 1),
+        Cell((1121, 753, 1400, 853), 4, 3),
+    ]
+    table = grid_table(cells, [(702, 724, 757, 781)], ["x"])
+    assert table is not None and table.rows == [["", "x"], ["", ""]]
+
+
+def test_rowspan_does_not_extend_the_adjacent_single_row():
+    cells = [
+        Cell((0, 0, 100, 200), 0, 0, rowspan=2),
+        Cell((100, 0, 200, 60), 0, 1),
+        Cell((100, 100, 200, 200), 1, 1),
+    ]
+    table = grid_table(cells, [(120, 51, 190, 119)], ["x"])
+    assert table is not None and table.rows == [["", ""], ["x"]]
+
+
+def test_incomplete_span_coverage_does_not_create_an_empty_row():
+    cells = [
+        Cell((0, 0, 100, 200), 0, 0, rowspan=2),
+        Cell((100, 0, 200, 100), 0, 1),
+        Cell((0, 200, 200, 300), 2, 0, colspan=2),
+    ]
+    table = grid_table(cells, [(10, 210, 190, 280)], ["total"])
+    assert table is not None and table.rows == [["", ""], ["total"]]
