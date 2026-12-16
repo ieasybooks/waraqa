@@ -291,6 +291,7 @@ def load_locked_metadata(
     *,
     data_dir: Path | None = None,
     include_image_hashes: bool = False,
+    out_sizes: dict[str, tuple[int, int]] | None = None,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Load canonical ``({id: ref}, {id: image_sha256})`` from locked parquets, verifying content digests."""
     lock = lock or load_lock()
@@ -341,6 +342,9 @@ def load_locked_metadata(
                         ih = sha256_bytes(data)
                         img_hashes[sid] = ih
                         img_pairs.append([sid, ih])
+                    if out_sizes is not None:
+                        with Image.open(io.BytesIO(data)) as im:
+                            out_sizes[sid] = im.size
                 global_idx += 1
 
     if len(refs) != spec["row_count"]:
@@ -444,7 +448,7 @@ def serialize_page(page: Page, recipe: str) -> dict[str, Any]:
     toc = table_of_contents(renderer.headings, len(chunks))
     levels = book_export.heading_levels(toc)
     hyp_render_html = "\n".join(chunks)
-    hyp_export_md = book_export.markdown(book_export.blocks(chunks), levels, title=None).strip()
+    hyp_export_md = book_export.markdown(book_export.blocks(chunks), levels, title=None)
     hyp_diag_plain_tables = render_page_with_pipe_tables(page, include_headers=True)
     n_tables = sum(1 for a in page.assets if a.label == "table" and any(c.strip() for row in a.cells for c in row))
     primary = hyp_export_md if recipe == "misraj" else hyp_plain
@@ -561,11 +565,13 @@ def run_sample(
     *,
     force_mode: str = "router",
     reader_sha256: str = "",
+    waraqa_version: str = WARAQA_VERSION,
+    git_sha: str = "",
 ) -> dict[str, Any]:
     """Run one sample with strict 1-page isolation; catch runtime exceptions into structured error rows."""
     t0 = time.perf_counter()
     width = height = 0
-    route = force_mode
+    route = "error"
     try:
         with Image.open(io.BytesIO(sample.image_bytes)) as im:
             im.load()
@@ -576,9 +582,25 @@ def run_sample(
                 fix_book([ap.page])
                 payload: dict[str, Any] = serialize_page(ap.page, sample.recipe)
             elif route == "line-split":
-                payload = {"hyp": models.reader.read(im, crop=True, split=True)}
+                line_text = models.reader.read(im, crop=True, split=True)
+                payload = {
+                    "hyp": line_text,
+                    "hyp_export_md": line_text,
+                    "hyp_render_html": line_text,
+                    "hyp_plain": line_text,
+                    "hyp_noheaders": line_text,
+                    "hyp_diag_plain_tables": line_text,
+                }
             elif route == "line-nosplit":
-                payload = {"hyp": models.reader.read(im, crop=True, split=False)}
+                line_text = models.reader.read(im, crop=True, split=False)
+                payload = {
+                    "hyp": line_text,
+                    "hyp_export_md": line_text,
+                    "hyp_render_html": line_text,
+                    "hyp_plain": line_text,
+                    "hyp_noheaders": line_text,
+                    "hyp_diag_plain_tables": line_text,
+                }
             else:
                 raise ValueError(f"unknown route {route!r}")
     except Exception as exc:
@@ -586,12 +608,13 @@ def run_sample(
         payload = {"hyp": f"<<ERROR {err_msg}>>", "error": err_msg}
 
     elapsed_s = time.perf_counter() - t0
-    return {
+    rec: dict[str, Any] = {
         "id": sample.id,
         "dataset": sample.dataset,
         "dataset_commit_sha": sample.commit_sha,
         "image_sha256": sample.image_sha256,
         "model_reader_sha256": reader_sha256,
+        "waraqa_version": waraqa_version,
         "ref": sample.reference,
         **payload,
         "route": route,
@@ -599,6 +622,9 @@ def run_sample(
         "height": height,
         "elapsed_s": round(elapsed_s, 6),
     }
+    if git_sha:
+        rec["git_sha"] = git_sha
+    return rec
 
 
 # --------------------------------------------------------------------------- strict JSONL reading & resume recovery
@@ -609,11 +635,15 @@ def load_existing_jsonl_for_resume(
     expected_force_mode: str,
     expected_reader_sha256: str,
     expected_omit_ref: bool,
+    expected_commit_sha: str | None = None,
+    expected_waraqa_version: str | None = None,
+    expected_git_sha: str | None = None,
 ) -> tuple[set[str], int]:
     """Read an existing JSONL strictly on ``\\n``, recovering a single truncated EOF line if needed.
 
-    Validates provenance on every existing row (dataset, reader SHA-256, route vs force_mode, ref policy)
-    and fails loudly on mid-file corruption or incompatible rows.
+    Validates provenance on every existing row (dataset, commit SHA, reader SHA-256, code version,
+    exact geometry route vs force_mode, and ref policy), appends a missing trailing ``\\n`` after a
+    valid final row, and fails loudly on mid-file corruption or incompatible rows.
     """
     if not path.exists():
         return set(), 0
@@ -658,26 +688,62 @@ def load_existing_jsonl_for_resume(
             raise RuntimeError(
                 f"{path}:{line_no}: dataset provenance mismatch ({rec.get('dataset')!r} != {dataset_name!r})"
             )
+        if expected_commit_sha is not None and rec.get("dataset_commit_sha") != expected_commit_sha:
+            raise RuntimeError(
+                f"{path}:{line_no}: dataset_commit_sha mismatch "
+                f"({rec.get('dataset_commit_sha')!r} != {expected_commit_sha!r})"
+            )
         if rec.get("model_reader_sha256") != expected_reader_sha256:
             raise RuntimeError(
                 f"{path}:{line_no}: reader SHA-256 mismatch "
                 f"({rec.get('model_reader_sha256')!r} != {expected_reader_sha256!r})"
             )
+        if expected_waraqa_version is not None and rec.get("waraqa_version") != expected_waraqa_version:
+            raise RuntimeError(
+                f"{path}:{line_no}: waraqa_version mismatch "
+                f"({rec.get('waraqa_version')!r} != {expected_waraqa_version!r})"
+            )
+        if expected_git_sha is not None and rec.get("git_sha") != expected_git_sha:
+            raise RuntimeError(f"{path}:{line_no}: git_sha mismatch ({rec.get('git_sha')!r} != {expected_git_sha!r})")
         has_ref = "ref" in rec and rec["ref"] is not None
         if expected_omit_ref and has_ref:
             raise RuntimeError(f"{path}:{line_no}: existing row contains raw 'ref' under omit_ref=True policy")
         if not expected_omit_ref and not has_ref:
             raise RuntimeError(f"{path}:{line_no}: existing row missing 'ref' under --include-ref mode")
+
         row_route = rec.get("route")
-        if expected_force_mode != "router" and row_route != expected_force_mode:
-            raise RuntimeError(
-                f"{path}:{line_no}: route {row_route!r} incompatible with force_mode={expected_force_mode!r}"
-            )
-        if expected_force_mode == "router" and row_route not in ("page", "line-split"):
-            raise RuntimeError(f"{path}:{line_no}: route {row_route!r} incompatible with force_mode='router'")
+        is_error_row = bool(rec.get("error")) or str(rec.get("hyp") or "").startswith("<<ERROR")
+        if is_error_row:
+            if row_route not in ("error", "page", "line-split", "line-nosplit"):
+                raise RuntimeError(f"{path}:{line_no}: invalid route {row_route!r} on error row")
+        elif expected_force_mode != "router":
+            if row_route != expected_force_mode:
+                raise RuntimeError(
+                    f"{path}:{line_no}: route {row_route!r} incompatible with force_mode={expected_force_mode!r}"
+                )
+        else:
+            w_val = rec.get("width")
+            h_val = rec.get("height")
+            if not isinstance(w_val, int) or not isinstance(h_val, int) or w_val <= 0 or h_val <= 0:
+                raise RuntimeError(
+                    f"{path}:{line_no}: non-error router row missing positive width/height ({w_val!r}x{h_val!r})"
+                )
+            expected_route = route_image(w_val, h_val, force_mode="router")
+            if row_route != expected_route:
+                raise RuntimeError(
+                    f"{path}:{line_no}: route {row_route!r} incompatible with geometry {w_val}x{h_val} "
+                    f"(expected {expected_route!r})"
+                )
 
         done_ids.add(sid)
         valid_byte_end += len(line_bytes) + 1
+
+    # If the final line was valid JSON without a trailing LF, append LF + fsync before resuming writes!
+    if not had_trailing_nl and not truncated_tail:
+        with path.open("ab") as fh:
+            fh.write(b"\n")
+            fh.flush()
+            os.fsync(fh.fileno())
 
     return done_ids, truncated_tail
 
@@ -769,6 +835,12 @@ def run_determinism_check(
             raise RuntimeError(
                 f"determinism worker (threads={n_threads}) returned {got_desc} items (expected {expected_total})"
             )
+        err_keys = [k for k, v in parsed.items() if str(v).startswith("<<ERROR")]
+        if err_keys:
+            raise RuntimeError(
+                f"determinism worker (threads={n_threads}) encountered {len(err_keys)} sample errors "
+                f"(e.g. {err_keys[0]}: {parsed[err_keys[0]]!r})"
+            )
         runs[n_threads] = parsed
 
     t1, t4 = runs[1], runs[4]
@@ -806,6 +878,8 @@ def _determinism_worker(args: argparse.Namespace, lock: dict[str, Any]) -> None:
     for ds_name, count in (("kitab_hindawi", 25), ("kitab_patsocr", 25)):
         for sample in iter_locked_samples(ds_name, lock, data_dir=args.data_dir, verify_digests=False, limit=count):
             rec = run_sample(models, sample, force_mode="router", reader_sha256=reader_sha)
+            if rec.get("error") or str(rec.get("hyp") or "").startswith("<<ERROR"):
+                raise RuntimeError(f"determinism worker failed on {ds_name}/{sample.id}: {rec.get('error')}")
             out[f"{ds_name}/{sample.id}"] = rec["hyp"]
     print(json.dumps(out, ensure_ascii=False, allow_nan=False))
 
@@ -894,6 +968,7 @@ def main(argv: list[str] | None = None) -> int:
     reader_sha = resolved.metadata["reader"]["sha256"]
     immutable_keys = {
         "schema_version": 2,
+        "provenance_kind": "fresh_run",
         "variant": args.variant,
         "force_mode": args.force_mode,
         "threads": args.threads,
@@ -904,6 +979,11 @@ def main(argv: list[str] | None = None) -> int:
         "omit_ref": omit_ref_default,
         "primary_misraj_serialization": "export_markdown_v1",
         "primary_kitab_serialization": "plain_text_include_headers_v1",
+        "waraqa_version": WARAQA_VERSION,
+        "git_sha": git_sha,
+        "git_dirty": git_dirty,
+        "onnxruntime_version": ort.__version__,
+        "python_version": platform.python_version(),
     }
 
     existing_cfg: dict[str, Any] = {}
@@ -933,11 +1013,6 @@ def main(argv: list[str] | None = None) -> int:
             "status": status,
             "diagnostic_override": args.force_mode != "router" or args.limit is not None,
             "limit": args.limit,
-            "waraqa_version": WARAQA_VERSION,
-            "git_sha": git_sha,
-            "git_dirty": git_dirty,
-            "onnxruntime_version": ort.__version__,
-            "python_version": platform.python_version(),
             "platform": platform.platform(),
             "cpu_model": _cpu_model(),
             "cpu_count": os.cpu_count(),
@@ -964,6 +1039,9 @@ def main(argv: list[str] | None = None) -> int:
             expected_force_mode=args.force_mode,
             expected_reader_sha256=reader_sha,
             expected_omit_ref=ds_omit_ref,
+            expected_commit_sha=spec["commit_sha"],
+            expected_waraqa_version=WARAQA_VERSION,
+            expected_git_sha=git_sha,
         )
         if recovered_tail:
             print(f"[{ds_name}] recovered 1 truncated trailing JSONL line before resuming", flush=True)
@@ -975,15 +1053,46 @@ def main(argv: list[str] | None = None) -> int:
             flush=True,
         )
 
+        existing_rows_by_id = {str(r["id"]): r for r in iter_jsonl_strict(out_jsonl)} if done_ids else {}
+        seen_canonical_ids: set[str] = set()
         ds_t0 = time.perf_counter()
         written_this_run = 0
         with out_jsonl.open("a", encoding="utf-8") as fh:
             for sample in iter_locked_samples(
                 ds_name, lock, data_dir=args.data_dir, verify_digests=True, limit=args.limit
             ):
+                seen_canonical_ids.add(sample.id)
                 if sample.id in done_ids:
+                    ex = existing_rows_by_id[sample.id]
+                    if ex.get("image_sha256") != sample.image_sha256:
+                        raise RuntimeError(
+                            f"{out_jsonl}: existing row {sample.id!r} image_sha256 mismatch "
+                            f"({ex.get('image_sha256')!r} != {sample.image_sha256!r})"
+                        )
+                    is_err = bool(ex.get("error")) or str(ex.get("hyp") or "").startswith("<<ERROR")
+                    if not is_err:
+                        with Image.open(io.BytesIO(sample.image_bytes)) as im:
+                            actual_w, actual_h = im.size
+                        if (ex.get("width"), ex.get("height")) != (actual_w, actual_h):
+                            raise RuntimeError(
+                                f"{out_jsonl}: existing row {sample.id!r} dimensions "
+                                f"({ex.get('width')}x{ex.get('height')}) != canonical ({actual_w}x{actual_h})"
+                            )
+                        expected_route = route_image(actual_w, actual_h, force_mode=args.force_mode)
+                        if ex.get("route") != expected_route:
+                            raise RuntimeError(
+                                f"{out_jsonl}: existing row {sample.id!r} route {ex.get('route')!r} "
+                                f"!= expected {expected_route!r} for {actual_w}x{actual_h}"
+                            )
                     continue
-                rec = run_sample(models, sample, force_mode=args.force_mode, reader_sha256=reader_sha)
+                rec = run_sample(
+                    models,
+                    sample,
+                    force_mode=args.force_mode,
+                    reader_sha256=reader_sha,
+                    waraqa_version=WARAQA_VERSION,
+                    git_sha=git_sha,
+                )
                 if ds_omit_ref:
                     rec.pop("ref", None)
                 fh.write(json.dumps(rec, ensure_ascii=False, allow_nan=False) + "\n")
@@ -996,6 +1105,14 @@ def main(argv: list[str] | None = None) -> int:
                         f"({written_this_run / max(dt, 1e-6):.2f} items/s)",
                         flush=True,
                     )
+
+        if args.limit is None:
+            unknown_ids = sorted(done_ids - seen_canonical_ids)
+            if unknown_ids:
+                raise RuntimeError(
+                    f"{out_jsonl}: existing rows contain {len(unknown_ids)} unknown IDs not in locked "
+                    f"{ds_name} (e.g. {unknown_ids[:5]})"
+                )
 
         ds_wall_s = time.perf_counter() - ds_t0
         all_rows = list(iter_jsonl_strict(out_jsonl))

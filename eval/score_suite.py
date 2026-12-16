@@ -47,6 +47,7 @@ from eval.run_waraqa import (  # noqa: E402
     iter_jsonl_strict,
     load_lock,
     load_locked_metadata,
+    route_image,
     sha256_file,
 )
 from eval.vendor import kitab_official, nuqta_score  # noqa: E402
@@ -55,8 +56,29 @@ from waraqa.alphabet import ARABIC_LETTER_RE, base_text  # noqa: E402
 EVAL_DIR = Path(__file__).resolve().parent
 VENDOR_DIR = EVAL_DIR / "vendor"
 DEFAULT_DEV_IDS_PATH = EVAL_DIR / "dev_ids.json"
+DEFAULT_CLUSTER_MAPS_PATH = EVAL_DIR / "cluster_maps.json"
 
 MIN_CLUSTERS_FOR_CI = 20
+
+FORBIDDEN_HYP_FIELDS = frozenset(
+    {
+        "ref",
+        "reference",
+        "id",
+        "dataset",
+        "dataset_commit_sha",
+        "image_sha256",
+        "model_reader_sha256",
+        "waraqa_version",
+        "git_sha",
+        "error",
+        "finish_reason",
+        "route",
+        "width",
+        "height",
+        "elapsed_s",
+    }
+)
 
 PINNED_VENDOR_SHA256: dict[str, str] = {
     "kitab_official.py": "0b8b3bc815b3484a90fdb62538e44ec6ba2bd8d6084919afbb3fadb8545de05d",
@@ -85,12 +107,17 @@ VOCALIZATION_MARKS = frozenset(
 VOCALIZATION_RE = re.compile(r"[\u064B-\u0652\u0670]")
 TATWEEL = "\u0640"
 
-# Symmetric plain-text normalizer regexes (self-closing img handled BEFORE paired img so real text is never eaten).
+# Symmetric plain-text normalizer regexes:
+# Paired <img|image>...</img|image> runs FIRST with negative lookahead forbidding nested <img|<image opens,
+# so `<image>image here</image>` is stripped cleanly AND `<img src="a"> text <img>b</img>` keeps `text`!
 _MD_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _MD_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
-_HTML_IMG_SELF = re.compile(r"<(?:img|image)\b[^>]*/>|<image>", re.I)
-_HTML_IMG_PAIRED = re.compile(r"<(img|image)\b[^>]*>.*?</\1>", re.I | re.S)
-_HTML_IMG_OPEN = re.compile(r"<(?:img|image)\b[^>]*>", re.I)
+_HTML_IMG_PAIRED = re.compile(
+    r"<(img|image)\b(?![^>]*/>)[^>]*>(?:(?!<(?:img|image)\b).)*?</\1>",
+    re.I | re.S,
+)
+_HTML_IMG_SELF = re.compile(r"<(?:img|image)\b[^>]*/>", re.I)
+_HTML_IMG_OPEN = re.compile(r"</?(?:img|image)\b[^>]*>", re.I)
 _BARE_IMAGE_HERE = re.compile(r"(?im)^\s*(?:\[?\s*image\s+here\s*\]?)\s*$")
 _CODE_FENCE = re.compile(r"```[a-zA-Z0-9_-]*")
 _HTML_TAG = re.compile(r"</?[a-zA-Z][a-zA-Z0-9_:-]*\b[^>]*/?>")
@@ -142,9 +169,9 @@ def strip_markup_keep_cells(text: str) -> str:
     """Symmetric plain-text extractor for mixed documents: drops markup & image placeholders, KEEPS table cell text."""
     s = unicodedata.normalize("NFC", text or "")
     s = _CODE_FENCE.sub(" ", s)
-    # Strip self-closing image tags BEFORE paired tags so `<img src="a"/> text <img>b</img>` keeps `text`!
-    s = _HTML_IMG_SELF.sub(" ", s)
+    # Paired innermost <img|image>...</img|image> runs BEFORE self-closing/unclosed opens!
     s = _HTML_IMG_PAIRED.sub(" ", s)
+    s = _HTML_IMG_SELF.sub(" ", s)
     s = _HTML_IMG_OPEN.sub(" ", s)
     s = _MD_IMAGE.sub(" ", s)
     s = _MD_LINK.sub(r"\1", s)
@@ -319,11 +346,18 @@ def load_prediction_rows(
     data_dir: Path | None = None,
     hyp_field: str = "hyp",
     strict: bool = True,
+    run_config: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], int, int]:
     """Load prediction JSONL strictly on ``\\n``, validate provenance, and score failures as ``""``.
 
-    Returns ``(rows, n_errors, n_refusals)``. Never silently falls back when ``hyp_field`` is missing.
+    Returns ``(rows, n_errors, n_refusals)``. Rejects forbidden fields (e.g. ``ref``) as ``hyp_field``
+    and never silently falls back when ``hyp_field`` is missing on a non-error row.
     """
+    if hyp_field in FORBIDDEN_HYP_FIELDS:
+        raise ValueError(
+            f"forbidden --hyp-field {hyp_field!r}: cannot score reference or metadata fields as predictions"
+        )
+
     raw_by_id: dict[str, dict[str, Any]] = {}
     ordered_ids: list[str] = []
     for rec in iter_jsonl_strict(path):
@@ -346,15 +380,20 @@ def load_prediction_rows(
     if dataset_name == "kitab_khattparagraph" and len(raw_by_id) > 200:
         raise ValueError(f"{path}: kitab_khattparagraph has {len(raw_by_id)} rows (> 200 train-only limit)")
 
+    spec: dict[str, Any] | None = None
     canonical_refs: dict[str, str] | None = None
     canonical_img_hashes: dict[str, str] | None = None
+    canonical_sizes: dict[str, tuple[int, int]] = {}
     has_any_img_hash = any("image_sha256" in r and r["image_sha256"] for r in raw_by_id.values())
+    check_routes = bool(strict and run_config and run_config.get("force_mode") == "router")
     if dataset_name is not None and lock is not None and dataset_name in lock.get("datasets", {}):
+        spec = lock["datasets"][dataset_name]
         canonical_refs, canonical_img_hashes = load_locked_metadata(
             dataset_name,
             lock,
             data_dir=data_dir,
             include_image_hashes=has_any_img_hash,
+            out_sizes=canonical_sizes if check_routes else None,
         )
         expected_ids = set(canonical_refs.keys())
         got_ids = set(raw_by_id.keys())
@@ -370,6 +409,11 @@ def load_prediction_rows(
                 f"{path} ({dataset_name}): invalid ID coverage — missing={len(missing)} (e.g. {missing[:5]})"
             )
         ordered_ids = [sid for sid in canonical_refs if sid in raw_by_id]
+
+    cfg_reader_sha = run_config.get("reader_sha256") if run_config else None
+    cfg_force_mode = run_config.get("force_mode") if run_config else None
+    cfg_git_sha = run_config.get("git_sha") if run_config else None
+    cfg_waraqa_ver = run_config.get("waraqa_version") if run_config else None
 
     rows: list[dict[str, Any]] = []
     n_errors = 0
@@ -393,6 +437,34 @@ def load_prediction_rows(
         else:
             ref = rec["ref"]
 
+        if (
+            spec is not None
+            and (rec.get("dataset_commit_sha") or (strict and cfg_reader_sha is not None))
+            and rec.get("dataset_commit_sha") != spec["commit_sha"]
+        ):
+            raise ValueError(
+                f"{path} ({dataset_name}): dataset_commit_sha mismatch for {sid!r} "
+                f"({rec.get('dataset_commit_sha')!r} != {spec['commit_sha']!r})"
+            )
+        if strict and cfg_reader_sha is not None and rec.get("model_reader_sha256") != cfg_reader_sha:
+            raise ValueError(
+                f"{path} ({dataset_name}): model_reader_sha256 mismatch for {sid!r} "
+                f"({rec.get('model_reader_sha256')!r} != {cfg_reader_sha!r})"
+            )
+        if strict and cfg_git_sha is not None and rec.get("git_sha") is not None and rec["git_sha"] != cfg_git_sha:
+            raise ValueError(
+                f"{path} ({dataset_name}): git_sha mismatch for {sid!r} ({rec['git_sha']!r} != {cfg_git_sha!r})"
+            )
+        if (
+            strict
+            and cfg_waraqa_ver is not None
+            and rec.get("waraqa_version") is not None
+            and rec["waraqa_version"] != cfg_waraqa_ver
+        ):
+            raise ValueError(
+                f"{path} ({dataset_name}): waraqa_version mismatch for {sid!r} "
+                f"({rec['waraqa_version']!r} != {cfg_waraqa_ver!r})"
+            )
         if canonical_img_hashes and rec.get("image_sha256") and rec["image_sha256"] != canonical_img_hashes[sid]:
             raise ValueError(
                 f"{path} ({dataset_name}): image_sha256 mismatch for {sid!r} "
@@ -400,34 +472,94 @@ def load_prediction_rows(
             )
 
         # Detect explicit errors / safety refusals BEFORE requiring alternate serialization fields.
-        base_hyp = str(rec.get("hyp") or "")
+        raw_base = rec.get("hyp")
+        base_hyp = "" if raw_base is None else str(raw_base)
         finish_reason = str(rec.get("finish_reason") or "").upper()
+        is_refusal_reason = finish_reason in REFUSAL_FINISH_REASONS
         has_err_flag = base_hyp.startswith("<<ERROR") or bool(rec.get("error"))
-        is_refusal = finish_reason in REFUSAL_FINISH_REASONS and not base_hyp.strip()
 
         if base_hyp.startswith("<<ERROR"):
             n_errors += 1
-            rows.append({"id": sid, "ref": ref, "hyp": "", "is_error": True, "is_refusal": False})
+            if is_refusal_reason:
+                n_refusals += 1
+            rows.append(
+                {
+                    "id": sid,
+                    "ref": ref,
+                    "hyp": "",
+                    "is_error": True,
+                    "is_refusal": is_refusal_reason,
+                    "partial_with_error": False,
+                }
+            )
             continue
-        if is_refusal:
+        if is_refusal_reason and not base_hyp.strip():
             n_errors += 1
             n_refusals += 1
-            rows.append({"id": sid, "ref": ref, "hyp": "", "is_error": True, "is_refusal": True})
+            rows.append(
+                {
+                    "id": sid,
+                    "ref": ref,
+                    "hyp": "",
+                    "is_error": True,
+                    "is_refusal": True,
+                    "partial_with_error": False,
+                }
+            )
             continue
 
-        # Require requested hyp_field explicitly — NEVER silently fall back to 'hyp'!
+        # Explicit error row with missing/null/blank requested hyp_field -> clean error (not KeyError).
+        if has_err_flag and (hyp_field not in rec or rec[hyp_field] is None or not str(rec[hyp_field]).strip()):
+            n_errors += 1
+            if is_refusal_reason:
+                n_refusals += 1
+            rows.append(
+                {
+                    "id": sid,
+                    "ref": ref,
+                    "hyp": "",
+                    "is_error": True,
+                    "is_refusal": is_refusal_reason,
+                    "partial_with_error": False,
+                }
+            )
+            continue
+
+        # Require requested hyp_field explicitly on non-error rows — NEVER silently fall back to 'hyp'!
         if hyp_field not in rec or rec[hyp_field] is None:
             raise KeyError(
                 f"{path}: requested --hyp-field {hyp_field!r} missing on non-error row {sid!r} "
                 f"(available keys: {sorted(rec.keys())})"
             )
+
+        # Validate route vs run_config & canonical geometry on non-error rows under strict scoring.
+        if strict and cfg_force_mode is not None:
+            row_route = rec.get("route")
+            if cfg_force_mode == "router" and sid in canonical_sizes:
+                cw, ch = canonical_sizes[sid]
+                expected_route = route_image(cw, ch, force_mode="router")
+                if row_route != expected_route:
+                    raise ValueError(
+                        f"{path} ({dataset_name}): row {sid!r} route={row_route!r} mismatches canonical "
+                        f"geometry {cw}x{ch} (expected {expected_route!r})"
+                    )
+            elif cfg_force_mode != "router" and row_route is not None and row_route != cfg_force_mode:
+                raise ValueError(
+                    f"{path} ({dataset_name}): row {sid!r} route={row_route!r} != force_mode={cfg_force_mode!r}"
+                )
+
         hyp_val = str(rec[hyp_field])
-        if has_err_flag and not hyp_val.strip():
-            n_errors += 1
-            rows.append({"id": sid, "ref": ref, "hyp": "", "is_error": True, "is_refusal": False})
-            continue
-        # Preserve usable partial outputs intact (never overwrite non-empty partial hyp with '').
-        rows.append({"id": sid, "ref": ref, "hyp": hyp_val, "is_error": False, "is_refusal": False})
+        # Preserve usable partial outputs intact while retaining failure metadata!
+        rows.append(
+            {
+                "id": sid,
+                "ref": ref,
+                "hyp": hyp_val,
+                "is_error": False,
+                "is_refusal": False,
+                "partial_with_error": has_err_flag,
+            }
+        )
 
     return rows, n_errors, n_refusals
 
@@ -488,6 +620,7 @@ def score_dataset_rows(
     rows: list[dict[str, Any]],
     *,
     recipe: str,
+    dataset_name: str | None = None,
     teds_jobs: int = 1,
     with_teds: bool = True,
     n_errors: int = 0,
@@ -495,6 +628,9 @@ def score_dataset_rows(
     include_tashkeel: bool = False,
 ) -> dict[str, Any]:
     """Score one dataset using vendored official KITAB/Misraj recipes plus NFC & symmetric diagnostics."""
+    if dataset_name == "al_ghayah_50" and include_tashkeel:
+        raise ValueError("tashkeel/exact-letter metrics are forbidden on al_ghayah_50 (digital Shamela ref)")
+
     official_rows = [{"id": r["id"], "ref": r["ref"], "hyp": r["hyp"]} for r in rows]
     if recipe == "kitab":
         official = nuqta_score.score_kitab(official_rows)
@@ -505,12 +641,14 @@ def score_dataset_rows(
 
     refs_raw = [r["ref"] for r in rows]
     hyps_raw = [r["hyp"] for r in rows]
+    n_partial_errors = sum(1 for r in rows if r.get("partial_with_error"))
 
     out: dict[str, Any] = {
         "recipe": recipe,
         "samples": len(rows),
         "errors": n_errors,
         "refusals": n_refusals,
+        "partial_errors": n_partial_errors,
         "error_rate": n_errors / max(1, len(rows)),
         "refusal_rate": n_refusals / max(1, len(rows)),
         "runaways": official["runaways"],
@@ -534,20 +672,22 @@ def score_dataset_rows(
     }
 
     if recipe == "kitab":
-        strict_stats = _cer_stats(
-            [(normalize_strict_nfc(r), normalize_strict_nfc(h)) for r, h in zip(refs_raw, hyps_raw)]
-        )
-        exact_stats = _cer_stats(
-            [(normalize_exact_letter(r), normalize_exact_letter(h)) for r, h in zip(refs_raw, hyps_raw)]
-        )
         base_stats = _cer_stats([(base_text(r), base_text(h)) for r, h in zip(refs_raw, hyps_raw)])
-        out["strict_nfc_cer"] = strict_stats["cer"]
-        out["exact_letter_cer"] = exact_stats["cer"]
         out["legacy_base_cer"] = base_stats["cer"]
-        out["_exact_eds"] = exact_stats["_eds"]
-        out["_exact_ref_lens"] = exact_stats["_ref_lens"]
         out["_base_eds"] = base_stats["_eds"]
         out["_base_ref_lens"] = base_stats["_ref_lens"]
+        # Al-Ghayah-50 uses a digital Shamela reference (~9.5 harakat/100 letters): emit Base & KITAB CER ONLY!
+        if dataset_name != "al_ghayah_50":
+            strict_stats = _cer_stats(
+                [(normalize_strict_nfc(r), normalize_strict_nfc(h)) for r, h in zip(refs_raw, hyps_raw)]
+            )
+            exact_stats = _cer_stats(
+                [(normalize_exact_letter(r), normalize_exact_letter(h)) for r, h in zip(refs_raw, hyps_raw)]
+            )
+            out["strict_nfc_cer"] = strict_stats["cer"]
+            out["exact_letter_cer"] = exact_stats["cer"]
+            out["_exact_eds"] = exact_stats["_eds"]
+            out["_exact_ref_lens"] = exact_stats["_ref_lens"]
     else:
         # Track 2 (misraj): compute Baseer standardized chrF per-page stats for exact MARS bootstrap!
         std_refs, std_hyps = [], []
@@ -648,13 +788,47 @@ def _build_clusters(
     default_cluster_keys: list[str],
     cluster_map: dict[str, str] | None = None,
 ) -> list[list[int]]:
-    """Group item indices into independent resampling clusters (by book/work ID or duplicate reference text)."""
-    groups: dict[str, list[int]] = defaultdict(list)
+    """Group item indices into independent resampling clusters via union-find.
+
+    Merges items that share EITHER a mapped book/work cluster key OR an identical normalized
+    reference text, so partial book maps never split duplicate-reference clusters.
+    """
+    n = len(ids)
+    parent = list(range(n))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            if ra < rb:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    seen_ref: dict[str, int] = {}
+    seen_map: dict[str, int] = {}
     for idx, (sid, fallback_key) in enumerate(zip(ids, default_cluster_keys)):
-        key = cluster_map[sid] if cluster_map and sid in cluster_map else fallback_key
-        groups[key].append(idx)
-    ordered_keys = sorted(groups.keys(), key=lambda k: min(ids[i] for i in groups[k]))
-    return [groups[k] for k in ordered_keys]
+        if fallback_key in seen_ref:
+            union(idx, seen_ref[fallback_key])
+        else:
+            seen_ref[fallback_key] = idx
+        if cluster_map and sid in cluster_map:
+            mkey = cluster_map[sid]
+            if mkey in seen_map:
+                union(idx, seen_map[mkey])
+            else:
+                seen_map[mkey] = idx
+
+    groups: dict[int, list[int]] = defaultdict(list)
+    for idx in range(n):
+        groups[find(idx)].append(idx)
+    ordered_roots = sorted(groups.keys(), key=lambda r: min(ids[i] for i in groups[r]))
+    return [groups[r] for r in ordered_roots]
 
 
 def _bootstrap_ratio_diffs(
@@ -996,22 +1170,32 @@ def paired_bootstrap_kitab_macro_diff(
 
 
 def apply_holm_bonferroni(candidates: list[dict[str, Any]], alpha: float = 0.05) -> None:
-    """In-place Holm-Bonferroni step-down correction across all row-winner bolding decisions."""
-    eligible = [c for c in candidates if c.get("all_beat_unadjusted") and c.get("ci_reliable")]
-    m = len(eligible)
+    """In-place Holm-Bonferroni step-down correction across the full pre-specified powered hypothesis family.
+
+    ``m`` counts EVERY adequately powered (``ci_reliable == True``) row decision BEFORE examining
+    p-values or unadjusted significance, preventing data-dependent under-counting.
+    """
+    powered = [c for c in candidates if c.get("ci_reliable")]
+    m = len(powered)
     for c in candidates:
         c["p_holm"] = None
         c["bold_winner"] = None
+        c["holm_family_size"] = m
     if m == 0:
         return
-    eligible.sort(key=lambda c: float(c["max_p_value"]))
+
+    def _eff_p(c: dict[str, Any]) -> float:
+        return float(c["max_p_value"]) if c.get("all_beat_unadjusted") else 1.0
+
+    powered.sort(key=_eff_p)
     running_max = 0.0
     rejected = True
-    for rank, c in enumerate(eligible):
-        adj = min(1.0, float(c["max_p_value"]) * (m - rank))
+    for rank, c in enumerate(powered):
+        eff_p = _eff_p(c)
+        adj = min(1.0, eff_p * (m - rank))
         running_max = max(running_max, adj)
         c["p_holm"] = running_max
-        if rejected and running_max < alpha:
+        if rejected and running_max < alpha and c.get("all_beat_unadjusted"):
             c["bold_winner"] = c["best"]
         else:
             rejected = False
@@ -1019,25 +1203,42 @@ def apply_holm_bonferroni(candidates: list[dict[str, Any]], alpha: float = 0.05)
 
 
 # --------------------------------------------------------------------------- directory scoring & sensitivity slices
-def _read_model_provenance(pred_dir: Path, lock_sha: str | None) -> dict[str, Any]:
+def _read_model_provenance(pred_dir: Path, lock_sha: str | None) -> tuple[dict[str, Any], dict[str, Any] | None]:
     cfg_path = pred_dir / "run_config.json"
     if not cfg_path.is_file():
-        return {"has_run_config": False, "status": "external_or_untracked", "diagnostic_override": False}
+        return (
+            {
+                "has_run_config": False,
+                "provenance_kind": "untracked",
+                "status": "external_or_untracked",
+                "diagnostic_override": False,
+            },
+            None,
+        )
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-    return {
+    prov = {
         "has_run_config": True,
+        "provenance_kind": cfg.get("provenance_kind", "fresh_run" if cfg.get("reader_sha256") else "unknown"),
         "status": cfg.get("status", "unknown"),
         "diagnostic_override": bool(cfg.get("diagnostic_override", False)),
         "force_mode": cfg.get("force_mode"),
         "variant": cfg.get("variant"),
         "router": cfg.get("router"),
+        "reader_sha256": cfg.get("reader_sha256"),
+        "waraqa_version": cfg.get("waraqa_version"),
+        "git_sha": cfg.get("git_sha"),
+        "git_dirty": cfg.get("git_dirty"),
+        "onnxruntime_version": cfg.get("onnxruntime_version"),
+        "python_version": cfg.get("python_version"),
         "total_model_bytes": cfg.get("total_model_bytes"),
         "model_load_rss_mb": cfg.get("model_load_rss_mb"),
         "lock_sha256": cfg.get("lock_sha256"),
         "lock_matches": (cfg.get("lock_sha256") == lock_sha) if (cfg.get("lock_sha256") and lock_sha) else None,
         "cpu_model": cfg.get("cpu_model"),
         "threads": cfg.get("threads"),
+        "source_files_sha256": cfg.get("source_files_sha256"),
     }
+    return prov, cfg
 
 
 def score_model_dir(
@@ -1055,9 +1256,17 @@ def score_model_dir(
     tashkeel_sets: set[str] | None = None,
 ) -> dict[str, Any]:
     """Score every locked ``<dataset>.jsonl`` inside ``pred_dir`` plus explicit sensitivity slices."""
+    if hyp_field in FORBIDDEN_HYP_FIELDS:
+        raise ValueError(
+            f"forbidden --hyp-field {hyp_field!r}: cannot score reference or metadata fields as predictions"
+        )
+    tash_set = tashkeel_sets or set()
+    if "al_ghayah_50" in tash_set:
+        raise ValueError("tashkeel/exact-letter metrics are forbidden on al_ghayah_50 (digital Shamela ref)")
+
+    provenance, raw_cfg = _read_model_provenance(pred_dir, lock_sha)
     per_dataset: dict[str, dict[str, Any]] = {}
     sensitivity: dict[str, dict[str, Any]] = {}
-    tash_set = tashkeel_sets or set()
 
     for jsonl_path in sorted(pred_dir.glob("*.jsonl")):
         ds_name = jsonl_path.stem
@@ -1071,10 +1280,12 @@ def score_model_dir(
             data_dir=data_dir,
             hyp_field=hyp_field,
             strict=strict,
+            run_config=raw_cfg,
         )
         per_dataset[ds_name] = score_dataset_rows(
             rows,
             recipe=spec["recipe"],
+            dataset_name=ds_name,
             teds_jobs=teds_jobs,
             with_teds=with_teds,
             n_errors=n_errors,
@@ -1100,6 +1311,7 @@ def score_model_dir(
                     score_dataset_rows(
                         unseen_rows,
                         recipe=spec["recipe"],
+                        dataset_name=ds_name,
                         teds_jobs=teds_jobs,
                         with_teds=with_teds,
                         n_errors=u_err,
@@ -1121,6 +1333,7 @@ def score_model_dir(
                         score_dataset_rows(
                             clean_rows,
                             recipe=spec["recipe"],
+                            dataset_name=ds_name,
                             teds_jobs=teds_jobs,
                             with_teds=with_teds,
                             n_errors=c_err,
@@ -1134,8 +1347,9 @@ def score_model_dir(
     return {
         "pred_dir": str(pred_dir),
         "hyp_field": hyp_field,
+        "diagnostic_hyp_field": hyp_field != "hyp",
         "all_complete": all_complete,
-        "provenance": _read_model_provenance(pred_dir, lock_sha),
+        "provenance": provenance,
         "datasets": per_dataset,
         "kitab_summary": summarize_kitab_groups(per_dataset, lock),
         "sensitivity": sensitivity,
@@ -1182,15 +1396,23 @@ def load_contamination_slices(path: Path | None) -> dict[str, dict[str, set[str]
     out: dict[str, dict[str, set[str]]] = {}
     for ds, info in data.get("datasets", {}).items():
         w_active = set(info.get("waraqa_active_flagged_ids", info.get("waraqa_flagged_ids", [])))
-        w_all = set(info.get("waraqa_flagged_ids", []))
+        w_same_book = set(info.get("waraqa_same_book_training_ids", []))
+        w_all = set(info.get("waraqa_flagged_ids", [])) | w_same_book
+        w_short = set(info.get("waraqa_active_short_substring_ids", [])) | set(
+            info.get("waraqa_pool_short_substring_ids", [])
+        )
         n_ids = set(info.get("nuqta_flagged_ids", []))
         slices: dict[str, set[str]] = {}
         if w_active:
             slices["unflagged_waraqa_active"] = w_active
+        if w_same_book:
+            slices["unflagged_excl_waraqa_same_book"] = w_active | w_same_book
         if n_ids:
             slices["unflagged_nuqta_text"] = n_ids
         if w_all or n_ids:
             slices["unflagged_by_available_screens"] = w_all | n_ids
+        if w_short:
+            slices["unflagged_incl_short_substrings"] = w_all | n_ids | w_short
         if slices:
             out[ds] = slices
     return out
@@ -1219,13 +1441,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lock", type=Path, default=DEFAULT_LOCK_PATH)
     ap.add_argument("--dev-ids", type=Path, default=DEFAULT_DEV_IDS_PATH)
     ap.add_argument("--contamination", type=Path, help="optional contamination_audit.json")
-    ap.add_argument("--cluster-map", type=Path, help="optional JSON mapping {dataset: {id: cluster_key}}")
+    ap.add_argument(
+        "--cluster-map",
+        type=Path,
+        default=DEFAULT_CLUSTER_MAPS_PATH if DEFAULT_CLUSTER_MAPS_PATH.is_file() else None,
+        help="JSON mapping {dataset: {id: cluster_key}} (default: eval/cluster_maps.json)",
+    )
     ap.add_argument("--data-dir", type=Path, help="optional local parquet mirror")
     ap.add_argument("--hyp-field", default="hyp", help="default JSONL field to score (fails loudly if missing)")
     ap.add_argument(
         "--headline-models",
         nargs="+",
-        help="explicit model labels competing for Holm-corrected row_winners bolding (default: all non-diff models)",
+        help=(
+            "explicit model labels competing for Holm-corrected row_winners bolding "
+            "(default: all primary non-diff, non-INT8, non-diagnostic models)"
+        ),
     )
     ap.add_argument("--tashkeel-sets", nargs="*", default=[], help="print-verified vocalized sets for tashkeel F1/DER")
     ap.add_argument("--teds-jobs", type=int, default=4)
@@ -1237,14 +1467,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", type=Path, help="write strict RFC-8259 scores JSON")
     args = ap.parse_args(argv)
 
+    if "al_ghayah_50" in set(args.tashkeel_sets):
+        raise ValueError("tashkeel/exact-letter metrics are forbidden on al_ghayah_50 (digital Shamela ref)")
+
     verify_vendor_digests()
     lock = load_lock(args.lock)
     lock_sha = sha256_file(args.lock)
     dev_map = load_dev_ids(args.dev_ids)
+    dev_ids_sha = sha256_file(args.dev_ids) if args.dev_ids.is_file() else None
     contam_map = load_contamination_slices(args.contamination)
+    contam_sha = sha256_file(args.contamination) if args.contamination and args.contamination.is_file() else None
     cluster_maps: dict[str, dict[str, str]] = (
-        json.loads(args.cluster_map.read_text(encoding="utf-8")) if args.cluster_map else {}
+        json.loads(args.cluster_map.read_text(encoding="utf-8"))
+        if args.cluster_map and args.cluster_map.is_file()
+        else {}
     )
+    cluster_map_sha = sha256_file(args.cluster_map) if args.cluster_map and args.cluster_map.is_file() else None
     # Al-Ghayah-50 is one single book -> single-book cluster by default so bootstrap marks it underpowered!
     if "al_ghayah_50" not in cluster_maps and "al_ghayah_50" in lock["datasets"]:
         ag_rows = lock["datasets"]["al_ghayah_50"]["row_indices"] or []
@@ -1380,9 +1618,25 @@ def main(argv: list[str] | None = None) -> int:
                 comparisons[key] = comp
 
     # Row winners: check #1 against EVERY other headline model, then apply Holm-Bonferroni correction!
-    headline_labels = args.headline_models or [lbl for lbl in labels if lbl != diff_label]
+    def _is_default_headline(lbl: str) -> bool:
+        if lbl == diff_label:
+            return False
+        m = scored[lbl]
+        prov = m.get("provenance", {})
+        if m.get("diagnostic_hyp_field"):
+            return False
+        if prov.get("diagnostic_override"):
+            return False
+        return not (str(prov.get("variant") or "").lower() == "int8" or "int8" in lbl.lower())
+
+    headline_labels = args.headline_models or [lbl for lbl in labels if _is_default_headline(lbl)]
+    unknown_hl = [lbl for lbl in headline_labels if lbl not in scored]
+    if unknown_hl:
+        raise ValueError(f"--headline-models contains unknown model labels: {unknown_hl} (available: {labels})")
+    excluded_from_headline = [lbl for lbl in labels if lbl not in headline_labels]
     row_winners: dict[str, Any] = {
         "headline_models": headline_labels,
+        "excluded_appendix_models": excluded_from_headline,
         "correction": "holm_bonferroni_alpha_0.05",
         "min_clusters_required": MIN_CLUSTERS_FOR_CI,
         "datasets": {},
@@ -1535,10 +1789,15 @@ def main(argv: list[str] | None = None) -> int:
     all_models_complete = bool(scored) and all(v["all_complete"] for v in scored.values())
     payload = sanitize_json(
         {
-            "schema_version": 2,
+            "schema_version": 3,
             "strict_validated": not args.allow_partial,
             "all_complete": all_models_complete,
+            "with_teds": not args.no_teds,
             "lock_sha256": lock_sha,
+            "dev_ids_sha256": dev_ids_sha,
+            "contamination_sha256": contam_sha,
+            "cluster_map_path": str(args.cluster_map) if args.cluster_map else None,
+            "cluster_map_sha256": cluster_map_sha,
             "bootstrap_replicates": args.bootstrap,
             "bootstrap_seed": args.seed,
             "models": scored,

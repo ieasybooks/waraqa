@@ -2,10 +2,14 @@
 
 Design invariants:
   - Publication gate: REFUSES to render publication reports unless ``scores.json`` is strictly
-    validated, all included datasets are complete, and no local model used a diagnostic override
-    (unless ``--allow-draft`` is explicitly passed, which stamps a DRAFT warning banner).
+    validated, complete, uses ``with_teds=True`` and ``>= 10,000`` bootstrap replicates, matches
+    the current ``datasets.lock.json`` digest, includes every displayed model in ``row_winners``,
+    uses primary ``hyp`` fields only (rejecting diagnostic fields), and carries verified clean
+    ``run_config.json`` provenance (``fresh_run`` or ``verified_archival``) for every displayed model
+    (unless ``--allow-draft`` is passed, which unconditionally stamps a DRAFT banner on BOTH
+    Markdown and Pareto SVG whenever any gate check fails).
   - Zero hardcoded numbers or hand-written local footprints: table counts come from actual scored
-    samples, and local disk footprints are read from ``provenance.total_model_bytes`` (run_config.json).
+    samples, and local disk footprints are read strictly from ``provenance.total_model_bytes``.
   - Bolding discipline: bolds ONLY Holm-Bonferroni-adjusted all-competitor row winners from ``row_winners``.
   - Scope discipline: Track 2 displays symmetric plain-text Exact-Letter CER alongside Baseer MARS/TEDS;
     Track 3 (Al-Ghayah-50) displays KITAB & Legacy Base CER only (never Exact-Letter or tashkeel).
@@ -25,7 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from eval.run_waraqa import DATASET_GROUPS, DEFAULT_LOCK_PATH, load_lock  # noqa: E402
+from eval.run_waraqa import DATASET_GROUPS, DEFAULT_LOCK_PATH, load_lock, sha256_file  # noqa: E402
 
 DATASET_LABELS: dict[str, tuple[str, str]] = {
     "kitab_arabicocr": ("KITAB ArabicOCR", "Printed news blocks"),
@@ -46,6 +50,8 @@ DATASET_LABELS: dict[str, tuple[str, str]] = {
     "al_ghayah_50": ("Al-Ghayah-50 (1 book)", "Classical turath (digital ref)"),
 }
 
+MIN_PUBLICATION_BOOTSTRAP_REPLICATES = 10_000
+
 
 def _pct(val: float | None, dp: int = 2) -> str:
     if val is None or (isinstance(val, float) and math.isnan(val)):
@@ -59,32 +65,84 @@ def _num(val: float | None, dp: int = 2) -> str:
     return f"{val:.{dp}f}"
 
 
+def _format_disk_bytes(n_bytes: int | float) -> str:
+    if n_bytes >= 1e9:
+        return f"{n_bytes / 1e9:.2f} GB"
+    return f"{n_bytes / 1e6:.1f} MB"
+
+
 def _bold_if(text: str, is_winner: bool) -> str:
     return f"**{text}**" if is_winner else text
 
 
-def validate_scores_for_publication(
-    scores: dict[str, Any], model_order: list[str], *, allow_draft: bool = False
-) -> None:
-    """Refuse publication rendering for partial, non-strict, or diagnostic-override runs."""
-    if allow_draft:
-        return
+def publication_gate_failures(
+    scores: dict[str, Any],
+    model_order: list[str],
+    *,
+    lock_sha: str | None = None,
+) -> list[str]:
+    """Return every publication-gate violation for ``scores`` and ``model_order`` (empty list = clean)."""
+    failures: list[str] = []
     if not scores.get("strict_validated"):
-        raise ValueError("refusing publication render: scores.json was produced with --allow-partial (not strict)")
+        failures.append("scores.json was produced with --allow-partial (not strict)")
     if not scores.get("all_complete"):
-        raise ValueError("refusing publication render: one or more datasets in scores.json are incomplete")
+        failures.append("one or more datasets in scores.json are incomplete")
+    if scores.get("with_teds") is not True:
+        failures.append("scores.json was produced with --no-teds (with_teds must be true)")
+    n_rep = int(scores.get("bootstrap_replicates") or 0)
+    if n_rep < MIN_PUBLICATION_BOOTSTRAP_REPLICATES:
+        failures.append(
+            f"bootstrap_replicates={n_rep} is below publication minimum {MIN_PUBLICATION_BOOTSTRAP_REPLICATES}"
+        )
+    if lock_sha is not None and scores.get("lock_sha256") != lock_sha:
+        failures.append(f"scores.json lock_sha256={scores.get('lock_sha256')!r} != current lock {lock_sha!r}")
+
+    models = scores.get("models", {})
+    hl_models = set(scores.get("row_winners", {}).get("headline_models") or [])
+    for m in model_order:
+        if m not in models:
+            failures.append(f"requested model {m!r} missing from scores.json")
+            continue
+        me = models[m]
+        hfield = me.get("hyp_field", "hyp")
+        if hfield != "hyp" or me.get("diagnostic_hyp_field"):
+            failures.append(f"model {m!r} uses non-primary hyp_field={hfield!r} (diagnostic only)")
+        prov = me.get("provenance", {})
+        if not prov.get("has_run_config"):
+            failures.append(f"model {m!r} lacks verified run_config.json provenance")
+        else:
+            pkind = prov.get("provenance_kind")
+            if pkind not in ("fresh_run", "verified_archival"):
+                failures.append(f"model {m!r} provenance_kind={pkind!r} not in {{'fresh_run','verified_archival'}}")
+            if prov.get("status") != "complete":
+                failures.append(f"model {m!r} run_config status={prov.get('status')!r}")
+            if prov.get("diagnostic_override"):
+                failures.append(f"model {m!r} used a diagnostic_override")
+            if prov.get("git_dirty") is True:
+                failures.append(f"model {m!r} was run on a dirty git working tree (git_dirty=true)")
+            if prov.get("lock_matches") is not True:
+                failures.append(f"model {m!r} run_config lock_sha256 does not match scored lock")
+        if len(model_order) >= 2 and m not in hl_models:
+            failures.append(f"displayed model {m!r} excluded from row_winners.headline_models")
+    return failures
+
+
+def validate_scores_for_publication(
+    scores: dict[str, Any],
+    model_order: list[str],
+    *,
+    lock_sha: str | None = None,
+    allow_draft: bool = False,
+) -> list[str]:
+    """Refuse publication rendering unless every gate check passes; returns gate failures under ``allow_draft``."""
     models = scores.get("models", {})
     for m in model_order:
         if m not in models:
-            raise ValueError(f"refusing publication render: requested model {m!r} missing from scores.json")
-        prov = models[m].get("provenance", {})
-        if prov.get("has_run_config"):
-            if prov.get("status") != "complete":
-                raise ValueError(f"refusing publication render: model {m!r} run_config status={prov.get('status')!r}")
-            if prov.get("diagnostic_override"):
-                raise ValueError(f"refusing publication render: model {m!r} used a diagnostic_override")
-            if prov.get("lock_matches") is False:
-                raise ValueError(f"refusing publication render: model {m!r} lock_sha256 mismatches current lock")
+            raise ValueError(f"refusing render: requested model {m!r} missing from scores.json")
+    failures = publication_gate_failures(scores, model_order, lock_sha=lock_sha)
+    if failures and not allow_draft:
+        raise ValueError("refusing publication render: " + "; ".join(failures))
+    return failures
 
 
 def _find_macro_comparison(scores: dict[str, Any], key_a: str, key_b: str, group: str) -> dict[str, Any] | None:
@@ -111,11 +169,12 @@ def render_precommitted_verdict(
     *,
     waraqa_key: str,
     nuqta4b_key: str,
-    nuqta4b_footprint_label: str = "9.75 GB GPU",
+    nuqta4b_hardware_label: str = "GPU",
+    lock_sha: str | None = None,
     allow_draft: bool = False,
 ) -> str:
     """Fill the pre-committed README verdict sentence strictly from measured KITAB Printed-5 & OOS-8 numbers + CIs."""
-    validate_scores_for_publication(scores, [waraqa_key, nuqta4b_key], allow_draft=allow_draft)
+    validate_scores_for_publication(scores, [waraqa_key, nuqta4b_key], lock_sha=lock_sha, allow_draft=allow_draft)
     models = scores["models"]
     w_sum = models[waraqa_key]["kitab_summary"]
     n_sum = models[nuqta4b_key]["kitab_summary"]
@@ -123,10 +182,14 @@ def render_precommitted_verdict(
         if g not in w_sum or g not in n_sum:
             raise KeyError(f"verdict requires full {g} scores for both {waraqa_key!r} and {nuqta4b_key!r}")
 
-    w_mb = models[waraqa_key].get("provenance", {}).get("total_model_bytes")
-    if not w_mb:
+    w_bytes = models[waraqa_key].get("provenance", {}).get("total_model_bytes")
+    if not w_bytes:
         raise ValueError(f"verdict requires verified provenance.total_model_bytes for {waraqa_key!r}")
-    w_mb_str = f"{w_mb / 1e6:.1f} MB"
+    n_bytes = models[nuqta4b_key].get("provenance", {}).get("total_model_bytes")
+    if not n_bytes:
+        raise ValueError(f"verdict requires verified provenance.total_model_bytes for {nuqta4b_key!r}")
+    w_mb_str = _format_disk_bytes(w_bytes)
+    n_fp_str = f"{_format_disk_bytes(n_bytes)} {nuqta4b_hardware_label}".strip()
 
     n_printed = w_sum["kitab_printed_5"]["items"]
     n_oos_items = w_sum["kitab_oos_8"]["items"]
@@ -140,26 +203,32 @@ def render_precommitted_verdict(
         ci_txt = f"95% CI [{100 * lo:+.2f}, {100 * hi:+.2f}] pp"
         if p_comp["winner"] == "tie":
             printed_rel = (
-                f"**statistically tied with** Nuqta-4B (`{n_p:.2f}%`, `{nuqta4b_footprint_label}`; "
-                f"Δ = `{delta_pp:+.2f} pp`, {ci_txt})"
+                f"**statistically tied with** Nuqta-4B (`{n_p:.2f}%`, `{n_fp_str}`; Δ = `{delta_pp:+.2f} pp`, {ci_txt})"
             )
         else:
             rel_word = "ahead of" if delta_pp < 0 else "behind"
-            printed_rel = (
-                f"**{abs(delta_pp):.2f} pp {rel_word}** Nuqta-4B (`{n_p:.2f}%`, `{nuqta4b_footprint_label}`; {ci_txt})"
-            )
+            printed_rel = f"**{abs(delta_pp):.2f} pp {rel_word}** Nuqta-4B (`{n_p:.2f}%`, `{n_fp_str}`; {ci_txt})"
     else:
         rel_word = "ahead of" if delta_pp < 0 else "behind"
-        printed_rel = f"**{abs(delta_pp):.2f} pp {rel_word}** Nuqta-4B (`{n_p:.2f}%`, `{nuqta4b_footprint_label}`)"
+        printed_rel = f"**{abs(delta_pp):.2f} pp {rel_word}** Nuqta-4B (`{n_p:.2f}%`, `{n_fp_str}`)"
 
     w_oos = 100.0 * w_sum["kitab_oos_8"]["cer_unrounded"]
     n_oos = 100.0 * n_sum["kitab_oos_8"]["cer_unrounded"]
+    o_comp = _find_macro_comparison(scores, waraqa_key, nuqta4b_key, "kitab_oos_8")
+    oos_ci_suffix = ""
+    if o_comp is not None and o_comp.get("ci_reliable"):
+        o_lo, o_hi = o_comp["ci95"]
+        oos_ci_suffix = f"; Δ = `{w_oos - n_oos:+.2f} pp`, 95% CI [{100 * o_lo:+.2f}, {100 * o_hi:+.2f}] pp"
     if w_oos > n_oos and n_oos > 0:
-        oos_clause = f"Nuqta-4B has **{w_oos / n_oos:.1f}× lower error** (`{n_oos:.2f}%` vs `{w_oos:.2f}%`)"
+        oos_clause = (
+            f"Nuqta-4B has **{w_oos / n_oos:.1f}× lower error** (`{n_oos:.2f}%` vs `{w_oos:.2f}%`{oos_ci_suffix})"
+        )
     elif n_oos > w_oos and w_oos > 0:
-        oos_clause = f"Waraqa has **{n_oos / w_oos:.1f}× lower error** (`{w_oos:.2f}%` vs `{n_oos:.2f}%`)"
+        oos_clause = (
+            f"Waraqa has **{n_oos / w_oos:.1f}× lower error** (`{w_oos:.2f}%` vs `{n_oos:.2f}%`{oos_ci_suffix})"
+        )
     else:
-        oos_clause = f"Nuqta-4B scores `{n_oos:.2f}%` vs Waraqa `{w_oos:.2f}%`"
+        oos_clause = f"Nuqta-4B scores `{n_oos:.2f}%` vs Waraqa `{w_oos:.2f}%`{oos_ci_suffix}"
 
     return (
         f"On full machine-printed Arabic benchmarks (KITAB printed 5 sets, `n = {n_printed:,}`), "
@@ -177,26 +246,31 @@ def render_benchmarks_markdown(
     display_names: dict[str, str],
     waraqa_key: str | None = None,
     nuqta4b_key: str | None = None,
-    nuqta4b_footprint_label: str = "9.75 GB GPU",
+    nuqta4b_hardware_label: str = "GPU",
     contamination: dict[str, Any] | None = None,
     deployment_rows: list[dict[str, Any]] | None = None,
+    appendix_scores: list[tuple[str, dict[str, Any]]] | None = None,
+    lock_sha: str | None = None,
     allow_draft: bool = False,
 ) -> str:
     """Render full ``BENCHMARKS.md`` with strict publication gating, Holm-corrected bolding, and scope discipline."""
-    validate_scores_for_publication(scores, model_order, allow_draft=allow_draft)
+    gate_failures = validate_scores_for_publication(scores, model_order, lock_sha=lock_sha, allow_draft=allow_draft)
     models = scores["models"]
     rw = scores.get("row_winners", {})
     winners_ds = rw.get("datasets", {})
     winners_macro = rw.get("kitab_macro", {})
     winners_t2_mars = rw.get("track2_mars", {})
     winners_t2_plain = rw.get("track2_plain_exact", {})
+    n_rep = int(scores.get("bootstrap_replicates") or 0)
+    b_seed = scores.get("bootstrap_seed", 0)
 
     lines: list[str] = ["# Waraqa Reproducible Benchmarks", ""]
-    if allow_draft and (not scores.get("strict_validated") or not scores.get("all_complete")):
+    if gate_failures:
         lines.extend(
             [
                 "> [!WARNING]",
-                "> **DRAFT / UNVERIFIED REPORT:** Generated with `--allow-draft` from partial or unverified data.",
+                "> **DRAFT / UNVERIFIED REPORT:** Generated with `--allow-draft`; failed publication checks:",
+                *(f"> - {msg}" for msg in gate_failures),
                 "",
             ]
         )
@@ -207,15 +281,17 @@ def render_benchmarks_markdown(
             "KITAB-Bench (`eval/vendor/kitab_official.py`) and Misraj-DocOCR / Baseer (`eval/vendor/nuqta_score.py`)",
             "scorers against pinned Hugging Face revisions in `eval/datasets.lock.json`.",
             "",
-            "- **Bolding rule:** Only Holm-Bonferroni-adjusted (`alpha = 0.05`) all-competitor row winners with",
-            "  `>= 20` independent resampling clusters and 10,000-replicate paired cluster bootstrap 95% CIs",
-            "  excluding 0 are bolded.",
+            "- **Bolding rule:** Only Holm-Bonferroni-adjusted (`alpha = 0.05`) all-competitor row winners across the",
+            f"  full powered hypothesis family with `>= 20` independent resampling clusters and {n_rep:,}-replicate",
+            f"  paired cluster bootstrap 95% CIs (seed={b_seed}) excluding 0 are bolded.",
             "- **`kitab_khattparagraph` split note:** Uses the official 200-row `train` split only (excluding the",
             "  obsolete `old-00000-of-00001.parquet` split).",
-            "- **Waraqa invocation:** Frozen geometry-only router (`nuqta.preprocess.is_page`, adopted 2026-12-16;",
-            "  see `eval/datasets.lock.json`), isolated 1 page per call. Output format is selected by track recipe",
-            "  (`plain_text(include_headers=True)` on KITAB; shipped `export.markdown` on Misraj / KITAB-PDF),",
-            "  symmetric with `nuqta-ocr/benchmarks/run.py`.",
+            "- **Waraqa invocation & disclosures:** Frozen geometry-only router (`nuqta.preprocess.is_page`, adopted",
+            "  2026-12-16; see `eval/datasets.lock.json`), isolated 1 page per call. Output format follows track",
+            "  recipe (`plain_text(include_headers=True)` on KITAB; verbatim shipped `export.markdown` on Misraj /",
+            "  KITAB-PDF), symmetric with `nuqta-ocr/benchmarks/run.py`. Under the frozen router, 1/400 Misraj",
+            "  items (`train-00000-of-00002:198`, 1600×531, aspect 3.01) routes to the line branch; fixed-mode and",
+            "  header/table serialization ablations appear in the Appendix.",
             "",
         ]
     )
@@ -228,7 +304,8 @@ def render_benchmarks_markdown(
                 scores,
                 waraqa_key=waraqa_key,
                 nuqta4b_key=nuqta4b_key,
-                nuqta4b_footprint_label=nuqta4b_footprint_label,
+                nuqta4b_hardware_label=nuqta4b_hardware_label,
+                lock_sha=lock_sha,
                 allow_draft=allow_draft,
             )
             lines.extend(["## Headline Summary", "", f"> {verdict}", ""])
@@ -364,10 +441,11 @@ def render_benchmarks_markdown(
         [
             "## Sensitivity Checks (Never-Seen & Unflagged-by-Available-Screens Subsets)",
             "",
-            "> Note: `kitab_arabicocr`, `kitab_hindawi`, `kitab_patsocr`, `kitab_historicalbooks`, and `al_ghayah_50`",
-            "> have 0 never-seen items (all previously evaluated or from a v1 development book), so a Printed-5",
-            "> never-seen aggregate is not applicable. `*` denotes datasets with dataset-level upstream provenance",
-            "> disclosures without item-level ID lists (see `CONTAMINATION.md`).",
+            "> Note: `dev_ids.json` applies to Waraqa v1 only (`exact_normalized_reference_duplicates` grouping).",
+            "> `kitab_arabicocr`, `kitab_hindawi`, `kitab_patsocr`, `kitab_historicalbooks`, and `al_ghayah_50`",
+            "> have 0 never-seen items, so a Printed-5 never-seen aggregate is not applicable. `*` denotes",
+            "> datasets with unresolved training-source provenance (for Nuqta or Waraqa); `†` denotes disclosed",
+            "> Nuqta dev-panel / checkpoint-selection exposure (see `CONTAMINATION.md`).",
             "",
             "| Dataset | Slice | " + " | ".join(display_names.get(m, m) for m in model_order) + " |",
             "|---|---|" + "|".join("---:" for _ in model_order) + "|",
@@ -375,30 +453,30 @@ def render_benchmarks_markdown(
     )
     contam_ds = (contamination or {}).get("datasets", {})
     for ds_name in lock["datasets"]:
+        c_info = contam_ds.get(ds_name, {})
         for slice_key, slice_label in (
             ("never_seen", "Never-seen (`dev_ids.json`)"),
             ("unflagged_by_available_screens", "Unflagged by avail. screens"),
+            ("unflagged_incl_short_substrings", "Unflagged incl. short (<50ch) substrings (weaker)"),
         ):
             vals = [models[m].get("sensitivity", {}).get(ds_name, {}).get(slice_key) for m in model_order]
             if not any(vals):
                 continue
             first_v = next(v for v in vals if v is not None)
             n_slice = first_v["samples"]
-            caveat = (
-                " *"
-                if (
-                    slice_key == "unflagged_by_available_screens"
-                    and contam_ds.get(ds_name, {}).get("has_unresolved_upstream_provenance")
-                )
-                else ""
-            )
+            marks = ""
+            if slice_key in ("unflagged_by_available_screens", "unflagged_incl_short_substrings"):
+                if c_info.get("has_unresolved_provenance") or c_info.get("has_unresolved_upstream_provenance"):
+                    marks += " *"
+                if c_info.get("has_dev_panel_disclosure"):
+                    marks += " †"
             if n_slice == 0:
                 note = first_v.get("note", "0 items")
                 row_cells = [f"`{ds_name}`", f"{slice_label} (n=0)"] + [
                     f"*{note}*" if i == 0 else "—" for i in range(len(model_order))
                 ]
             else:
-                row_cells = [f"`{ds_name}`", f"{slice_label} (n={n_slice}){caveat}"] + [
+                row_cells = [f"`{ds_name}`", f"{slice_label} (n={n_slice}){marks}"] + [
                     _pct(v["cer"]) if v is not None else "—" for v in vals
                 ]
             lines.append("| " + " | ".join(row_cells) + " |")
@@ -406,8 +484,6 @@ def render_benchmarks_markdown(
 
     # Paired cluster bootstrap CIs for key comparisons
     if scores.get("comparisons"):
-        n_rep = scores.get("bootstrap_replicates", 10000)
-        b_seed = scores.get("bootstrap_seed", 0)
         lines.extend(
             [
                 f"## Paired Cluster Bootstrap 95% CIs ({n_rep:,} Replicates, seed={b_seed})",
@@ -416,6 +492,7 @@ def render_benchmarks_markdown(
                 "|---|---|---:|---:|---:|---|",
             ]
         )
+        matched_rows: list[str] = []
         for comp in scores["comparisons"].values():
             a_lbl = display_names.get(comp["model_a"], comp["model_a"])
             b_lbl = display_names.get(comp["model_b"], comp["model_b"])
@@ -429,7 +506,28 @@ def render_benchmarks_markdown(
                     f"| {a_lbl} vs {b_lbl} | `{gname}` | {100 * mc['diff_a_minus_b']:+.2f} pp | "
                     f"[{100 * lo:+.2f}, {100 * hi:+.2f}] pp | {mc['p_value']:.4f} | {win} |"
                 )
+            for ds_name, ds_comp in comp.get("datasets", {}).items():
+                mok = ds_comp.get("matched_successful_only")
+                if mok is not None:
+                    matched_rows.append(
+                        f"| {a_lbl} vs {b_lbl} | `{ds_name}` | "
+                        f"{mok['matched_ok_items']}/{mok['total_shared_items']} | "
+                        f"{mok['errors_a']} / {mok['errors_b']} | "
+                        f"{_pct(mok['cer_a'])} | {_pct(mok['cer_b'])} |"
+                    )
         lines.append("")
+
+        if matched_rows:
+            lines.extend(
+                [
+                    "### Matched Successful-Only Comparisons (Excluding Errors/Refusals)",
+                    "",
+                    "| Comparison | Dataset | Matched OK | Errors (A / B) | CER A (OK) | CER B (OK) |",
+                    "|---|---|---:|---:|---:|---:|",
+                    *matched_rows,
+                    "",
+                ]
+            )
 
     if deployment_rows:
         lines.extend(
@@ -450,13 +548,44 @@ def render_benchmarks_markdown(
             )
         lines.append("")
 
+    if appendix_scores:
+        lines.extend(
+            [
+                "## Appendix — Fixed-Mode, Quantization & Serialization Diagnostics (Non-Headline)",
+                "",
+                "> Diagnostic-only runs (`--force-mode`, INT8 quantization, or alternative serialization fields).",
+                "> Excluded from headline Holm-Bonferroni bolding and main comparison tables.",
+                "",
+                "| Diagnostic Run | Dataset | n | CER | TEDS | MARS | Plain Exact-Letter CER |",
+                "|---|---|---:|---:|---:|---:|---:|",
+            ]
+        )
+        for app_label, app_json in appendix_scores:
+            for m_key, m_val in app_json.get("models", {}).items():
+                run_name = f"{app_label} (`{m_key}`)" if len(app_json.get("models", {})) > 1 else app_label
+                for ds_name, ds_s in m_val.get("datasets", {}).items():
+                    sp = ds_s.get("symmetric_plain", {})
+                    lines.append(
+                        f"| {run_name} | `{ds_name}` | {ds_s['samples']} | {_pct(ds_s['cer'])} | "
+                        f"{_num(ds_s.get('teds'))} | {_num(ds_s.get('mars'))} | "
+                        f"{_pct(sp.get('exact_letter_cer'))} |"
+                    )
+        lines.append("")
+
     if contamination is not None:
+        n_aud = int(
+            contamination.get(
+                "audited_total_items",
+                sum(v["total_items"] for v in contamination.get("datasets", {}).values()),
+            )
+        )
         lines.extend(
             [
                 "## Contamination & Exposure Disclosure",
                 "",
-                "See [CONTAMINATION.md](CONTAMINATION.md) for the full 4,272-item screen across all Waraqa training",
-                "sources, validation/source pools, development exposure, and symmetric competitor disclosures.",
+                f"See [CONTAMINATION.md](CONTAMINATION.md) for the full {n_aud:,}-item screen across all Waraqa",
+                "training sources, validation/source pools, Hindawi book provenance, development exposure, and",
+                "symmetric competitor disclosures.",
                 "",
             ]
         )
@@ -471,14 +600,17 @@ def render_pareto_svg(
     cloud_refs_printed: list[dict[str, Any]] = (),
     cloud_refs_all13: list[dict[str, Any]] = (),
     title: str = "Waraqa Accuracy vs. Complete Local Disk Footprint",
+    draft_banner: str | None = None,
 ) -> str:
     """Render an honest two-panel Pareto SVG (X = complete local disk MB log scale, cloud APIs as dashed lines)."""
-    w, h = 1120, 480
+    w = 1120
+    banner_h = 32 if draft_banner else 0
+    h = 480 + banner_h
     panels = [
         ("Printed Arabic (KITAB 5 sets, n = 1,750)", points_printed, cloud_refs_printed, 70, 520),
         ("All-13 Official KITAB-Bench Macro (n = 3,760)", points_all13, cloud_refs_all13, 600, 1050),
     ]
-    top_y, bot_y = 85, 395
+    top_y, bot_y = 85 + banner_h, 395 + banner_h
     min_mb, max_mb = 10.0, 20000.0
     log_min, log_max = math.log10(min_mb), math.log10(max_mb)
 
@@ -489,16 +621,26 @@ def render_pareto_svg(
     svg: list[str] = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" '
         f'style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#ffffff">',
-        (
-            f'<text x="{w / 2}" y="34" text-anchor="middle" font-size="18" font-weight="700" '
-            f'fill="#111827">{html.escape(title)}</text>'
-        ),
-        (
-            f'<text x="{w / 2}" y="54" text-anchor="middle" font-size="12" fill="#4b5563">'
-            "Lower CER and smaller footprint are better · Cloud APIs shown as dashed horizontal lines "
-            "(no local footprint)</text>"
-        ),
     ]
+    if draft_banner:
+        svg.append(f'<rect x="0" y="0" width="{w}" height="{banner_h}" fill="#fef3c7" stroke="#f59e0b"/>')
+        svg.append(
+            f'<text x="{w / 2}" y="21" text-anchor="middle" font-size="12.5" font-weight="700" '
+            f'fill="#92400e">{html.escape(draft_banner)}</text>'
+        )
+    svg.extend(
+        [
+            (
+                f'<text x="{w / 2}" y="{34 + banner_h}" text-anchor="middle" font-size="18" font-weight="700" '
+                f'fill="#111827">{html.escape(title)}</text>'
+            ),
+            (
+                f'<text x="{w / 2}" y="{54 + banner_h}" text-anchor="middle" font-size="12" fill="#4b5563">'
+                "Lower CER and smaller footprint are better · Cloud APIs shown as dashed horizontal lines "
+                "(no local footprint)</text>"
+            ),
+        ]
+    )
 
     for ptitle, pts, clouds, x0, x1 in panels:
         all_cers = [p["cer_pct"] for p in pts] + [c["cer_pct"] for c in clouds]
@@ -588,16 +730,13 @@ def render_pareto_svg(
     return "\n".join(svg) + "\n"
 
 
-def _resolve_verified_disk_mb(model_key: str, model_entry: dict[str, Any], spec: dict[str, Any]) -> float:
-    """Resolve local model footprint strictly from ``provenance.total_model_bytes`` (never arbitrary metadata)."""
+def _resolve_verified_disk_mb(model_key: str, model_entry: dict[str, Any]) -> float:
+    """Resolve local model footprint strictly from ``provenance.total_model_bytes`` (no hand-written fallback)."""
     prov_bytes = model_entry.get("provenance", {}).get("total_model_bytes")
-    if prov_bytes is not None:
+    if prov_bytes is not None and float(prov_bytes) > 0:
         return float(prov_bytes) / 1e6
-    if "verified_total_bytes" in spec:
-        return float(spec["verified_total_bytes"]) / 1e6
     raise ValueError(
-        f"Pareto plot requires verified disk bytes for local model {model_key!r} "
-        "(either provenance.total_model_bytes in run_config.json or verified_total_bytes in metadata)"
+        f"Pareto plot requires verified provenance.total_model_bytes in run_config.json for local model {model_key!r}"
     )
 
 
@@ -607,6 +746,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lock", type=Path, default=DEFAULT_LOCK_PATH)
     ap.add_argument("--contamination", type=Path, help="optional contamination_audit.json")
     ap.add_argument("--metadata", type=Path, help="optional model display names, footprints & deployment metadata JSON")
+    ap.add_argument(
+        "--appendix-scores",
+        action="append",
+        default=[],
+        metavar="LABEL=PATH",
+        help="optional non-headline diagnostic scores JSON(s) rendered in the Appendix section",
+    )
     ap.add_argument("--benchmarks-md", type=Path, help="output BENCHMARKS.md path")
     ap.add_argument("--pareto-svg", type=Path, help="output two-panel Pareto SVG path")
     ap.add_argument("--verdict-out", type=Path, help="optional file to write pre-committed verdict sentence")
@@ -614,17 +760,27 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     lock = load_lock(args.lock)
+    lock_sha = sha256_file(args.lock)
     scores = json.loads(args.scores.read_text(encoding="utf-8"))
     contamination = json.loads(args.contamination.read_text(encoding="utf-8")) if args.contamination else None
     meta = json.loads(args.metadata.read_text(encoding="utf-8")) if args.metadata else {}
+
+    appendix_loaded: list[tuple[str, dict[str, Any]]] = []
+    for item in args.appendix_scores:
+        if "=" not in item:
+            ap.error(f"--appendix-scores expects LABEL=PATH, got {item!r}")
+        lbl, p_str = item.split("=", 1)
+        appendix_loaded.append((lbl, json.loads(Path(p_str).read_text(encoding="utf-8"))))
 
     model_order: list[str] = meta.get("model_order") or list(scores["models"].keys())
     display_names: dict[str, str] = meta.get("display_names", {})
     waraqa_key = meta.get("waraqa_key")
     nuqta4b_key = meta.get("nuqta4b_key")
-    nuqta4b_footprint_label = meta.get("nuqta4b_footprint_label", "9.75 GB GPU")
+    nuqta4b_hardware_label = meta.get("nuqta4b_hardware_label", "GPU")
 
-    validate_scores_for_publication(scores, model_order, allow_draft=args.allow_draft)
+    gate_failures = validate_scores_for_publication(
+        scores, model_order, lock_sha=lock_sha, allow_draft=args.allow_draft
+    )
 
     if args.benchmarks_md is not None:
         md = render_benchmarks_markdown(
@@ -634,9 +790,11 @@ def main(argv: list[str] | None = None) -> int:
             display_names=display_names,
             waraqa_key=waraqa_key,
             nuqta4b_key=nuqta4b_key,
-            nuqta4b_footprint_label=nuqta4b_footprint_label,
+            nuqta4b_hardware_label=nuqta4b_hardware_label,
             contamination=contamination,
             deployment_rows=meta.get("deployment_rows"),
+            appendix_scores=appendix_loaded or None,
+            lock_sha=lock_sha,
             allow_draft=args.allow_draft,
         )
         args.benchmarks_md.parent.mkdir(parents=True, exist_ok=True)
@@ -650,7 +808,8 @@ def main(argv: list[str] | None = None) -> int:
             scores,
             waraqa_key=waraqa_key,
             nuqta4b_key=nuqta4b_key,
-            nuqta4b_footprint_label=nuqta4b_footprint_label,
+            nuqta4b_hardware_label=nuqta4b_hardware_label,
+            lock_sha=lock_sha,
             allow_draft=args.allow_draft,
         )
         args.verdict_out.parent.mkdir(parents=True, exist_ok=True)
@@ -665,9 +824,13 @@ def main(argv: list[str] | None = None) -> int:
             if mkey not in scores["models"]:
                 continue
             mentry = scores["models"][mkey]
+            if not args.allow_draft:
+                p_fails = publication_gate_failures(scores, [mkey], lock_sha=lock_sha)
+                if p_fails:
+                    raise ValueError(f"refusing Pareto render for {mkey!r}: " + "; ".join(p_fails))
             ks = mentry["kitab_summary"]
             is_cloud = bool(spec.get("cloud"))
-            disk_mb = None if is_cloud else _resolve_verified_disk_mb(mkey, mentry, spec)
+            disk_mb = None if is_cloud else _resolve_verified_disk_mb(mkey, mentry)
             if "kitab_printed_5" in ks:
                 entry = {
                     "label": spec.get("label", display_names.get(mkey, mkey)),
@@ -695,11 +858,15 @@ def main(argv: list[str] | None = None) -> int:
                     entry["disk_mb"] = disk_mb
                     pts_all13.append(entry)
 
+        banner = (
+            f"DRAFT / UNVERIFIED CHART ({len(gate_failures)} publication check(s) failed)" if gate_failures else None
+        )
         svg = render_pareto_svg(
             pts_printed,
             pts_all13,
             cloud_refs_printed=cloud_printed,
             cloud_refs_all13=cloud_all13,
+            draft_banner=banner,
         )
         args.pareto_svg.parent.mkdir(parents=True, exist_ok=True)
         args.pareto_svg.write_text(svg, encoding="utf-8")

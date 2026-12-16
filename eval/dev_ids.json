@@ -1,5 +1,10 @@
 {
   "schema_version": 2,
+  "applies_to_model_version": "v1",
+  "dev_inspection_cutoff_utc": "2026-12-16",
+  "cluster_rule": "exact_normalized_reference_duplicates",
+  "cluster_note": "Duplicate propagation groups exact whitespace-normalized reference matches; 12 unseen KHATT items share overlapping sub-passages with dev items and are not collapsed under exact-reference grouping.",
+  "reuse_warning": "Valid ONLY for Waraqa v1. Because the full locked suite was inspected per item on 2026-12-16, any future model (v2+) must treat this suite as a fixed public benchmark rather than a never-seen split.",
   "description": "Complete v1 development exposure inventory mapped to canonical <parquet_stem>:<row_idx> IDs. Distinguishes directly evaluated items (including all 200 Hindawi pages from README.md:123 and all 500 PATS lines) from same-book / duplicate-passage cluster exposure (including all 50 Al-Ghayah-50 pages and duplicate-text clusters in SynthesizeAr, KHATT, and HistoryAr). never_seen excludes BOTH tiers.",
   "datasets": {
     "kitab_arabicocr": {

@@ -1,24 +1,33 @@
 """Full-suite training-data contamination audit across all locked benchmarks (4,222 external + Al-Ghayah-50).
 
-Screens every locked benchmark item against a versioned inventory of Waraqa training sources using:
+Screens every locked benchmark item against a versioned, SHA-256-verified inventory of Waraqa training sources:
   1. Waraqa's ``base_text`` 5-word n-gram rule (matching ``data/build_corpus.py``).
-  2. Nuqta's 50-character KITAB-normalized shingle rule (>= 50% shingle overlap), run BOTH per unit
-     AND across concatenated source streams (so short lines in ``corpus.txt`` and shuffled multi-line
-     Stage 3 pages sorted by numeric line index cannot evade 50-char shingles!).
-  3. Word-boundary substring screening for short items (< 50 chars and < 5 words).
+  2. Nuqta's 50-character KITAB-normalized shingle rule (>= 50% shingle overlap), evaluated BOTH per
+     training line AND across genuine ordered documents:
+       - Numerically ordered same-page runs for TSV training files (fixing shuffled Stage 3 TSVs).
+       - Pre-shuffle ordered Shamela/Tashkeela/Hindawi documents reconstructed via ``data/build_corpus.py``'s
+         exact ``seed=42`` replay whenever ``corpus.txt`` matches the v1 SHA-256 (verified byte-for-byte;
+         NEVER bridges unrelated shuffled lines).
+  3. Book-level Waraqa Hindawi training exposure from ``eval/hindawi_provenance.json`` (50 pages from
+     sampled Hindawi books, including 4 from exact sampled chapters, plus 95 unattributed pages).
+  4. Word-boundary substring screening for short items (< 50 chars and < 5 words), preserved separately
+     as a weaker sensitivity screen rather than silently discarded or conflated with primary overlap.
 
 Separately tracks:
   - Active Waraqa training sources (``corpus.txt``, ``stage2_train``, ``stage3_train``, ``v4_freococo``, ``v4_seemorg``)
   - Validation & unmerged stage source pools (``stage2_val``, ``stage3_val``, ``stage2_lines/*``, ``stage3_lines/*``)
   - v1 development exposure from ``eval/dev_ids.json`` (``previously_evaluated`` vs ``same_book_or_cluster``)
   - Nuqta's vendored ``excluded_ids.json`` (114 PATS text overlaps) AND dataset-level upstream disclosures
-    from Nuqta's pinned README (``9274f2a``) and paper (``arXiv:2612.03484`` pp. 6-8) + Ketab OCR v9 base model.
+    from Nuqta's pinned README (``9274f2a``: 10+200+11+13=234 shared-source images) and paper
+    (``arXiv:2612.03484`` pp. 6-8: 468 matches / 25 retained + Misraj 60 / KHATT 20 dev panels).
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import random
 import re
 import sys
 from collections import defaultdict
@@ -36,10 +45,15 @@ from eval.run_waraqa import (  # noqa: E402
     atomic_write_json,
     load_lock,
     load_locked_references,
+    sha256_file,
 )
 from eval.score_suite import DEFAULT_DEV_IDS_PATH, VENDOR_DIR, strip_markup_keep_cells  # noqa: E402
 from eval.vendor.kitab_official import preprocess_arabic_text_ocr  # noqa: E402
 from waraqa.alphabet import base_text  # noqa: E402
+
+EVAL_DIR = Path(__file__).resolve().parent
+DEFAULT_HINDAWI_PROVENANCE_PATH = EVAL_DIR / "hindawi_provenance.json"
+V1_CORPUS_SHA256 = "59401893693afae537247bfd3535ff38747526e2687e1f867f3443d472766ee5"
 
 ACTIVE_TRAIN_SOURCES: tuple[tuple[str, str], ...] = (
     ("corpus.txt", "lines"),
@@ -71,27 +85,38 @@ NUQTA_UPSTREAM_DATASET_DISCLOSURES: dict[str, dict[str, Any]] = {
         ),
     },
     "kitab_historicalbooks": {
-        "shared_source_images": 10,
+        "readme_shared_source_images": 10,
         "retained_in_training": 10,
         "provenance_status": "all_source_images_in_nuqta_training",
         "note": (
-            "Nuqta README (9274f2a) & paper (arXiv:2612.03484 §7) confirm all 10/10 "
+            "Nuqta README (9274f2a: 10 shared-source) & paper (arXiv:2612.03484 §7) confirm all 10/10 "
             "HistoricalBooks source images entered training."
         ),
     },
     "kitab_khattparagraph": {
-        "shared_source_images": 200,
+        "readme_shared_source_images": 200,
         "provenance_status": "shared_source_corpus_disclosed_without_item_ids",
         "note": (
             "Nuqta README (9274f2a) discloses historical source overlap across the 200 "
-            "KHATT-paragraph images (distinct from 114 PATS text exclusions)."
+            "KHATT-paragraph images (part of the 234 shared-source count, separate from 114 PATS text exclusions)."
+        ),
+    },
+    "kitab_khatt": {
+        "readme_shared_source_images": 11,
+        "dev_panel_items": 20,
+        "provenance_status": "shared_source_and_dev_panel_disclosed",
+        "note": (
+            "Nuqta README (9274f2a) reports 11 shared-source KHATT-line images (without item IDs) and "
+            "paper (arXiv:2612.03484 §7) discloses a 20-item KHATT dev panel."
         ),
     },
     "kitab_muharaf": {
+        "readme_shared_source_images": 13,
         "retained_in_training": 15,
         "provenance_status": "retained_training_images_without_item_ids",
         "note": (
-            "Nuqta paper (arXiv:2612.03484 §7) reports 15 retained Muharaf training images (item IDs not published)."
+            "Nuqta README (9274f2a) reports 13 shared-source Muharaf images and paper "
+            "(arXiv:2612.03484 §7) reports 15 retained Muharaf training images (item IDs not published)."
         ),
     },
     "misraj_dococr": {
@@ -101,11 +126,6 @@ NUQTA_UPSTREAM_DATASET_DISCLOSURES: dict[str, dict[str, Any]] = {
             "Nuqta paper (arXiv:2612.03484 §7) discloses a 60-page Misraj dev panel and "
             "checkpoint selection using KITAB & Misraj scores."
         ),
-    },
-    "kitab_khatt": {
-        "dev_panel_items": 20,
-        "provenance_status": "dev_panel_disclosed",
-        "note": "Nuqta paper (arXiv:2612.03484 §7) discloses a 20-item KHATT dev panel.",
     },
 }
 
@@ -127,8 +147,146 @@ def _shingles_50(kitab_norm: str) -> set[str]:
     return {kitab_norm[i : i + 50] for i in range(len(kitab_norm) - 49)}
 
 
-def _iter_tsv_ordered_units(path: Path) -> Iterator[str]:
-    """Yield individual TSV lines AND numerically ordered adjacent-line page runs (gap <= 1)."""
+def _reconstruct_v1_corpus_ordered_documents(corpus_path: Path) -> tuple[list[str], dict[str, Any]]:
+    """Replay ``data/build_corpus.py`` (seed=42) to recover genuine pre-shuffle ordered documents for v1 corpus.txt.
+
+    Verifies the replayed shuffled corpus matches ``corpus_path`` byte-for-byte before returning ordered
+    document passages (within genuine Shamela / Tashkeela / Hindawi document boundaries — never crossing books).
+    """
+    import pyarrow.parquet as pq
+    from huggingface_hub import hf_hub_download
+
+    from data.build_corpus import _clean_and_split, _synthesize_specialty_lines
+
+    corpus_sha = sha256_file(corpus_path)
+    if corpus_sha != V1_CORPUS_SHA256:
+        return [], {
+            "attempted": False,
+            "verified": False,
+            "reason": f"corpus.txt SHA-256 ({corpus_sha}) does not match v1 Stage-1 corpus ({V1_CORPUS_SHA256})",
+        }
+
+    target = 250_000
+    seed = 42
+    rng = random.Random(seed)
+    n_shamela = int(target * 0.35)
+    n_tashkeela = int(target * 0.15)
+    n_hindawi = int(target * 0.35)
+    n_special = target - n_shamela - n_tashkeela - n_hindawi
+
+    p_shamela = Path(
+        hf_hub_download(
+            "ReligiousLLMs/shamela_all_diacritized_fully",
+            "data/train-00000-of-00008-c5f0411c0d575a99.parquet",
+            repo_type="dataset",
+        )
+    )
+    p_tash = Path(
+        hf_hub_download(
+            "arbml/tashkeelav2",
+            "data/test-00000-of-00001-ffd46a42fa4bfebf.parquet",
+            repo_type="dataset",
+        )
+    )
+    p_hind = Path(
+        hf_hub_download(
+            "alielfilali01/Hindawi-Books-dataset",
+            "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+            repo_type="dataset",
+        )
+    )
+
+    ordered_docs: list[str] = []
+    all_lines: list[str] = []
+
+    # 1. Shamela ordered documents
+    t_sh = pq.read_table(p_shamela, columns=["text"])
+    idxs = list(range(len(t_sh)))
+    rng.shuffle(idxs)
+    sh_lines: list[str] = []
+    for i in idxs:
+        kept = _clean_and_split(t_sh["text"][i].as_py() or "", rng)
+        rem = n_shamela - len(sh_lines)
+        take = kept[:rem]
+        if len(take) > 1:
+            ordered_docs.append(" ".join(take))
+        sh_lines.extend(take)
+        if len(sh_lines) >= n_shamela:
+            break
+    all_lines.extend(sh_lines[:n_shamela])
+
+    # 2. Tashkeela ordered documents
+    t_ta = pq.read_table(p_tash, columns=["diacratized", "text"])
+    idxs = list(range(len(t_ta)))
+    rng.shuffle(idxs)
+    ta_lines: list[str] = []
+    for i in idxs:
+        col = "diacratized" if rng.random() < 0.75 else "text"
+        kept = _clean_and_split(t_ta[col][i].as_py() or "", rng)
+        rem = n_tashkeela - len(ta_lines)
+        take = kept[:rem]
+        if len(take) > 1:
+            ordered_docs.append(" ".join(take))
+        ta_lines.extend(take)
+        if len(ta_lines) >= n_tashkeela:
+            break
+    all_lines.extend(ta_lines[:n_tashkeela])
+
+    # 3. Hindawi ordered chapters
+    t_hi = pq.read_table(p_hind, columns=["ChapterText"])
+    idxs = list(range(len(t_hi)))
+    rng.shuffle(idxs)
+    hi_lines: list[str] = []
+    hi_chapters = 0
+    for i in idxs:
+        kept = _clean_and_split(t_hi["ChapterText"][i].as_py() or "", rng)
+        rem = n_hindawi - len(hi_lines)
+        take = kept[:rem]
+        if take:
+            hi_chapters += 1
+        if len(take) > 1:
+            ordered_docs.append(" ".join(take))
+        hi_lines.extend(take)
+        if len(hi_lines) >= n_hindawi:
+            break
+    all_lines.extend(hi_lines[:n_hindawi])
+
+    # 4. Specialty lines + exact final shuffle verification
+    special, _ = _synthesize_specialty_lines(all_lines, n_special, rng)
+    all_lines.extend(special)
+    rng.shuffle(all_lines)
+    replay_sha = hashlib.sha256(("\n".join(all_lines) + "\n").encode("utf-8")).hexdigest()
+    if replay_sha != corpus_sha:
+        raise RuntimeError(
+            f"Stage-1 corpus reconstruction hash mismatch: replayed {replay_sha} != corpus.txt {corpus_sha}"
+        )
+
+    meta = {
+        "attempted": True,
+        "verified": True,
+        "seed": seed,
+        "corpus_txt_sha256": corpus_sha,
+        "replayed_sha256": replay_sha,
+        "ordered_documents_reconstructed": len(ordered_docs),
+        "hindawi_sampled_chapters": hi_chapters,
+        "inputs": {
+            "shamela_parquet": (
+                "ReligiousLLMs/shamela_all_diacritized_fully:data/train-00000-of-00008-c5f0411c0d575a99.parquet"
+            ),
+            "shamela_sha256": sha256_file(p_shamela),
+            "tashkeela_parquet": "arbml/tashkeelav2:data/test-00000-of-00001-ffd46a42fa4bfebf.parquet",
+            "tashkeela_sha256": sha256_file(p_tash),
+            "hindawi_parquet": (
+                "alielfilali01/Hindawi-Books-dataset:data/train-00000-of-00003-66985de4ae5a39e3.parquet"
+            ),
+            "hindawi_sha256": sha256_file(p_hind),
+        },
+    }
+    return ordered_docs, meta
+
+
+def _iter_tsv_ordered_units(path: Path) -> Iterator[tuple[str, bool]]:
+    """Yield ``(text, is_reconstructed_doc)`` for individual TSV lines AND numerically ordered same-page runs."""
     by_page: dict[str, list[tuple[int, str]]] = defaultdict(list)
     with path.open("r", encoding="utf-8", errors="ignore") as fh:
         for line in fh:
@@ -138,7 +296,7 @@ def _iter_tsv_ordered_units(path: Path) -> Iterator[str]:
             txt = txt.strip()
             if not txt:
                 continue
-            yield txt
+            yield txt, False
             fname = Path(img_rel).name
             m = _PAGE_LINE_RE.match(fname)
             if m:
@@ -156,24 +314,78 @@ def _iter_tsv_ordered_units(path: Path) -> Iterator[str]:
                 run.append(txt)
             else:
                 if len(run) > 1:
-                    yield " ".join(run)
+                    yield " ".join(run), True
                 run = [txt]
             prev_idx = cur_idx
         if len(run) > 1:
-            yield " ".join(run)
+            yield " ".join(run), True
 
 
-def _iter_source_units(path: Path, kind: str) -> Iterator[str]:
+def _iter_source_units(path: Path, kind: str) -> Iterator[tuple[str, bool]]:
     if kind == "lines":
         with path.open("r", encoding="utf-8", errors="ignore") as fh:
             for line in fh:
                 s = line.strip()
                 if s:
-                    yield s
+                    yield s, False
     elif kind == "tsv":
         yield from _iter_tsv_ordered_units(path)
     else:
         raise ValueError(f"unknown source kind {kind!r}")
+
+
+def _scan_units_into(
+    rel: str,
+    units: Iterator[tuple[str, bool]],
+    *,
+    all_bench_5grams: set[tuple[str, ...]],
+    first_words: set[str],
+    all_bench_shingles: set[str],
+    shingle_prefixes: set[str],
+    short_word_tuples: dict[tuple[str, ...], list[str]],
+    short_first_words: set[str],
+    max_short_len: int,
+    found_5g: dict[tuple[str, ...], set[str]],
+    found_unit_sh: dict[str, set[str]],
+    found_doc_sh: dict[str, set[str]],
+    found_short_sub: dict[str, set[str]],
+) -> int:
+    count = 0
+    for text, is_doc in units:
+        count += 1
+        words = _norm_words(text)
+        n_w = len(words)
+        if n_w >= 5:
+            for i in range(n_w - 4):
+                if words[i] in first_words:
+                    ng = (words[i], words[i + 1], words[i + 2], words[i + 3], words[i + 4])
+                    if ng in all_bench_5grams:
+                        found_5g[ng].add(rel)
+
+        kn = preprocess_arabic_text_ocr(text)
+        if max_short_len > 0 and kn and not is_doc:
+            kn_words = kn.split()
+            n_kw = len(kn_words)
+            for i, w in enumerate(kn_words):
+                if w not in short_first_words:
+                    continue
+                upper = min(max_short_len, n_kw - i)
+                for span in range(1, upper + 1):
+                    tup = tuple(kn_words[i : i + span])
+                    if tup in short_word_tuples:
+                        for key in short_word_tuples[tup]:
+                            found_short_sub[key].add(rel)
+
+        n_kn = len(kn)
+        if n_kn >= 50:
+            for i in range(n_kn - 49):
+                if kn[i : i + 12] in shingle_prefixes:
+                    sh = kn[i : i + 50]
+                    if sh in all_bench_shingles:
+                        found_doc_sh[sh].add(rel)
+                        if not is_doc:
+                            found_unit_sh[sh].add(rel)
+    return count
 
 
 def _scan_sources(
@@ -185,69 +397,51 @@ def _scan_sources(
     shingle_prefixes: set[str],
     short_word_tuples: dict[tuple[str, ...], list[str]],
     short_first_words: set[str],
+    extra_ordered_docs: list[tuple[str, list[str]]] = (),
 ) -> tuple[dict[tuple[str, ...], set[str]], dict[str, set[str]], dict[str, set[str]], dict[str, set[str]], int]:
-    """Stream training sources once for 5-grams, per-unit shingles, stream shingles, and short substrings."""
+    """Stream training sources once for 5-grams, per-unit shingles, ordered-document shingles, and short substrings."""
     found_5g: dict[tuple[str, ...], set[str]] = defaultdict(set)
     found_unit_sh: dict[str, set[str]] = defaultdict(set)
-    found_stream_sh: dict[str, set[str]] = defaultdict(set)
+    found_doc_sh: dict[str, set[str]] = defaultdict(set)
     found_short_sub: dict[str, set[str]] = defaultdict(set)
     max_short_len = max((len(t) for t in short_word_tuples), default=0)
     unit_count = 0
 
     for rel, path, kind in sources:
-        # Maintain a sliding 49-char overlap across consecutive units in the same source file
-        # so 50-char shingles spanning short lines in corpus.txt are caught cleanly with O(1) RAM!
-        stream_tail = ""
-        for text in _iter_source_units(path, kind):
-            unit_count += 1
-            words = _norm_words(text)
-            n_w = len(words)
-            if n_w >= 5:
-                for i in range(n_w - 4):
-                    if words[i] in first_words:
-                        ng = (words[i], words[i + 1], words[i + 2], words[i + 3], words[i + 4])
-                        if ng in all_bench_5grams:
-                            found_5g[ng].add(rel)
+        unit_count += _scan_units_into(
+            rel,
+            _iter_source_units(path, kind),
+            all_bench_5grams=all_bench_5grams,
+            first_words=first_words,
+            all_bench_shingles=all_bench_shingles,
+            shingle_prefixes=shingle_prefixes,
+            short_word_tuples=short_word_tuples,
+            short_first_words=short_first_words,
+            max_short_len=max_short_len,
+            found_5g=found_5g,
+            found_unit_sh=found_unit_sh,
+            found_doc_sh=found_doc_sh,
+            found_short_sub=found_short_sub,
+        )
 
-            kn = preprocess_arabic_text_ocr(text)
-            if max_short_len > 0 and kn:
-                kn_words = kn.split()
-                n_kw = len(kn_words)
-                for i, w in enumerate(kn_words):
-                    if w not in short_first_words:
-                        continue
-                    upper = min(max_short_len, n_kw - i)
-                    for span in range(1, upper + 1):
-                        tup = tuple(kn_words[i : i + span])
-                        if tup in short_word_tuples:
-                            for key in short_word_tuples[tup]:
-                                found_short_sub[key].add(rel)
+    for rel, docs in extra_ordered_docs:
+        unit_count += _scan_units_into(
+            rel,
+            ((d, True) for d in docs),
+            all_bench_5grams=all_bench_5grams,
+            first_words=first_words,
+            all_bench_shingles=all_bench_shingles,
+            shingle_prefixes=shingle_prefixes,
+            short_word_tuples=short_word_tuples,
+            short_first_words=short_first_words,
+            max_short_len=max_short_len,
+            found_5g=found_5g,
+            found_unit_sh=found_unit_sh,
+            found_doc_sh=found_doc_sh,
+            found_short_sub=found_short_sub,
+        )
 
-            # Per-unit 50-char shingles
-            n_kn = len(kn)
-            if n_kn >= 50:
-                for i in range(n_kn - 49):
-                    if kn[i : i + 12] in shingle_prefixes:
-                        sh = kn[i : i + 50]
-                        if sh in all_bench_shingles:
-                            found_unit_sh[sh].add(rel)
-                            found_stream_sh[sh].add(rel)
-
-            # Stream-bridged 50-char shingles ONLY for sequential text files (corpus.txt),
-            # where consecutive lines < 50 chars can split a passage; TSV files already emit
-            # numerically ordered same-page runs via _iter_tsv_ordered_units without false cross-page joins.
-            if kind == "lines" and kn:
-                joined = f"{stream_tail} {kn}" if stream_tail else kn
-                if len(joined) >= 50:
-                    start_i = max(0, len(stream_tail) - 48) if stream_tail else 0
-                    for i in range(start_i, len(joined) - 49):
-                        if joined[i : i + 12] in shingle_prefixes:
-                            sh = joined[i : i + 50]
-                            if sh in all_bench_shingles:
-                                found_stream_sh[sh].add(rel)
-                stream_tail = joined[-49:]
-
-    return found_5g, found_unit_sh, found_stream_sh, found_short_sub, unit_count
+    return found_5g, found_unit_sh, found_doc_sh, found_short_sub, unit_count
 
 
 def run_contamination_audit(
@@ -257,15 +451,19 @@ def run_contamination_audit(
     dataset_names: list[str],
     data_dir: Path | None = None,
     dev_ids_path: Path = DEFAULT_DEV_IDS_PATH,
+    hindawi_provenance_path: Path = DEFAULT_HINDAWI_PROVENANCE_PATH,
     allow_missing_sources: bool = False,
+    reconstruct_corpus: bool = True,
 ) -> dict[str, Any]:
     """Audit all requested locked datasets against Waraqa training sources, dev exposure, and competitor disclosures."""
     active_sources: list[tuple[str, Path, str]] = []
     missing_active: list[str] = []
+    source_file_sha256: dict[str, str] = {}
     for rel, kind in ACTIVE_TRAIN_SOURCES:
         p = data_root / rel
         if p.is_file():
             active_sources.append((rel, p, kind))
+            source_file_sha256[rel] = sha256_file(p)
         else:
             missing_active.append(rel)
 
@@ -280,15 +478,30 @@ def run_contamination_audit(
         p = data_root / rel
         if p.is_file():
             val_and_pool_sources.append((rel, p, kind))
+            source_file_sha256[rel] = sha256_file(p)
     for pattern in POOL_GLOBS:
         for p in sorted(data_root.glob(pattern)):
             if p.is_file():
                 rel = str(p.relative_to(data_root))
                 val_and_pool_sources.append((rel, p, "tsv"))
+                source_file_sha256[rel] = sha256_file(p)
+
+    # Reconstruct genuine pre-shuffle ordered documents for v1 corpus.txt when SHA-256 matches
+    extra_ordered_docs: list[tuple[str, list[str]]] = []
+    corpus_recon_meta: dict[str, Any] = {"attempted": False, "verified": False}
+    corpus_path = data_root / "corpus.txt"
+    if reconstruct_corpus and corpus_path.is_file() and source_file_sha256.get("corpus.txt") == V1_CORPUS_SHA256:
+        docs, corpus_recon_meta = _reconstruct_v1_corpus_ordered_documents(corpus_path)
+        if docs:
+            extra_ordered_docs.append(("corpus.txt (ordered pre-shuffle docs)", docs))
 
     nuqta_excluded_raw = json.loads((VENDOR_DIR / "nuqta_excluded_ids.json").read_text(encoding="utf-8"))
     nuqta_excluded = {k: set(v) for k, v in nuqta_excluded_raw.items() if not k.startswith("_")}
     dev_data = json.loads(dev_ids_path.read_text(encoding="utf-8")) if dev_ids_path.is_file() else {"datasets": {}}
+    hindawi_prov: dict[str, Any] = {}
+    if hindawi_provenance_path.is_file():
+        hindawi_prov = json.loads(hindawi_provenance_path.read_text(encoding="utf-8"))
+        source_file_sha256["eval/hindawi_provenance.json"] = sha256_file(hindawi_provenance_path)
 
     # 1. Pre-index every benchmark item's 5-grams, 50-char shingles, and short word sequences.
     item_meta: dict[str, dict[str, dict[str, Any]]] = {}
@@ -321,7 +534,7 @@ def run_contamination_audit(
     short_first_words = {tup[0] for tup in short_word_tuples}
 
     # 2. Stream active training sources, then validation & stage source pools separately.
-    a_5g, a_unit_sh, a_stream_sh, a_short, active_units = _scan_sources(
+    a_5g, a_unit_sh, a_doc_sh, a_short, active_units = _scan_sources(
         active_sources,
         all_bench_5grams=all_bench_5grams,
         first_words=first_words,
@@ -329,8 +542,9 @@ def run_contamination_audit(
         shingle_prefixes=shingle_prefixes,
         short_word_tuples=short_word_tuples,
         short_first_words=short_first_words,
+        extra_ordered_docs=extra_ordered_docs,
     )
-    p_5g, p_unit_sh, p_stream_sh, p_short, pool_units = _scan_sources(
+    p_5g, p_unit_sh, p_doc_sh, p_short, pool_units = _scan_sources(
         val_and_pool_sources,
         all_bench_5grams=all_bench_5grams,
         first_words=first_words,
@@ -346,8 +560,9 @@ def run_contamination_audit(
         ds_items = item_meta[ds_name]
         w_5g_ids: list[str] = []
         w_unit_sh_ids: list[str] = []
-        w_stream_sh_ids: list[str] = []
+        w_doc_sh_ids: list[str] = []
         w_short_sub_ids: list[str] = []
+        w_pool_short_ids: list[str] = []
         w_active_any_ids: list[str] = []
         w_pool_only_ids: list[str] = []
         active_src_counts: dict[str, int] = defaultdict(int)
@@ -361,63 +576,76 @@ def run_contamination_audit(
 
             m_ng = [ng for ng in ng5 if ng in a_5g]
             m_ush = [sh for sh in sh50 if sh in a_unit_sh]
-            m_ssh = [sh for sh in sh50 if sh in a_stream_sh]
+            m_dsh = [sh for sh in sh50 if sh in a_doc_sh]
             u_ratio = (len(m_ush) / len(sh50)) if sh50 else 0.0
-            s_ratio = (len(m_ssh) / len(sh50)) if sh50 else 0.0
+            d_ratio = (len(m_dsh) / len(sh50)) if sh50 else 0.0
 
             is_5g = len(m_ng) > 0
             is_ush = bool(sh50) and u_ratio >= 0.50
-            is_ssh = bool(sh50) and s_ratio >= 0.50
+            is_dsh = bool(sh50) and d_ratio >= 0.50
             is_short = skey is not None and skey in a_short
+            is_pool_short = skey is not None and skey in p_short and not is_short
 
             if is_5g:
                 w_5g_ids.append(sid)
             if is_ush:
                 w_unit_sh_ids.append(sid)
-            if is_ssh:
-                w_stream_sh_ids.append(sid)
+            if is_dsh:
+                w_doc_sh_ids.append(sid)
             if is_short:
                 w_short_sub_ids.append(sid)
+            if is_pool_short:
+                w_pool_short_ids.append(sid)
 
-            is_active_hit = is_5g or is_ush or is_ssh
+            is_active_hit = is_5g or is_ush or is_dsh
             if is_active_hit:
                 w_active_any_ids.append(sid)
                 srcs: set[str] = set()
                 for ng in m_ng:
                     srcs.update(a_5g[ng])
-                for sh in m_ssh:
-                    srcs.update(a_stream_sh[sh])
+                for sh in m_dsh:
+                    srcs.update(a_doc_sh[sh])
                 for s in srcs:
                     active_src_counts[s] += 1
                 sample_hits[sid] = {
                     "matched_5grams": len(m_ng),
                     "total_5grams": len(ng5),
                     "unit_shingle50_ratio": round(u_ratio, 4),
-                    "stream_shingle50_ratio": round(s_ratio, 4),
+                    "ordered_doc_shingle50_ratio": round(d_ratio, 4),
                     "sources": sorted(srcs),
                 }
 
             # Also check val + unmerged stage pools
             pm_ng = [ng for ng in ng5 if ng in p_5g]
-            pm_ssh = [sh for sh in sh50 if sh in p_stream_sh]
-            p_ratio = (len(pm_ssh) / len(sh50)) if sh50 else 0.0
+            pm_dsh = [sh for sh in sh50 if sh in p_doc_sh]
+            p_ratio = (len(pm_dsh) / len(sh50)) if sh50 else 0.0
             if (len(pm_ng) > 0 or (bool(sh50) and p_ratio >= 0.50)) and not is_active_hit:
                 w_pool_only_ids.append(sid)
                 psrcs: set[str] = set()
                 for ng in pm_ng:
                     psrcs.update(p_5g[ng])
-                for sh in pm_ssh:
-                    psrcs.update(p_stream_sh[sh])
+                for sh in pm_dsh:
+                    psrcs.update(p_doc_sh[sh])
                 for s in psrcs:
                     pool_src_counts[s] += 1
+
+        # Waraqa book-level Hindawi training exposure (README.md:129 + eval/hindawi_provenance.json)
+        h_ds = hindawi_prov.get(ds_name, {})
+        w_same_book_ids = sorted(set(h_ds.get("sampled_book_ids", [])) & set(ds_items.keys()))
+        w_exact_ch_ids = sorted(set(h_ds.get("exact_sampled_chapter_ids", [])) & set(ds_items.keys()))
+        w_unattr_ids = sorted(set(h_ds.get("unattributed_ids", [])) & set(ds_items.keys()))
+        has_unresolved_waraqa = bool(w_unattr_ids)
 
         nuqta_text_ids = sorted(nuqta_excluded.get(ds_name, set()) & set(ds_items.keys()))
         dev_info = dev_data.get("datasets", {}).get(ds_name, {})
         dev_ids = sorted(set(dev_info.get("dev_ids", [])) & set(ds_items.keys()))
 
-        # All item-level flagged IDs across Waraqa active+pool text screens & Nuqta item-level exclusions.
+        # Primary flagged IDs exclude active text, val/pool text, AND Waraqa same-book training exposure + Nuqta IDs.
         w_all_text_ids = sorted(set(w_active_any_ids) | set(w_pool_only_ids))
-        unflagged_ids = sorted(set(ds_items.keys()) - (set(w_all_text_ids) | set(nuqta_text_ids)))
+        w_all_flagged_ids = sorted(set(w_all_text_ids) | set(w_same_book_ids))
+        unflagged_ids = sorted(set(ds_items.keys()) - (set(w_all_flagged_ids) | set(nuqta_text_ids)))
+        unflagged_incl_short_ids = sorted(set(unflagged_ids) - (set(w_short_sub_ids) | set(w_pool_short_ids)))
+
         upstream_disc = NUQTA_UPSTREAM_DATASET_DISCLOSURES.get(ds_name)
         has_unresolved_upstream = bool(
             upstream_disc
@@ -425,21 +653,31 @@ def run_contamination_audit(
             in (
                 "all_source_images_in_nuqta_training",
                 "shared_source_corpus_disclosed_without_item_ids",
+                "shared_source_and_dev_panel_disclosed",
                 "retained_training_images_without_item_ids",
             )
         )
+        has_dev_panel_disclosure = bool(upstream_disc and upstream_disc.get("dev_panel_items"))
 
         results_by_ds[ds_name] = {
             "total_items": len(ds_items),
             "waraqa_active_5gram_hits": len(w_5g_ids),
             "waraqa_active_unit_shingle50_hits": len(w_unit_sh_ids),
-            "waraqa_active_stream_shingle50_hits": len(w_stream_sh_ids),
+            "waraqa_active_ordered_doc_shingle50_hits": len(w_doc_sh_ids),
             "waraqa_active_short_substring_hits": len(w_short_sub_ids),
+            "waraqa_active_short_substring_ids": w_short_sub_ids,
+            "waraqa_pool_short_substring_hits": len(w_pool_short_ids),
+            "waraqa_pool_short_substring_ids": w_pool_short_ids,
             "waraqa_active_flagged_count": len(w_active_any_ids),
             "waraqa_active_flagged_ids": w_active_any_ids,
             "waraqa_pool_or_val_only_count": len(w_pool_only_ids),
             "waraqa_pool_or_val_only_ids": w_pool_only_ids,
-            "waraqa_flagged_ids": w_all_text_ids,
+            "waraqa_exact_sampled_chapter_ids": w_exact_ch_ids,
+            "waraqa_same_book_training_count": len(w_same_book_ids),
+            "waraqa_same_book_training_ids": w_same_book_ids,
+            "waraqa_unattributed_source_book_count": len(w_unattr_ids),
+            "waraqa_text_flagged_ids": w_all_text_ids,
+            "waraqa_flagged_ids": w_all_flagged_ids,
             "waraqa_active_source_counts": dict(sorted(active_src_counts.items())),
             "waraqa_pool_source_counts": dict(sorted(pool_src_counts.items())),
             "waraqa_dev_exposed_count": len(dev_ids),
@@ -447,16 +685,24 @@ def run_contamination_audit(
             "nuqta_flagged_ids": nuqta_text_ids,
             "nuqta_upstream_dataset_disclosure": upstream_disc,
             "has_unresolved_upstream_provenance": has_unresolved_upstream,
+            "has_unresolved_waraqa_provenance": has_unresolved_waraqa,
+            "has_unresolved_provenance": has_unresolved_upstream or has_unresolved_waraqa,
+            "has_dev_panel_disclosure": has_dev_panel_disclosure,
             "unflagged_by_available_screens_count": len(unflagged_ids),
+            "unflagged_incl_short_substrings_count": len(unflagged_incl_short_ids),
             "sample_hit_details": dict(list(sample_hits.items())[:25]),
         }
 
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "training_data_root": str(data_root),
+        "audited_dataset_count": len(results_by_ds),
+        "audited_total_items": sum(v["total_items"] for v in results_by_ds.values()),
         "active_sources_scanned": [rel for rel, _, _ in active_sources],
         "active_sources_missing": missing_active,
         "val_and_pool_sources_scanned": [rel for rel, _, _ in val_and_pool_sources],
+        "source_file_sha256": dict(sorted(source_file_sha256.items())),
+        "corpus_reconstruction": corpus_recon_meta,
         "active_units_scanned": active_units,
         "val_and_pool_units_scanned": pool_units,
         "model_provenance_disclosures": {
@@ -473,12 +719,24 @@ def run_contamination_audit(
                 "Published models/v1.onnx corresponds to the Stage 4 (v4) training iteration over "
                 "corpus.txt + stage2_train + stage3_train + v4_freococo + v4_seemorg."
             ),
+            "waraqa_hindawi_note": (
+                "Stage 1 corpus.txt drew 35% of its 250,000 lines from alielfilali01/Hindawi-Books-dataset shard 0 "
+                "(354 sampled chapters across 258 books). Of KITAB Hindawi's 200 pages, 50 belong to sampled books "
+                "(4 from exact sampled chapters: :2, :12, :115, :158; 46 from other chapters of the same books), "
+                "55 belong to unsampled shard-0 books, and 95 could not be attributed to shard 0."
+            ),
         },
         "competitor_disclosures": {
             "nuqta_ocr": {
                 "readme_commit": "9274f2a9b2aa95cb99bb1e7b4d4cc0de90a277c6",
                 "pats_text_exclusions": 114,
                 "readme_shared_source_kitab_images": 234,
+                "readme_shared_source_breakdown": {
+                    "kitab_historicalbooks": 10,
+                    "kitab_khattparagraph": 200,
+                    "kitab_khatt": 11,
+                    "kitab_muharaf": 13,
+                },
                 "paper_arxiv": "2612.03484",
                 "paper_source_image_matches": 468,
                 "paper_removed_before_training": 443,
@@ -497,62 +755,100 @@ def run_contamination_audit(
 
 
 def render_contamination_markdown(audit: dict[str, Any]) -> str:
-    """Render human-readable ``CONTAMINATION.md`` separating text overlap, dev exposure, and upstream provenance."""
+    """Render ``CONTAMINATION.md`` separating text overlap, book/dev exposure, and upstream provenance."""
+    total_items = int(audit.get("audited_total_items", sum(v["total_items"] for v in audit["datasets"].values())))
+    n_sets = len(audit["datasets"])
+    recon = audit.get("corpus_reconstruction", {})
+    recon_note = (
+        f"verified pre-shuffle replay (`{recon['replayed_sha256'][:12]}`, "
+        f"{recon['ordered_documents_reconstructed']:,} ordered documents)"
+        if recon.get("verified")
+        else "per-line scan only (no v1 corpus replay)"
+    )
+    src_hashes = audit.get("source_file_sha256", {})
+    active_list = ", ".join(
+        f"`{s}` (`{src_hashes[s][:12]}`)" if s in src_hashes else f"`{s}`" for s in audit["active_sources_scanned"]
+    )
+    pool_list = ", ".join(
+        f"`{s}` (`{src_hashes[s][:12]}`)" if s in src_hashes else f"`{s}`"
+        for s in audit["val_and_pool_sources_scanned"]
+    )
+
     lines = [
         "# Benchmark Contamination, Dev Exposure & Provenance Audit",
         "",
-        "Screens all **4,222** locked external benchmark items plus **Al-Ghayah-50** (4,272 items total) against",
+        f"Screens **{total_items:,}** locked benchmark items across **{n_sets}** dataset(s) against",
         "Waraqa's local training sources using BOTH Waraqa's 5-word `base_text` n-gram rule AND Nuqta's",
-        "50-character KITAB-normalized shingle rule (>= 50% overlap, evaluated both per unit and across",
-        "concatenated source streams with numerically ordered page lines).",
+        "50-character KITAB-normalized shingle rule (>= 50% overlap, evaluated per line and across genuine",
+        "ordered documents — numerically ordered same-page TSV runs plus pre-shuffle reconstructed Stage-1",
+        "corpus documents, never bridging unrelated shuffled lines).",
         "",
         "## Model & Source Provenance",
         "",
-        f"- **Active Waraqa training sources ({len(audit['active_sources_scanned'])}):** "
-        + ", ".join(f"`{s}`" for s in audit["active_sources_scanned"]),
+        f"- **Active Waraqa training sources ({len(audit['active_sources_scanned'])}):** {active_list}",
+        f"- **Stage-1 ordered corpus reconstruction:** {recon_note}",
         f"- **Validation & unmerged stage line pools ({len(audit['val_and_pool_sources_scanned'])}):** "
-        + ", ".join(f"`{s}`" for s in audit["val_and_pool_sources_scanned"]),
+        + (pool_list or "none"),
         f"- **Base model warm start:** {audit['model_provenance_disclosures']['waraqa_base_weights']}",
+        f"- **Hindawi Stage-1 provenance:** {audit['model_provenance_disclosures']['waraqa_hindawi_note']}",
         f"- **Synthetic layout data:** {audit['model_provenance_disclosures']['waraqa_layout_synthetic']}",
         f"- **Checkpoint provenance:** {audit['model_provenance_disclosures']['waraqa_checkpoint_note']}",
         "",
         "## Per-Dataset Overlap & Exposure Table",
         "",
         (
-            "| Dataset | n | Waraqa 5-gram | Waraqa Shingle-50 (stream) | Waraqa Active Any | "
-            "Val/Pool Only | Waraqa Dev (`dev_ids`) | Nuqta Text Excl. | Unflagged by Avail. Screens | "
-            "Short (<50ch) Substring |"
+            "| Dataset | n | Waraqa 5-gram | Waraqa Shingle-50 (ordered doc) | Waraqa Active Text | "
+            "Val/Pool Only | Waraqa Same-Book | Waraqa Dev (`dev_ids`) | Nuqta Text Excl. | "
+            "Unflagged by Avail. Screens | Short (<50ch) Substring (weaker) |"
         ),
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for ds_name, info in audit["datasets"].items():
-        caveat = " *" if info["has_unresolved_upstream_provenance"] else ""
+        marks = ""
+        if info.get("has_unresolved_provenance"):
+            marks += " *"
+        if info.get("has_dev_panel_disclosure"):
+            marks += " †"
+        short_tot = info["waraqa_active_short_substring_hits"] + info.get("waraqa_pool_short_substring_hits", 0)
         lines.append(
             f"| `{ds_name}` | {info['total_items']} | {info['waraqa_active_5gram_hits']} | "
-            f"{info['waraqa_active_stream_shingle50_hits']} | {info['waraqa_active_flagged_count']} | "
-            f"{info['waraqa_pool_or_val_only_count']} | {info['waraqa_dev_exposed_count']} | "
-            f"{info['nuqta_text_excluded_count']} | {info['unflagged_by_available_screens_count']}{caveat} | "
-            f"{info['waraqa_active_short_substring_hits']} |"
+            f"{info['waraqa_active_ordered_doc_shingle50_hits']} | {info['waraqa_active_flagged_count']} | "
+            f"{info['waraqa_pool_or_val_only_count']} | {info.get('waraqa_same_book_training_count', 0)} | "
+            f"{info['waraqa_dev_exposed_count']} | {info['nuqta_text_excluded_count']} | "
+            f"{info['unflagged_by_available_screens_count']}{marks} | {short_tot} |"
         )
 
     lines.extend(
         [
             "",
-            "*`*` Datasets marked with an asterisk have dataset-level upstream source-image or retained-training",
-            'disclosures without item-level ID lists; "Unflagged by Avail. Screens" only removes item-level',
-            "flags available locally and MUST NOT be interpreted as proven zero-overlap for all models.*",
+            "*`*` Datasets marked with an asterisk have unresolved training-source provenance without complete",
+            "item-level attribution (for Nuqta: HistoricalBooks 10/10, KHATT-Para 200, KHATT-line 11, Muharaf 13–15;",
+            "for Waraqa: 95 unattributed Hindawi pages in `kitab_hindawi` after flagging 50 known sampled-book pages).",
+            'Therefore "Unflagged by Avail. Screens" removes all item-level flags available locally (including',
+            "Waraqa's 50 Hindawi sampled-book pages) and MUST NOT be read as proven zero-overlap for all models.*",
+            "",
+            "*`†` Datasets marked with a dagger have disclosed Nuqta dev-panel / checkpoint-selection exposure",
+            "(Misraj-DocOCR 60-page dev panel; KHATT 20-item dev panel).*",
+            "",
+            "*Short (<50ch, <5-word) substring hits are preserved as a separate weaker sensitivity screen",
+            "(`unflagged_incl_short_substrings` in `scores.json`) rather than merged into primary text overlap,",
+            "because common short Arabic words match generic training text by chance.*",
             "",
             "## Upstream Competitor Provenance Disclosures",
             "",
         ]
     )
     nq = audit["competitor_disclosures"]["nuqta_ocr"]
+    bd = nq.get("readme_shared_source_breakdown", {})
     lines.extend(
         [
             f"- **Nuqta OCR (README `{nq['readme_commit'][:12]}` + paper arXiv:{nq['paper_arxiv']} pp. 6–8):**",
             f"  - Item-level text exclusions (`excluded_ids.json`): **{nq['pats_text_exclusions']}** PATS-OCR lines.",
             f"  - Shared-source KITAB images (README): **{nq['readme_shared_source_kitab_images']}** "
-            "(separate from the 114 PATS text exclusions).",
+            f"({bd.get('kitab_historicalbooks', 10)} HistoricalBooks + "
+            f"{bd.get('kitab_khattparagraph', 200)} KHATT-Para "
+            f"+ {bd.get('kitab_khatt', 11)} KHATT-line + {bd.get('kitab_muharaf', 13)} Muharaf; "
+            "separate from the 114 PATS text exclusions).",
             f"  - Source-image audit (paper): **{nq['paper_source_image_matches']}** matches "
             f"(**{nq['paper_removed_before_training']}** removed before training, "
             f"**{nq['paper_retained_in_training']}** retained: 10 HistoricalBooks + 15 Muharaf).",
@@ -574,9 +870,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lock", type=Path, default=DEFAULT_LOCK_PATH)
     ap.add_argument("--data-root", type=Path, default=REPO_ROOT / "data", help="Waraqa training data root")
     ap.add_argument("--dev-ids", type=Path, default=DEFAULT_DEV_IDS_PATH)
+    ap.add_argument("--hindawi-provenance", type=Path, default=DEFAULT_HINDAWI_PROVENANCE_PATH)
     ap.add_argument("--data-dir", type=Path, help="optional local parquet mirror")
     ap.add_argument("--sets", nargs="+", default=["all"], help="groups or dataset names to audit")
     ap.add_argument("--allow-missing-sources", action="store_true", help="allow missing active sources (tests only)")
+    ap.add_argument("--no-reconstruct-corpus", action="store_true", help="skip Stage-1 ordered corpus replay")
     ap.add_argument("--json-out", type=Path, required=True, help="output contamination_audit.json")
     ap.add_argument("--md-out", type=Path, help="optional output CONTAMINATION.md")
     args = ap.parse_args(argv)
@@ -594,13 +892,16 @@ def main(argv: list[str] | None = None) -> int:
         dataset_names=names,
         data_dir=args.data_dir,
         dev_ids_path=args.dev_ids,
+        hindawi_provenance_path=args.hindawi_provenance,
         allow_missing_sources=args.allow_missing_sources,
+        reconstruct_corpus=not args.no_reconstruct_corpus,
     )
     atomic_write_json(args.json_out, audit)
     print(f"Saved {args.json_out}")
     if args.md_out is not None:
+        md = render_contamination_markdown(audit)
         args.md_out.parent.mkdir(parents=True, exist_ok=True)
-        args.md_out.write_text(render_contamination_markdown(audit), encoding="utf-8")
+        args.md_out.write_text(md, encoding="utf-8")
         print(f"Saved {args.md_out}")
     return 0
 

@@ -33,5 +33,27 @@ jobs:
           .venv/bin/ruff check .
           .venv/bin/ruff format --check .
 
-      - name: Run tests
-        run: .venv/bin/pytest -q
+      - name: Run unit tests
+        run: .venv/bin/pytest -q -k "not acceptance"
+
+  eval-acceptance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Create environment and install dependencies
+        run: |
+          uv venv --python 3.12
+          uv pip install -e ".[dev,data,bench]"
+
+      - name: Fetch pinned published-score acceptance fixtures
+        run: .venv/bin/python eval/fetch_acceptance_fixtures.py
+
+      - name: Run mandatory scorer acceptance tests (zero skips allowed)
+        env:
+          WARAQA_REQUIRE_ACCEPTANCE: "1"
+        run: .venv/bin/pytest -v tests/test_eval_harness.py -k "acceptance" --strict-markers

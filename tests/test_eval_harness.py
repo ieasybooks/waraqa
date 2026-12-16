@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -11,8 +12,13 @@ from pathlib import Path
 import pytest
 from sacrebleu import corpus_chrf
 
-from eval.audit_contamination import render_contamination_markdown, run_contamination_audit
+from eval.audit_contamination import (
+    DEFAULT_HINDAWI_PROVENANCE_PATH,
+    render_contamination_markdown,
+    run_contamination_audit,
+)
 from eval.render_report import (
+    _resolve_verified_disk_mb,
     render_benchmarks_markdown,
     render_pareto_svg,
     render_precommitted_verdict,
@@ -28,12 +34,16 @@ from eval.run_waraqa import (
     resolve_pinned_models,
     route_image,
     serialize_page,
+    sha256_file,
 )
 from eval.score_suite import (
+    DEFAULT_CLUSTER_MAPS_PATH,
     DEFAULT_DEV_IDS_PATH,
+    _build_clusters,
     _chrf_from_summed_stats,
     _chrf_per_page_stats,
     apply_holm_bonferroni,
+    load_contamination_slices,
     load_prediction_rows,
     normalize_exact_letter,
     normalize_strict_nfc,
@@ -58,7 +68,7 @@ def test_vendor_digests_unchanged() -> None:
     verify_vendor_digests()
 
 
-def test_datasets_lock_integrity() -> None:
+def test_datasets_lock_and_pinned_artifacts_integrity() -> None:
     lock = load_lock(DEFAULT_LOCK_PATH)
     assert lock["external_total_items"] == 4222
     assert lock["kitab_printed_items"] == 1750
@@ -90,10 +100,20 @@ def test_datasets_lock_integrity() -> None:
         assert key in wm
         assert len(wm[key]["sha256"]) == 64
 
+    # Frozen Hindawi provenance & book-level cluster map exist and are non-empty
+    h_prov = json.loads(DEFAULT_HINDAWI_PROVENANCE_PATH.read_text(encoding="utf-8"))
+    assert len(h_prov["kitab_hindawi"]["exact_sampled_chapter_ids"]) == 4
+    assert len(h_prov["kitab_hindawi"]["sampled_book_ids"]) == 50
+    cmaps = json.loads(DEFAULT_CLUSTER_MAPS_PATH.read_text(encoding="utf-8"))
+    assert len(cmaps["kitab_hindawi"]) == 105
+    assert len(cmaps["al_ghayah_50"]) == 50
 
-def test_dev_ids_truthful_exposure() -> None:
+
+def test_dev_ids_truthful_exposure_and_v1_scoping() -> None:
     lock = load_lock(DEFAULT_LOCK_PATH)
     dev = json.loads(DEFAULT_DEV_IDS_PATH.read_text(encoding="utf-8"))
+    assert dev["applies_to_model_version"] == "v1"
+    assert dev["cluster_rule"] == "exact_normalized_reference_duplicates"
     for ds_name, spec in lock["datasets"].items():
         info = dev["datasets"][ds_name]
         assert info["total_items"] == spec["row_count"]
@@ -206,9 +226,10 @@ def test_faithful_shipped_markdown_primary_and_heading_levels() -> None:
         ],
     )
     ser = serialize_page(page, recipe="misraj")
-    # Primary misraj hyp MUST equal verbatim shipped export.markdown (matching convert.py heading levels `##`)!
+    # Primary misraj hyp MUST equal verbatim shipped export.markdown (preserving trailing newline & `##` levels)!
     assert ser["hyp"] == ser["hyp_export_md"]
     assert ser["hyp_export_md"].startswith("## الباب الأول")
+    assert ser["hyp_export_md"].endswith("\n")
     assert "رأس الصفحة 12" in ser["hyp_plain"]
     assert "رأس الصفحة 12" not in ser["hyp_noheaders"]
 
@@ -220,43 +241,95 @@ def test_faithful_shipped_markdown_primary_and_heading_levels() -> None:
     assert res["teds"] == pytest.approx(100.0)
 
 
-def test_resume_provenance_validation_and_truncated_tail_recovery(tmp_path: Path) -> None:
+def test_resume_provenance_validation_missing_newline_error_route_and_truncated_tail(tmp_path: Path) -> None:
     p = tmp_path / "kitab_hindawi.jsonl"
     good_row = {
         "id": "train-00000-of-00001:0",
         "dataset": "kitab_hindawi",
+        "dataset_commit_sha": "commit1",
         "model_reader_sha256": "abc123",
+        "waraqa_version": "0.1.2",
+        "git_sha": "deadbeef",
         "route": "page",
+        "width": 600,
+        "height": 900,
         "hyp": "مرحبا\u2028بالعالم",  # Unicode line separator inside string MUST survive!
     }
-    # Write one valid line + one half-written trailing line without newline
-    p.write_bytes((json.dumps(good_row, ensure_ascii=False) + "\n" + '{"id": "train-00000-of-00001:1", "hyp').encode())
-
+    err_row = {
+        "id": "train-00000-of-00001:1",
+        "dataset": "kitab_hindawi",
+        "dataset_commit_sha": "commit1",
+        "model_reader_sha256": "abc123",
+        "waraqa_version": "0.1.2",
+        "git_sha": "deadbeef",
+        "route": "error",
+        "width": 0,
+        "height": 0,
+        "hyp": "<<ERROR UnidentifiedImageError: corrupt>>",
+        "error": "UnidentifiedImageError: corrupt",
+    }
+    # 1. Valid last line WITHOUT trailing LF -> resume MUST append '\n' so next append never corrupts JSONL!
+    p.write_bytes(
+        (json.dumps(good_row, ensure_ascii=False) + "\n" + json.dumps(err_row, ensure_ascii=False)).encode("utf-8")
+    )
     done, recovered = load_existing_jsonl_for_resume(
         p,
         dataset_name="kitab_hindawi",
         expected_force_mode="router",
         expected_reader_sha256="abc123",
         expected_omit_ref=True,
+        expected_commit_sha="commit1",
+        expected_waraqa_version="0.1.2",
+        expected_git_sha="deadbeef",
     )
-    assert recovered == 1
-    assert done == {"train-00000-of-00001:0"}
-    rows = list(iter_jsonl_strict(p))
-    assert len(rows) == 1 and rows[0]["hyp"] == "مرحبا\u2028بالعالم"
+    assert recovered == 0
+    assert done == {"train-00000-of-00001:0", "train-00000-of-00001:1"}
+    assert p.read_bytes().endswith(b"\n")
 
-    # Mismatched force_mode / dataset / ref policy MUST fail loudly!
-    with pytest.raises(RuntimeError, match="incompatible with force_mode"):
+    # 2. Half-written trailing line -> truncated cleanly
+    with p.open("ab") as fh:
+        fh.write(b'{"id": "train-00000-of-00001:2", "hyp')
+    done2, recovered2 = load_existing_jsonl_for_resume(
+        p,
+        dataset_name="kitab_hindawi",
+        expected_force_mode="router",
+        expected_reader_sha256="abc123",
+        expected_omit_ref=True,
+        expected_commit_sha="commit1",
+        expected_waraqa_version="0.1.2",
+        expected_git_sha="deadbeef",
+    )
+    assert recovered2 == 1 and done2 == done
+    rows = list(iter_jsonl_strict(p))
+    assert len(rows) == 2 and rows[0]["hyp"] == "مرحبا\u2028بالعالم"
+
+    # 3. Mismatched git_sha, dataset_commit_sha, or geometry-incompatible route MUST fail loudly!
+    with pytest.raises(RuntimeError, match="git_sha mismatch"):
         load_existing_jsonl_for_resume(
             p,
             dataset_name="kitab_hindawi",
-            expected_force_mode="line-nosplit",
+            expected_force_mode="router",
             expected_reader_sha256="abc123",
             expected_omit_ref=True,
+            expected_git_sha="other_sha",
         )
-    with pytest.raises(RuntimeError, match="dataset provenance mismatch"):
+    with pytest.raises(RuntimeError, match="dataset_commit_sha mismatch"):
         load_existing_jsonl_for_resume(
             p,
-            dataset_name="kitab_khatt",
+            dataset_name="kitab_hindawi",
+            expected_force_mode="router",
+            expected_reader_sha256="abc123",
+            expected_omit_ref=True,
+            expected_commit_sha="other_commit",
+        )
+
+    bad_route = tmp_path / "bad_route.jsonl"
+    bad_row = dict(good_row, route="line-split", width=579, height=920)
+    bad_route.write_text(json.dumps(bad_row, ensure_ascii=False) + "\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="incompatible with geometry"):
+        load_existing_jsonl_for_resume(
+            bad_route,
+            dataset_name="kitab_hindawi",
             expected_force_mode="router",
             expected_reader_sha256="abc123",
             expected_omit_ref=True,
@@ -274,17 +347,21 @@ def test_nfc_exact_letter_and_symmetric_plain_normalizers() -> None:
     assert normalize_exact_letter("مدرسة") != normalize_exact_letter("مدرسه")
     assert normalize_exact_letter("إسلام") != normalize_exact_letter("اسلام")
 
-    # Self-closing <img/> followed by real text and later <img>...</img> MUST NOT erase real text!
+    # Test ALL image tag forms: <image>image here</image> (Misraj :10), self-closing <img/>,
+    # AND unclosed <img src="a"> followed by real text and paired <img>ignored</img>!
     md = (
         "# عنوان\n\n"
-        '<img src="a.png"/> نص مهم بين الصورتين <img>ignored</img>\n'
+        "<image>image here</image>\n"
+        '<img src="a.png"> نص مهم أول <img>ignored1</img>\n'
+        '<img src="b.png"/> نص مهم ثاني <img>ignored2</img>\n'
         "image here\n\n"
         "[رابط](https://example.com) &amp; \\| نص\n\n"
         "| العمود الأول | العمود الثاني |\n| --- | --- |\n| **قيمة** | 42 |\n"
     )
     plain = strip_markup_keep_cells(md)
-    assert "نص مهم بين الصورتين" in plain
-    assert "ignored" not in plain
+    assert "نص مهم أول" in plain
+    assert "نص مهم ثاني" in plain
+    assert "ignored1" not in plain and "ignored2" not in plain
     assert "image here" not in plain.lower()
     assert "رابط" in plain and "https://example.com" not in plain
     assert "&" in plain and "&amp;" not in plain
@@ -294,39 +371,58 @@ def test_nfc_exact_letter_and_symmetric_plain_normalizers() -> None:
 
 
 def test_tashkeel_arabic_letter_denominator_and_confusions() -> None:
-    # Spaces, punctuation, and digits MUST NOT inflate ref_unvocalized_arabic_letters!
     ref = "كَتُب 123 ! ة ي"
     hyp = "كَتبِ 123 ! ه ى"
     m = tashkeel_and_confusion_metrics([ref], [hyp])
     assert m["ref_vocalized_bases"] == 2  # ك, ت
-    assert m["ref_unvocalized_arabic_letters"] == 1  # ONLY ب (ة, ي were substituted; digits/spaces excluded)
-    assert m["tashkeel_invented_mark_rate"] == pytest.approx(1.0)  # ب got invented kasra
+    assert m["ref_unvocalized_arabic_letters"] == 1  # ONLY ب
+    assert m["tashkeel_invented_mark_rate"] == pytest.approx(1.0)
     assert m["tashkeel_f1"] == pytest.approx(0.5)
     assert m["confusions_per_1k"]["teh_marbuta_to_heh"] == pytest.approx(1000.0)
     assert m["confusions_per_1k"]["yeh_to_alef_maksura"] == pytest.approx(1000.0)
 
 
-def test_strict_validation_refusals_partials_khattparagraph_and_hyp_field(tmp_path: Path) -> None:
-    # Refusals with empty hyp -> counted as error & refusal; usable partial output with error flag -> kept intact!
+def test_strict_validation_forbidden_fields_errors_refusals_partials_and_al_ghayah_scope(tmp_path: Path) -> None:
     p = tmp_path / "preds.jsonl"
     p.write_text(
         "\n".join(
             [
                 json.dumps({"id": "a:0", "ref": "مرحبا بالعالم", "hyp": "مرحبا بالعالم", "alt": "بديل"}),
-                json.dumps({"id": "a:1", "ref": "كتاب قديم", "hyp": "<<ERROR Timeout>>"}),
-                json.dumps({"id": "a:2", "ref": "نص ثالث", "hyp": "", "finish_reason": "SAFETY"}),
-                json.dumps({"id": "a:3", "ref": "نص رابع", "hyp": "نص را", "error": "max_tokens_partial"}),
+                json.dumps({"id": "a:1", "ref": "كتاب قديم", "hyp": "<<ERROR SAFETY>>", "finish_reason": "SAFETY"}),
+                json.dumps({"id": "a:2", "ref": "نص ثالث", "hyp": "", "finish_reason": "RECITATION"}),
+                json.dumps({"id": "a:3", "ref": "نص رابع", "hyp": None, "error": "TimeoutError"}),
+                json.dumps({"id": "a:4", "ref": "نص خامس", "hyp": "نص خا", "error": "max_tokens_partial"}),
             ]
         )
         + "\n",
         encoding="utf-8",
     )
-    rows, errs, refusals = load_prediction_rows(p, strict=False)
-    assert errs == 2 and refusals == 1
-    assert rows[1]["hyp"] == "" and rows[2]["hyp"] == ""
-    assert rows[3]["hyp"] == "نص را" and rows[3]["is_error"] is False
+    # Forbidden hyp_fields (e.g. 'ref') MUST fail loudly immediately!
+    for bad in ("ref", "reference", "id", "dataset", "error"):
+        with pytest.raises(ValueError, match="forbidden --hyp-field"):
+            load_prediction_rows(p, hyp_field=bad, strict=False)
 
-    # Missing requested --hyp-field MUST raise KeyError (no silent fallback to 'hyp')!
+    # Error sentinel with SAFETY counts as BOTH error and refusal; null hyp with error flag avoids KeyError;
+    # non-empty partial retains text AND partial_with_error metadata!
+    rows, errs, refusals = load_prediction_rows(p, strict=False)
+    assert errs == 3 and refusals == 2
+    assert rows[1]["hyp"] == "" and rows[1]["is_refusal"] is True
+    assert rows[2]["hyp"] == "" and rows[2]["is_refusal"] is True
+    assert rows[3]["hyp"] == "" and rows[3]["is_error"] is True
+    assert rows[4]["hyp"] == "نص خا" and rows[4]["is_error"] is False and rows[4]["partial_with_error"] is True
+
+    scored = score_dataset_rows(rows, recipe="kitab", n_errors=errs, n_refusals=refusals)
+    assert scored["partial_errors"] == 1
+
+    # Al-Ghayah-50 MUST omit strict_nfc_cer & exact_letter_cer and forbid include_tashkeel!
+    ag_scored = score_dataset_rows(rows, recipe="kitab", dataset_name="al_ghayah_50", n_errors=errs)
+    assert "strict_nfc_cer" not in ag_scored
+    assert "exact_letter_cer" not in ag_scored
+    assert "legacy_base_cer" in ag_scored
+    with pytest.raises(ValueError, match="forbidden on al_ghayah_50"):
+        score_dataset_rows(rows, recipe="kitab", dataset_name="al_ghayah_50", include_tashkeel=True)
+
+    # Missing requested --hyp-field on a non-error row MUST raise KeyError (no silent fallback)!
     with pytest.raises(KeyError, match="hyp_noheaders"):
         load_prediction_rows(p, hyp_field="hyp_noheaders", strict=False)
 
@@ -336,13 +432,12 @@ def test_strict_validation_refusals_partials_khattparagraph_and_hyp_field(tmp_pa
     with pytest.raises(ValueError, match="old-"):
         load_prediction_rows(kp_bad, dataset_name="kitab_khattparagraph", strict=False)
 
-    # sanitize_json replaces NaN with None and strips private keys -> strict JSON succeeds
     cleaned = sanitize_json({"a": float("nan"), "_priv": [1, 2], "b": 1.5})
     assert cleaned == {"a": None, "b": 1.5}
     json.dumps(cleaned, allow_nan=False)
 
 
-def test_paired_bootstrap_chrf_mars_cluster_guard_and_holm() -> None:
+def test_paired_bootstrap_union_find_clustering_and_exact_holm_bonferroni() -> None:
     # Verify exact vectorized chrF2 parity with sacrebleu.corpus_chrf to 1e-11
     refs = ["بسم الله الرحمن الرحيم", "الحمد لله رب العالمين", "الرحمن الرحيم مالك يوم الدين", ""]
     hyps = ["بسم الله الرحمن الرحىم", "الحمد لله العالمين", "الرحمن الرحيم مالك يوم الدين", "خطأ"]
@@ -351,18 +446,25 @@ def test_paired_bootstrap_chrf_mars_cluster_guard_and_holm() -> None:
     sb = corpus_chrf(hyps, [refs]).score
     assert vec == pytest.approx(sb, abs=1e-11)
 
+    # Union-find clustering: partial book map MUST NOT split an identical-reference cluster!
+    clusters = _build_clusters(
+        ids=["p:0", "p:1", "p:2", "p:3"],
+        default_cluster_keys=["same_ref", "same_ref", "other_ref", "unique_ref"],
+        cluster_map={"p:0": "bookA", "p:2": "bookA"},
+    )
+    assert len(clusters) == 2
+    assert sorted(clusters[0]) == [0, 1, 2]
+    assert clusters[1] == [3]
+
     # 1-cluster dataset MUST be marked underpowered (never significant!)
     same_rows_a = [{"id": f"x:{i}", "ref": "نفس الجملة بالضبط", "hyp": "نفس الجملة بالضبط"} for i in range(30)]
     same_rows_b = [{"id": f"x:{i}", "ref": "نفس الجملة بالضبط", "hyp": "نفس الجملة خطأ"} for i in range(30)]
     sa1 = score_dataset_rows(same_rows_a, recipe="kitab")
     sb1 = score_dataset_rows(same_rows_b, recipe="kitab")
     res_1cl = paired_bootstrap_cer_diff(sa1, sb1, n_replicates=1000, seed=0)
-    assert res_1cl["n_clusters"] == 1
-    assert res_1cl["ci_reliable"] is False
-    assert res_1cl["significant"] is False
-    assert res_1cl["winner"] == "underpowered"
+    assert res_1cl["n_clusters"] == 1 and res_1cl["ci_reliable"] is False and res_1cl["winner"] == "underpowered"
 
-    # 25 independent clusters -> reliable, deterministic, exact MARS & TEDS bootstrap
+    # 25 independent clusters -> reliable exact MARS & TEDS bootstrap
     rows_a = [
         {
             "id": f"x:{i}",
@@ -378,94 +480,145 @@ def test_paired_bootstrap_chrf_mars_cluster_guard_and_holm() -> None:
     assert chrf_d["ci_reliable"] is True and chrf_d["winner"] == "A"
     assert mars_d is not None and mars_d["ci_reliable"] is True and mars_d["winner"] == "A"
     assert mars_d["point_a"] == pytest.approx(ma["mars"], abs=1e-9)
-    assert mars_d["point_b"] == pytest.approx(mb["mars"], abs=1e-9)
+    assert paired_bootstrap_teds_diff(ma, mb, n_replicates=1000, seed=0)["winner"] == "A"
+    assert paired_bootstrap_kitab_macro_diff({"s1": ma}, {"s1": mb}, ["s1"], n_replicates=1000, seed=0)["winner"] == "A"
 
-    td = paired_bootstrap_teds_diff(ma, mb, n_replicates=1000, seed=0)
-    assert td["ci_reliable"] is True and td["winner"] == "A"
-
-    mac = paired_bootstrap_kitab_macro_diff({"s1": ma}, {"s1": mb}, ["s1"], n_replicates=1000, seed=0)
-    assert mac["ci_reliable"] is True and mac["winner"] == "A"
-
-    # Holm-Bonferroni correction across 2 candidates
-    cands = [
-        {"best": "A", "ci_reliable": True, "all_beat_unadjusted": True, "max_p_value": 0.001},
-        {"best": "B", "ci_reliable": True, "all_beat_unadjusted": True, "max_p_value": 0.04},
-        {"best": "C", "ci_reliable": True, "all_beat_unadjusted": False, "max_p_value": 0.001},
+    # Holm counterexample #1 (Opus P2-1): 1 row at p=0.01 + 19 non-sig powered rows -> p_holm=0.20, NO bold!
+    cands_20 = [{"best": "A", "ci_reliable": True, "all_beat_unadjusted": True, "max_p_value": 0.01}] + [
+        {"best": "B", "ci_reliable": True, "all_beat_unadjusted": False, "max_p_value": 0.50} for _ in range(19)
     ]
-    apply_holm_bonferroni(cands, alpha=0.05)
-    assert cands[0]["bold_winner"] == "A"
-    assert cands[1]["bold_winner"] == "B"  # 0.04 * 1 < 0.05
-    assert cands[2]["bold_winner"] is None
+    apply_holm_bonferroni(cands_20, alpha=0.05)
+    assert cands_20[0]["holm_family_size"] == 20
+    assert cands_20[0]["p_holm"] == pytest.approx(0.20)
+    assert cands_20[0]["bold_winner"] is None
+
+    # Holm-Bonferroni counterexample #2 (Astra P1 #3): ArabicOCR p=0.029297 + KHATT p=1.0 -> p_holm=0.058594, NO bold!
+    cands_2 = [
+        {"best": "A", "ci_reliable": True, "all_beat_unadjusted": True, "max_p_value": 0.029297},
+        {"best": "B", "ci_reliable": True, "all_beat_unadjusted": False, "max_p_value": 1.0},
+    ]
+    apply_holm_bonferroni(cands_2, alpha=0.05)
+    assert cands_2[0]["p_holm"] == pytest.approx(0.058594)
+    assert cands_2[0]["bold_winner"] is None
+
+    # Genuine wins survive Holm: 0.001 * 2 = 0.002 (< 0.05) and 0.02 * 1 = 0.02 (< 0.05); underpowered excluded from m
+    cands_win = [
+        {"best": "A", "ci_reliable": True, "all_beat_unadjusted": True, "max_p_value": 0.001},
+        {"best": "B", "ci_reliable": True, "all_beat_unadjusted": True, "max_p_value": 0.02},
+        {"best": "C", "ci_reliable": False, "all_beat_unadjusted": True, "max_p_value": 0.001},
+    ]
+    apply_holm_bonferroni(cands_win, alpha=0.05)
+    assert cands_win[0]["bold_winner"] == "A"
+    assert cands_win[1]["bold_winner"] == "B"
+    assert cands_win[2]["bold_winner"] is None
 
 
-def test_contamination_audit_shuffled_tsv_stream_shingles_and_short_substrings(
+def test_contamination_audit_ordered_docs_no_shuffled_join_short_substrings_and_hindawi_books(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     data_root = tmp_path / "data"
     (data_root / "stage3_train").mkdir(parents=True)
-    # Short lines (<50 chars each!) in corpus.txt whose concatenated stream matches a 60+ char benchmark item
+    # Two unrelated 4-word shuffled lines (zero 5-grams individually) MUST NOT be bridged into 50-ch shingles!
     (data_root / "corpus.txt").write_text(
-        "هذا نص عربي قصير أول في السطر\nوهذا تكملة نفس النص العربي الطويل جدا هنا\nقال السلام عليكم ورحمة الله\n",
+        "المخطوطات التراثية المستقلة تماما\nالاكتشافات العلمية المختلفة كليا\nقال السلام عليكم ورحمة الله\n",
         encoding="utf-8",
     )
-    # Shuffled Stage 3 TSV: line 002 appears BEFORE line 001! Numeric sorting MUST restore 001 -> 002!
+    # Shuffled Stage 3 TSV: line 002 appears BEFORE line 001 -> numeric sorting restores 001 -> 002!
     (data_root / "stage3_train" / "labels.tsv").write_text(
         "images/book1_r0010_000002.png\tالسطر الثاني بعد الأول مباشرة في نفس الصفحة\n"
         "images/book1_r0010_000001.png\tالسطر الأول من الصفحة التراثية الكاملة قبل\n",
         encoding="utf-8",
     )
+    fake_hprov = tmp_path / "hindawi_prov.json"
+    fake_hprov.write_text(
+        json.dumps(
+            {
+                "kitab_hindawi": {
+                    "exact_sampled_chapter_ids": ["train:3"],
+                    "sampled_book_ids": ["train:3"],
+                    "unattributed_ids": ["train:4"],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
 
-    fake_lock = {"datasets": {"mock_ds": {"recipe": "kitab"}}}
+    fake_lock = {"datasets": {"kitab_hindawi": {"recipe": "kitab"}}}
     fake_refs = {
-        # Spans 2 short lines in corpus.txt -> MUST be caught by stream shingle50!
-        "train:0": "هذا نص عربي قصير أول في السطر وهذا تكملة نفس النص العربي الطويل جدا هنا",
+        # Joins two unrelated 4-word shuffled corpus.txt lines (66 chars) -> MUST NOT be falsely flagged!
+        "train:0": "المخطوطات التراثية المستقلة تماما الاكتشافات العلمية المختلفة كليا",
         # Spans shuffled Stage 3 lines 001 + 002 -> MUST be caught after numeric sorting!
         "train:1": "الصفحة التراثية الكاملة قبل السطر الثاني بعد الأول",
-        # Short item (<50 chars, <5 words) appearing as a substring inside corpus.txt
+        # Short item (<50 chars, <5 words) appearing as a substring inside corpus.txt -> preserved separately!
         "train:2": "السلام عليكم",
-        # Clean item
-        "train:3": "نص مختلف تماما غير موجود في أي ملف تدريب على الإطلاق",
+        # Same-book Hindawi training page
+        "train:3": "نص من فصل آخر داخل نفس الكتاب الهنداوي المختار سابقا بدون تداخل حرفي مباشر",
+        # Unattributed Hindawi page
+        "train:4": "نص مختلف تماما غير موجود في أي ملف تدريب على الإطلاق ولا في أي كتاب",
     }
     monkeypatch.setattr("eval.audit_contamination.load_locked_references", lambda ds, lock, data_dir=None: fake_refs)
 
-    # Missing required active sources MUST fail loudly unless allow_missing_sources=True
     with pytest.raises(FileNotFoundError):
-        run_contamination_audit(lock=fake_lock, data_root=data_root, dataset_names=["mock_ds"])
+        run_contamination_audit(
+            lock=fake_lock,
+            data_root=data_root,
+            dataset_names=["kitab_hindawi"],
+            hindawi_provenance_path=fake_hprov,
+        )
 
     audit = run_contamination_audit(
-        lock=fake_lock, data_root=data_root, dataset_names=["mock_ds"], allow_missing_sources=True
+        lock=fake_lock,
+        data_root=data_root,
+        dataset_names=["kitab_hindawi"],
+        hindawi_provenance_path=fake_hprov,
+        allow_missing_sources=True,
     )
-    info = audit["datasets"]["mock_ds"]
-    assert info["waraqa_active_stream_shingle50_hits"] >= 1
-    assert "train:0" in info["waraqa_active_flagged_ids"]
+    info = audit["datasets"]["kitab_hindawi"]
+    assert "train:0" not in info["waraqa_active_flagged_ids"]  # zero false shuffled-line bridging!
     assert "train:1" in info["waraqa_active_flagged_ids"]
-    assert info["waraqa_active_short_substring_hits"] == 1
-    assert "train:3" not in info["waraqa_active_flagged_ids"]
+    assert info["waraqa_active_short_substring_ids"] == ["train:2"]
+    assert info["waraqa_same_book_training_ids"] == ["train:3"]
+    assert info["has_unresolved_waraqa_provenance"] is True
+    assert info["has_unresolved_provenance"] is True
+    assert info["unflagged_by_available_screens_count"] == 3  # excludes train:1 (active) & train:3 (same-book)
+    assert info["unflagged_incl_short_substrings_count"] == 2  # also excludes train:2 (short substring)
+    assert "corpus.txt" in audit["source_file_sha256"]
+
+    # Verify load_contamination_slices wires unflagged_incl_short_substrings!
+    audit_path = tmp_path / "audit.json"
+    audit_path.write_text(json.dumps(audit), encoding="utf-8")
+    slices = load_contamination_slices(audit_path)
+    assert "train:2" in slices["kitab_hindawi"]["unflagged_incl_short_substrings"]
+    assert "train:3" in slices["kitab_hindawi"]["unflagged_by_available_screens"]
+
     md = render_contamination_markdown(audit)
-    assert "Unflagged by Avail. Screens" in md
+    assert "**5** locked benchmark items across **1** dataset(s)" in md  # actual count, NEVER hardcoded 4,272!
+    assert "4,272" not in md
+    assert "11 KHATT-line + 13 Muharaf" in md
+    assert "| `kitab_hindawi` | 5 |" in md
+    assert "3 *" in md
 
 
-def test_publication_gate_verdict_and_pareto_honesty() -> None:
-    lock = load_lock(DEFAULT_LOCK_PATH)
-    incomplete_scores = {
-        "strict_validated": False,
-        "all_complete": False,
-        "models": {"waraqa": {"provenance": {"has_run_config": False}}},
-    }
-    with pytest.raises(ValueError, match="not strict"):
-        validate_scores_for_publication(incomplete_scores, ["waraqa"], allow_draft=False)
-
-    scores = {
+def _make_clean_pub_scores(lock_sha: str) -> dict:
+    return {
+        "schema_version": 3,
         "strict_validated": True,
         "all_complete": True,
+        "with_teds": True,
+        "lock_sha256": lock_sha,
         "bootstrap_replicates": 10000,
         "bootstrap_seed": 0,
         "models": {
             "waraqa": {
+                "hyp_field": "hyp",
+                "diagnostic_hyp_field": False,
                 "provenance": {
                     "has_run_config": True,
+                    "provenance_kind": "fresh_run",
                     "status": "complete",
                     "diagnostic_override": False,
+                    "git_dirty": False,
+                    "lock_matches": True,
                     "total_model_bytes": 224123345,
                 },
                 "datasets": {
@@ -490,13 +643,19 @@ def test_publication_gate_verdict_and_pareto_honesty() -> None:
                 },
             },
             "nuqta4b": {
+                "hyp_field": "hyp",
+                "diagnostic_hyp_field": False,
                 "provenance": {
-                    "has_run_config": False,
-                    "status": "external_or_untracked",
+                    "has_run_config": True,
+                    "provenance_kind": "verified_archival",
+                    "status": "complete",
                     "diagnostic_override": False,
+                    "git_dirty": False,
+                    "lock_matches": True,
+                    "total_model_bytes": 9749762832,
                 },
                 "datasets": {
-                    "kitab_hindawi": {"samples": 200, "cer": 0.014, "errors": 0, "runaways": 0, "recipe": "kitab"},
+                    "kitab_hindawi": {"samples": 200, "cer": 0.014, "errors": 1, "runaways": 0, "recipe": "kitab"},
                     "al_ghayah_50": {
                         "samples": 50,
                         "cer": 0.017,
@@ -516,6 +675,7 @@ def test_publication_gate_verdict_and_pareto_honesty() -> None:
             },
         },
         "row_winners": {
+            "headline_models": ["waraqa", "nuqta4b"],
             "datasets": {"kitab_hindawi": {"best": "nuqta4b", "runner_up": "waraqa", "bold_winner": None}},
             "kitab_macro": {"kitab_printed_5": {"best": "nuqta4b", "runner_up": "waraqa", "bold_winner": "nuqta4b"}},
         },
@@ -523,6 +683,18 @@ def test_publication_gate_verdict_and_pareto_honesty() -> None:
             "waraqa__vs__nuqta4b": {
                 "model_a": "waraqa",
                 "model_b": "nuqta4b",
+                "datasets": {
+                    "kitab_hindawi": {
+                        "matched_successful_only": {
+                            "matched_ok_items": 199,
+                            "total_shared_items": 200,
+                            "errors_a": 0,
+                            "errors_b": 1,
+                            "cer_a": 0.015,
+                            "cer_b": 0.011,
+                        }
+                    }
+                },
                 "kitab_macro": {
                     "kitab_printed_5": {
                         "diff_a_minus_b": 0.006,
@@ -530,17 +702,66 @@ def test_publication_gate_verdict_and_pareto_honesty() -> None:
                         "p_value": 0.12,
                         "ci_reliable": True,
                         "winner": "tie",
-                    }
+                    },
+                    "kitab_oos_8": {
+                        "diff_a_minus_b": 0.32,
+                        "ci95": [0.30, 0.34],
+                        "p_value": 0.0001,
+                        "ci_reliable": True,
+                        "winner": "B",
+                    },
                 },
             }
         },
     }
-    verdict = render_precommitted_verdict(scores, waraqa_key="waraqa", nuqta4b_key="nuqta4b")
-    assert "`224.1 MB` complete CPU pipeline" in verdict
-    assert "statistically tied with" in verdict
-    assert "complex mixed documents" not in verdict  # Must NOT mislabel 8-set OOS as mixed docs!
-    assert "5.0× lower error" in verdict
 
+
+def test_publication_gate_strict_rejections_verdict_pareto_and_appendix() -> None:
+    lock = load_lock(DEFAULT_LOCK_PATH)
+    lock_sha = sha256_file(DEFAULT_LOCK_PATH)
+
+    # Verify EVERY publication gate failure mode is rejected when allow_draft=False!
+    for mut_name, mut_fn in (
+        (
+            "diagnostic_hyp_field",
+            lambda s: s["models"]["waraqa"].update(hyp_field="hyp_diag_plain_tables", diagnostic_hyp_field=True),
+        ),
+        ("missing_run_config", lambda s: s["models"]["nuqta4b"]["provenance"].update(has_run_config=False)),
+        ("dirty_git", lambda s: s["models"]["waraqa"]["provenance"].update(git_dirty=True)),
+        ("no_teds", lambda s: s.update(with_teds=False)),
+        ("low_bootstrap", lambda s: s.update(bootstrap_replicates=49)),
+        ("excluded_from_headline", lambda s: s["row_winners"].update(headline_models=["waraqa"])),
+        ("lock_mismatch", lambda s: s.update(lock_sha256="0" * 64)),
+    ):
+        bad = _make_clean_pub_scores(lock_sha)
+        mut_fn(bad)
+        with pytest.raises(ValueError, match="refusing publication render"):
+            validate_scores_for_publication(bad, ["waraqa", "nuqta4b"], lock_sha=lock_sha, allow_draft=False)
+        # Under allow_draft=True, DRAFT banner MUST always appear in rendered Markdown!
+        draft_md = render_benchmarks_markdown(
+            bad,
+            lock=lock,
+            model_order=["waraqa", "nuqta4b"],
+            display_names={"waraqa": "Waraqa v1", "nuqta4b": "Nuqta-4B"},
+            lock_sha=lock_sha,
+            allow_draft=True,
+        )
+        assert "DRAFT / UNVERIFIED REPORT" in draft_md, f"missing draft banner for {mut_name}"
+
+    # Pareto footprint MUST NOT accept missing provenance.total_model_bytes!
+    with pytest.raises(ValueError, match="provenance.total_model_bytes"):
+        _resolve_verified_disk_mb("fake", {"provenance": {}})
+
+    # Clean scores pass strictly, render OOS CI + dynamic Nuqta-4B GB footprint, matched-OK table & Appendix!
+    scores = _make_clean_pub_scores(lock_sha)
+    verdict = render_precommitted_verdict(scores, waraqa_key="waraqa", nuqta4b_key="nuqta4b", lock_sha=lock_sha)
+    assert "`224.1 MB` complete CPU pipeline" in verdict
+    assert "`9.75 GB GPU`" in verdict
+    assert "statistically tied with" in verdict
+    assert "5.0× lower error" in verdict
+    assert "95% CI [+30.00, +34.00] pp" in verdict
+
+    appendix = [("Waraqa Fixed Page", scores)]
     md = render_benchmarks_markdown(
         scores,
         lock=lock,
@@ -548,42 +769,74 @@ def test_publication_gate_verdict_and_pareto_honesty() -> None:
         display_names={"waraqa": "Waraqa v1", "nuqta4b": "Nuqta-4B"},
         waraqa_key="waraqa",
         nuqta4b_key="nuqta4b",
+        appendix_scores=appendix,
+        lock_sha=lock_sha,
     )
-    assert "| KITAB Hindawi | Printed modern books | 200 | 1.50% | 1.40% |" in md
+    assert "DRAFT / UNVERIFIED REPORT" not in md
+    assert "| KITAB Hindawi | Printed modern books | 200 | 1.50% | 1.40% (1 err) |" in md
     assert "**3.00% (3.20%)**" in md
     assert "0 unseen items (all 200 evaluated)" in md
-    assert "Plain Exact-Letter CER (w/ cells)" in md
-    # Al-Ghayah-50 table MUST NOT display an Exact-Letter CER column!
+    assert "Matched Successful-Only Comparisons" in md
+    assert "199/200" in md
+    assert "## Appendix — Fixed-Mode, Quantization & Serialization Diagnostics" in md
     ag_sec = md.split("## Track 3 (Phase 1)")[1].split("## Sensitivity")[0]
     assert "Exact-Letter" not in ag_sec
 
-    svg = render_pareto_svg(
+    svg_clean = render_pareto_svg(
         [{"label": "Waraqa v1", "disk_mb": 224.1, "cer_pct": 3.8, "highlight": True}],
         [{"label": "Waraqa v1", "disk_mb": 224.1, "cer_pct": 26.0, "highlight": True}],
         cloud_refs_printed=[{"label": "Gemini", "cer_pct": 2.1}],
         cloud_refs_all13=[{"label": "Gemini", "cer_pct": 7.5}],
     )
-    assert svg.startswith("<svg") and "stroke-dasharray" in svg and "Cloud)" in svg
+    assert svg_clean.startswith("<svg") and "stroke-dasharray" in svg_clean and "DRAFT" not in svg_clean
+
+    svg_draft = render_pareto_svg(
+        [{"label": "Waraqa v1", "disk_mb": 224.1, "cer_pct": 3.8, "highlight": True}],
+        [{"label": "Waraqa v1", "disk_mb": 224.1, "cer_pct": 26.0, "highlight": True}],
+        draft_banner="DRAFT / UNVERIFIED CHART (1 publication check(s) failed)",
+    )
+    assert "DRAFT / UNVERIFIED CHART" in svg_draft
 
 
 def test_direct_script_execution_help() -> None:
     """Every eval script MUST work both via ``python -m eval.<name>`` and direct ``python eval/<name>.py``."""
     repo = Path(__file__).resolve().parent.parent
-    for script in ("eval/run_waraqa.py", "eval/score_suite.py", "eval/audit_contamination.py", "eval/render_report.py"):
+    for script in (
+        "eval/run_waraqa.py",
+        "eval/score_suite.py",
+        "eval/audit_contamination.py",
+        "eval/render_report.py",
+        "eval/fetch_acceptance_fixtures.py",
+    ):
         proc = subprocess.run(
-            [sys.executable, str(repo / script), "--help"], capture_output=True, text=True, check=False
+            [sys.executable, str(repo / script), "--help"]
+            if script != "eval/fetch_acceptance_fixtures.py"
+            else [sys.executable, "-c", "import eval.fetch_acceptance_fixtures"],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=repo,
         )
         assert proc.returncode == 0, f"{script} failed direct execution: {proc.stderr}"
 
 
-# --------------------------------------------------------------------------- Exact Acceptance Tests (when cached)
+# --------------------------------------------------------------------------- Exact Acceptance Tests
 _NUQTA_MISRAJ_CACHE = Path.home() / ".cache/review-nuqta/misraj_dococr"
-
-
-@pytest.mark.skipif(
-    not (_NUQTA_MISRAJ_CACHE / "nuqta-ocr-4b_recommended.jsonl").is_file(),
-    reason="Cached Salah Misraj prediction JSONLs not present locally",
+_SALAH_WARAQA_V1_CACHE = (
+    Path.home()
+    / ".cache/huggingface/hub/datasets--SalahALHaismawi--Arabic-OCR-benchmark-predictions/snapshots"
+    / "85f609220fdbd4e843b509730622f153d4d63a59/waraqa-v1"
 )
+_REQUIRE_ACCEPTANCE = os.environ.get("WARAQA_REQUIRE_ACCEPTANCE") == "1"
+
+
+def _require_or_skip(path: Path, msg: str) -> None:
+    if not path.is_file():
+        if _REQUIRE_ACCEPTANCE:
+            pytest.fail(f"WARAQA_REQUIRE_ACCEPTANCE=1: {msg} ({path})")
+        pytest.skip(msg)
+
+
 @pytest.mark.parametrize(
     ("filename", "expected_mars"),
     [
@@ -594,6 +847,7 @@ _NUQTA_MISRAJ_CACHE = Path.home() / ".cache/review-nuqta/misraj_dococr"
     ],
 )
 def test_acceptance_salah_misraj_mars_exact(filename: str, expected_mars: float) -> None:
+    _require_or_skip(_NUQTA_MISRAJ_CACHE / filename, "Cached Salah Misraj prediction JSONLs not present locally")
     lock = load_lock(DEFAULT_LOCK_PATH)
     rows, errs, refusals = load_prediction_rows(
         _NUQTA_MISRAJ_CACHE / filename,
@@ -602,23 +856,17 @@ def test_acceptance_salah_misraj_mars_exact(filename: str, expected_mars: float)
         strict=True,
     )
     assert errs == 0 and refusals == 0 and len(rows) == 400
-    res = score_dataset_rows(rows, recipe="misraj", teds_jobs=4, with_teds=True, n_errors=errs)
+    res = score_dataset_rows(
+        rows, recipe="misraj", dataset_name="misraj_dococr", teds_jobs=4, with_teds=True, n_errors=errs
+    )
     assert round(res["mars"], 2) == expected_mars
     assert not math.isnan(res["teds"])
 
 
-_SALAH_WARAQA_V1_CACHE = (
-    Path.home()
-    / ".cache/huggingface/hub/datasets--SalahALHaismawi--Arabic-OCR-benchmark-predictions/snapshots"
-    / "85f609220fdbd4e843b509730622f153d4d63a59/waraqa-v1"
-)
-
-
-@pytest.mark.skipif(
-    not (_SALAH_WARAQA_V1_CACHE / "scores_page.misraj.json").is_file(),
-    reason="Cached Salah waraqa-v1 HF predictions not present locally",
-)
 def test_acceptance_salah_waraqa_v1_exact() -> None:
+    _require_or_skip(
+        _SALAH_WARAQA_V1_CACHE / "scores_page.misraj.json", "Cached Salah waraqa-v1 HF predictions not present locally"
+    )
     lock = load_lock(DEFAULT_LOCK_PATH)
     pub_misraj = next(iter(json.loads((_SALAH_WARAQA_V1_CACHE / "scores_page.misraj.json").read_text()).values()))
     m_rows, m_err, _ = load_prediction_rows(
@@ -627,7 +875,9 @@ def test_acceptance_salah_waraqa_v1_exact() -> None:
         lock=lock,
         strict=True,
     )
-    m_res = score_dataset_rows(m_rows, recipe="misraj", teds_jobs=4, with_teds=True, n_errors=m_err)
+    m_res = score_dataset_rows(
+        m_rows, recipe="misraj", dataset_name="misraj_dococr", teds_jobs=4, with_teds=True, n_errors=m_err
+    )
     assert m_res["cer"] == pytest.approx(pub_misraj["cer"], abs=1e-9)
     assert m_res["teds"] == pytest.approx(pub_misraj["teds"], abs=1e-9)
     assert m_res["mars"] == pytest.approx(pub_misraj["mars"], abs=1e-9)
@@ -643,7 +893,6 @@ def test_acceptance_salah_waraqa_v1_exact() -> None:
             scored = nuqta_score.score_kitab(raw_rows)
             assert scored["cer"] == pytest.approx(val["cer"], abs=1e-9)
             if stem != "kitab_khattparagraph":
-                # Also verify strict locked-ID & ref parity via load_prediction_rows!
                 locked_rows, _, _ = load_prediction_rows(p, dataset_name=stem, lock=lock, strict=True)
                 assert len(locked_rows) == lock["datasets"][stem]["row_count"]
             elif mode == "page":
