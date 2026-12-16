@@ -922,7 +922,9 @@ def test_strict_provenance_schema_fresh_and_archival_and_pareto_cli(tmp_path: Pa
     lock_sha = sha256_file(DEFAULT_LOCK_PATH)
 
     # 1. Archival directory MUST fail on missing source_files_sha256, wrong digest, missing competitor_key,
-    #    unknown competitor_key, OR mismatched top-level upstream_file!
+    #    unknown competitor_key, missing upstream_file, OR mismatched top-level upstream_file!
+    from eval.score_suite import _verify_archival_file_digest
+
     arch_dir = tmp_path / "arch"
     arch_dir.mkdir()
     arch_jsonl = arch_dir / "kitab_historicalbooks.jsonl"
@@ -962,21 +964,49 @@ def test_strict_provenance_schema_fresh_and_archival_and_pareto_cli(tmp_path: Pa
             },
             "pinned 'competitor_key'",
         ),
-        (
-            {
-                "provenance_kind": "verified_archival",
-                "competitor_key": "nuqta-4b",
-                "upstream_file": "nuqta-ocr-4b_recommended.jsonl",
-                "status": "complete",
-                "lock_sha256": lock_sha,
-                "source_files_sha256": {"kitab_historicalbooks.jsonl": real_sha},
-            },
-            "does not match any pinned archival digest",
-        ),
     ):
         (arch_dir / "run_config.json").write_text(json.dumps(cfg_obj), encoding="utf-8")
         with pytest.raises(ValueError, match=err_pat):
             score_model_dir(arch_dir, lock=lock, lock_sha=lock_sha, strict=False)
+
+    # Test missing upstream_file AND top-level upstream_file variant swap directly against matching competitor pin!
+    fake_by_name = {"file_a.jsonl": real_sha, "file_b.jsonl": "f" * 64}
+    fake_by_comp = {"nuqta-4b": {real_sha, "f" * 64}}
+    with pytest.raises(ValueError, match="must declare 'upstream_file'"):
+        _verify_archival_file_digest(
+            arch_jsonl,
+            {
+                "provenance_kind": "verified_archival",
+                "competitor_key": "nuqta-4b",
+                "source_files_sha256": {"kitab_historicalbooks.jsonl": real_sha},
+            },
+            pinned_by_name=fake_by_name,
+            pinned_by_comp=fake_by_comp,
+        )
+    with pytest.raises(ValueError, match="mismatches pinned competitors.lock.json digest"):
+        _verify_archival_file_digest(
+            arch_jsonl,
+            {
+                "provenance_kind": "verified_archival",
+                "competitor_key": "nuqta-4b",
+                "upstream_file": "file_b.jsonl",
+                "source_files_sha256": {"kitab_historicalbooks.jsonl": real_sha},
+            },
+            pinned_by_name=fake_by_name,
+            pinned_by_comp=fake_by_comp,
+        )
+    # Exact match passes cleanly!
+    _verify_archival_file_digest(
+        arch_jsonl,
+        {
+            "provenance_kind": "verified_archival",
+            "competitor_key": "nuqta-4b",
+            "upstream_file": "file_a.jsonl",
+            "source_files_sha256": {"kitab_historicalbooks.jsonl": real_sha.upper()},
+        },
+        pinned_by_name=fake_by_name,
+        pinned_by_comp=fake_by_comp,
+    )
 
     # 2. Complete 10-row fresh_run on kitab_historicalbooks: baseline PASSES; removing ANY single provenance or
     #    geometry field (on normal OR error rows!) MUST trigger THAT exact validation failure (zero coverage masking)!
@@ -1040,6 +1070,31 @@ def test_strict_provenance_schema_fresh_and_archival_and_pareto_cli(tmp_path: Pa
             load_prediction_rows(
                 fresh_jsonl, dataset_name="kitab_historicalbooks", lock=lock, strict=True, run_config=fresh_cfg
             )
+
+    # 2b. Empty, null, or missing reader_sha256 in a fresh Waraqa run_config MUST NEVER bypass strict checks
+    #     or admit pinned INT8 rows into headline_models!
+    for bad_cfg in (
+        dict(fresh_cfg, reader_sha256=""),
+        dict(fresh_cfg, reader_sha256=None),
+        {k: v for k, v in fresh_cfg.items() if k != "reader_sha256"},
+    ):
+        fresh_jsonl.write_text("\n".join(json.dumps(r) for r in base_rows) + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="missing required field 'reader_sha256'"):
+            load_prediction_rows(
+                fresh_jsonl, dataset_name="kitab_historicalbooks", lock=lock, strict=True, run_config=bad_cfg
+            )
+
+    # 2c. Legitimate non-Waraqa competitor fresh_run (no Waraqa keys or model_reader_sha256) passes cleanly!
+    comp_rows = [
+        {"id": sid, "dataset": "kitab_historicalbooks", "image_sha256": hb_imgs[sid], "hyp": "نص"} for sid in hb_refs
+    ]
+    comp_jsonl = tmp_path / "comp.jsonl"
+    comp_jsonl.write_text("\n".join(json.dumps(r) for r in comp_rows) + "\n", encoding="utf-8")
+    comp_cfg = {"provenance_kind": "fresh_run", "model_family": "nuqta", "status": "complete", "lock_sha256": lock_sha}
+    comp_loaded, comp_errs, _ = load_prediction_rows(
+        comp_jsonl, dataset_name="kitab_historicalbooks", lock=lock, strict=True, run_config=comp_cfg
+    )
+    assert len(comp_loaded) == 10 and comp_errs == 0
 
     # 3. Uppercase pinned INT8 reader SHA-256 MUST still be excluded from default headline_models!
     int8_dir = tmp_path / "waraqa_fp16_spoof"

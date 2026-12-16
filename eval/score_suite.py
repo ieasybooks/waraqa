@@ -70,6 +70,18 @@ def _norm_sha256(val: Any, *, field: str, context: str) -> str:
     return s.lower()
 
 
+def _is_waraqa_fresh_run(run_config: dict[str, Any] | None, raw_rows: dict[str, dict[str, Any]]) -> bool:
+    """Detect fresh Waraqa runs independently of ``reader_sha256`` truthiness (so ``""``/``None`` cannot bypass)."""
+    if not run_config or run_config.get("provenance_kind") != "fresh_run":
+        return False
+    if run_config.get("model_family") == "waraqa":
+        return True
+    waraqa_cfg_keys = ("reader_sha256", "models_sha256", "waraqa_version", "router", "primary_misraj_serialization")
+    if any(k in run_config for k in waraqa_cfg_keys):
+        return True
+    return any("model_reader_sha256" in r for r in raw_rows.values())
+
+
 FORBIDDEN_HYP_FIELDS = frozenset(
     {
         "ref",
@@ -394,9 +406,7 @@ def load_prediction_rows(
     canonical_refs: dict[str, str] | None = None
     canonical_img_hashes: dict[str, str] | None = None
     canonical_sizes: dict[str, tuple[int, int]] = {}
-    is_fresh_waraqa = bool(
-        strict and run_config and run_config.get("provenance_kind") == "fresh_run" and run_config.get("reader_sha256")
-    )
+    is_fresh_waraqa = bool(strict and _is_waraqa_fresh_run(run_config, raw_by_id))
     has_any_img_hash = any("image_sha256" in r and r["image_sha256"] for r in raw_by_id.values())
     check_sizes = bool(is_fresh_waraqa or (strict and run_config and run_config.get("force_mode") == "router"))
     if dataset_name is not None and lock is not None and dataset_name in lock.get("datasets", {}):
@@ -423,19 +433,18 @@ def load_prediction_rows(
             )
         ordered_ids = [sid for sid in canonical_refs if sid in raw_by_id]
 
+    if is_fresh_waraqa:
+        for req_k in ("git_sha", "waraqa_version", "force_mode", "reader_sha256"):
+            if not run_config or not run_config.get(req_k):
+                raise ValueError(f"{path}: fresh_run run_config.json missing required field {req_k!r}")
     cfg_reader_sha = (
-        _norm_sha256(run_config["reader_sha256"], field="reader_sha256", context=f"{path.parent}/run_config.json")
-        if run_config and run_config.get("reader_sha256")
+        _norm_sha256(run_config.get("reader_sha256"), field="reader_sha256", context=f"{path.parent}/run_config.json")
+        if run_config and (is_fresh_waraqa or "reader_sha256" in run_config)
         else None
     )
     cfg_force_mode = run_config.get("force_mode") if run_config else None
     cfg_git_sha = run_config.get("git_sha") if run_config else None
     cfg_waraqa_ver = run_config.get("waraqa_version") if run_config else None
-
-    if is_fresh_waraqa:
-        for req_k in ("git_sha", "waraqa_version", "force_mode", "reader_sha256"):
-            if not run_config or not run_config.get(req_k):
-                raise ValueError(f"{path}: fresh_run run_config.json missing required field {req_k!r}")
 
     rows: list[dict[str, Any]] = []
     n_errors = 0
@@ -1341,7 +1350,13 @@ def _verify_archival_file_digest(
             f"for competitor {comp_key!r} in competitors.lock.json"
         )
 
-    # Also enforce EVERY declared upstream_file binding (per-file, upstream_source_files, or top-level)!
+    # Require at least one explicit upstream_file declaration so variants (as-given vs recommended) cannot swap!
+    if not upstream_candidates:
+        raise ValueError(
+            f"{cfg_ctx}: verified_archival run must declare 'upstream_file' (per-file, in 'upstream_source_files', "
+            f"or top-level) for {jsonl_path.name!r} to bind its exact pinned archival variant"
+        )
+    # Enforce EVERY declared upstream_file binding (per-file, upstream_source_files, or top-level)!
     for upstream_name in upstream_candidates:
         if upstream_name not in pinned_by_name:
             raise ValueError(
@@ -1389,7 +1404,11 @@ def _read_model_provenance(pred_dir: Path, lock_sha: str | None) -> tuple[dict[s
         "total_model_bytes": cfg.get("total_model_bytes"),
         "model_load_rss_mb": cfg.get("model_load_rss_mb"),
         "lock_sha256": cfg.get("lock_sha256"),
-        "lock_matches": (cfg.get("lock_sha256") == lock_sha) if (cfg.get("lock_sha256") and lock_sha) else None,
+        "lock_matches": (
+            str(cfg.get("lock_sha256")).strip().lower() == str(lock_sha).strip().lower()
+            if (cfg.get("lock_sha256") and lock_sha)
+            else None
+        ),
         "cpu_model": cfg.get("cpu_model"),
         "threads": cfg.get("threads"),
         "source_files_sha256": cfg.get("source_files_sha256"),
@@ -1425,6 +1444,7 @@ def score_model_dir(
     is_archival = bool(raw_cfg and raw_cfg.get("provenance_kind") == "verified_archival")
     pinned_by_name, pinned_by_comp = _pinned_archival_sha256_by_name() if is_archival else ({}, {})
     archival_verified_count = 0
+    observed_reader_shas: set[str] = set()
     per_dataset: dict[str, dict[str, Any]] = {}
     sensitivity: dict[str, dict[str, Any]] = {}
 
@@ -1440,6 +1460,10 @@ def score_model_dir(
                 pinned_by_comp=pinned_by_comp,
             )
             archival_verified_count += 1
+        for raw_rec in iter_jsonl_strict(jsonl_path):
+            r_val = str(raw_rec.get("model_reader_sha256") or "").strip().lower()
+            if r_val:
+                observed_reader_shas.add(r_val)
         spec = lock["datasets"][ds_name]
         rows, n_errors, n_refusals = load_prediction_rows(
             jsonl_path,
@@ -1511,6 +1535,8 @@ def score_model_dir(
         if ds_sens:
             sensitivity[ds_name] = ds_sens
 
+    if observed_reader_shas:
+        provenance["observed_reader_sha256s"] = sorted(observed_reader_shas)
     if is_archival:
         provenance["archival_hashes_verified"] = bool(per_dataset) and archival_verified_count == len(per_dataset)
     all_complete = bool(per_dataset) and all(v["complete"] for v in per_dataset.values())
@@ -1806,7 +1832,9 @@ def main(argv: list[str] | None = None) -> int:
         if prov.get("diagnostic_override"):
             return False
         rsha = str(prov.get("reader_sha256") or "").strip().lower()
-        if pinned_int8_sha and rsha == pinned_int8_sha:
+        if pinned_int8_sha and (
+            rsha == pinned_int8_sha or pinned_int8_sha in (prov.get("observed_reader_sha256s") or [])
+        ):
             return False
         return not (str(prov.get("variant") or "").lower() == "int8" or "int8" in lbl.lower())
 

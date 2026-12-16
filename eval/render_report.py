@@ -95,7 +95,7 @@ def publication_gate_failures(
         failures.append(
             f"bootstrap_replicates={n_rep} is below publication minimum {MIN_PUBLICATION_BOOTSTRAP_REPLICATES}"
         )
-    if lock_sha is not None and scores.get("lock_sha256") != lock_sha:
+    if lock_sha is not None and str(scores.get("lock_sha256") or "").strip().lower() != lock_sha.strip().lower():
         failures.append(f"scores.json lock_sha256={scores.get('lock_sha256')!r} != current lock {lock_sha!r}")
 
     models = scores.get("models", {})

@@ -1001,6 +1001,7 @@ def main(argv: list[str] | None = None) -> int:
     immutable_keys = {
         "schema_version": 2,
         "provenance_kind": "fresh_run",
+        "model_family": "waraqa",
         "variant": resolved.resolved_variant,
         "custom_reader": resolved.custom_reader,
         "force_mode": args.force_mode,
