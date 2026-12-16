@@ -1,5 +1,9 @@
 """Cell assignment / in-cell ordering for predicted table grids (issue #8)."""
 
+from itertools import permutations
+
+import pytest
+
 from waraqa.book.tables import Cell, grid_table
 
 
@@ -63,3 +67,29 @@ def test_rowspan_cell_collects_lines_from_both_rows():
     assert table is not None
     assert table.rows[0][1] == "merged"
     assert table.rows[1] == ["lower"]
+
+
+@pytest.mark.parametrize(
+    "pieces",
+    [
+        # Horizontally overlapping stacked lines from the tighter version of issue #8 C.
+        [("مقرر الفصل الثاني", (788, 675, 999, 755)), ("ثلاث ساعات", (845, 721, 1005, 775))],
+        # The lower right piece is also vertically close to both upper pieces.
+        [("TR", (100, 0, 180, 60)), ("TL", (0, 0, 80, 60)), ("BR", (200, 25, 280, 85)), ("BL", (100, 26, 180, 86))],
+        [("R1", (800, 100, 1000, 160)), ("L1", (560, 100, 780, 200)), ("R2", (820, 128, 1000, 166))],
+        [("R1", (400, 10, 600, 50)), ("L1", (100, 20, 300, 60)), ("R2", (400, 18, 600, 98))],
+        [("١-", (320, 145, 340, 172)), ("word", (100, 100, 300, 180))],
+        [("١-", (320, 110, 340, 140)), ("word", (100, 100, 300, 180))],
+        [("first", (10, 0, 90, 40)), ("last", (120, 65, 180, 65))],
+    ],
+)
+def test_cell_reading_order_is_independent_of_detector_order_and_scale(pieces):
+    expected = " ".join(text for text, _ in pieces)
+    for scale in (0.5, 1, 3):
+        cells = [Cell((0, 0, 4000, 4000), 0, 0), Cell((4000, 0, 5000, 4000), 0, 1)]
+        for perm in permutations(pieces):
+            boxes = [tuple(17 + scale * v for v in box) for _, box in perm]
+            texts = [text for text, _ in perm]
+            table = grid_table(cells, [*boxes, (0, 0, 2000, 2000)], [*texts, "   "])
+            assert table is not None
+            assert table.rows == [["", expected]]

@@ -128,6 +128,8 @@ def grid_table(cells: Sequence[Cell], boxes: Sequence[Sequence[float]], texts: S
         return None
     got: dict[int, list[int]] = {}
     for i, b in enumerate(boxes):
+        if not texts[i].strip():
+            continue
         k = _assign(cells, b)
         got.setdefault(k, []).append(i)
     rows: list[list[str]] = []
@@ -187,28 +189,56 @@ def _fit(line: Sequence[float], cell: Sequence[float]) -> tuple[float, float]:
     return overlap, -distance
 
 
+def _same_column(a: Sequence[float], b: Sequence[float]) -> bool:
+    overlap = min(a[2], b[2]) - max(a[0], b[0])
+    return overlap > 0 and 2 * overlap >= min(a[2] - a[0], b[2] - b[0])
+
+
+def _alignment(a: Sequence[float], b: Sequence[float]) -> float:
+    """How well two side-by-side fragments line up, allowing short marks beside tall words."""
+    overlap = min(a[3], b[3]) - max(a[1], b[1])
+    if overlap <= 0 or _same_column(a, b):
+        return 0.0
+    ha, hb = a[3] - a[1], b[3] - b[1]
+    short = min(ha, hb)
+    if abs(a[1] + a[3] - b[1] - b[3]) >= short and overlap < 0.8 * short:
+        return 0.0
+    return overlap / max(ha, hb)
+
+
 def _join(ids: list[int], boxes: Sequence[Sequence[float]], texts: Sequence[str]) -> str:
-    if not ids:
-        return ""
-    h = float(np.median([boxes[i][3] - boxes[i][1] for i in ids])) or 1.0
-    # Group pieces of one visual line (centres within half a line height) and
-    # read each group right to left; groups themselves go top to bottom.
-    # Bucketing y0 by a fixed fraction of h instead put two stacked lines in
-    # one bucket whenever they straddled no bucket boundary, letting the
-    # right-edge tie-break reverse them.
-    order: list[int] = []
-    group: list[int] = []
-    group_cy = 0.0
-    for i in sorted(ids, key=lambda i: (boxes[i][1] + boxes[i][3]) / 2):
-        cy = (boxes[i][1] + boxes[i][3]) / 2
-        if group and cy - group_cy >= 0.5 * h:
-            order.extend(sorted(group, key=lambda j: -boxes[j][2]))
-            group = []
-        if not group:
-            group_cy = cy
-        group.append(i)
-    order.extend(sorted(group, key=lambda j: -boxes[j][2]))
-    return " ".join(texts[i] for i in order if texts[i]).strip()
+    if len(ids) < 2:
+        return texts[ids[0]].strip() if ids else ""
+
+    def cy(i: int) -> float:
+        return (boxes[i][1] + boxes[i][3]) / 2
+
+    def rtl(i: int) -> tuple[float, ...]:
+        x0, y0, x1, y1 = boxes[i]
+        return -x1, -x0, cy(i), y0, y1
+
+    # Repeated horizontal positions distinguish stacked lines. Establish those
+    # groups first, before attaching a fragment that could fit either line.
+    def priority(i: int):
+        stacked = sum(_same_column(boxes[i], boxes[j]) for j in ids)
+        return -stacked, cy(i), rtl(i)
+
+    groups: list[list[int]] = []
+    for i in sorted(ids, key=priority):
+        best, score = None, 0.0
+        for group in groups:
+            alignment = min(_alignment(boxes[i], boxes[j]) for j in group)
+            if alignment > score:
+                best, score = group, alignment
+        if best is None:
+            groups.append([i])
+        else:
+            best.append(i)
+
+    def reading_order(group: list[int]):
+        return sum(map(cy, group)) / len(group), min(boxes[i][1] for i in group), -max(boxes[i][2] for i in group)
+
+    return " ".join(texts[i] for group in sorted(groups, key=reading_order) for i in sorted(group, key=rtl)).strip()
 
 
 def table_cells(boxes: Sequence[Sequence[float]], texts: Sequence[str]) -> list[list[str]]:
