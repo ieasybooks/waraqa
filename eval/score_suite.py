@@ -57,6 +57,7 @@ EVAL_DIR = Path(__file__).resolve().parent
 VENDOR_DIR = EVAL_DIR / "vendor"
 DEFAULT_DEV_IDS_PATH = EVAL_DIR / "dev_ids.json"
 DEFAULT_CLUSTER_MAPS_PATH = EVAL_DIR / "cluster_maps.json"
+DEFAULT_COMPETITORS_LOCK_PATH = EVAL_DIR / "competitors.lock.json"
 
 MIN_CLUSTERS_FOR_CI = 20
 
@@ -384,16 +385,19 @@ def load_prediction_rows(
     canonical_refs: dict[str, str] | None = None
     canonical_img_hashes: dict[str, str] | None = None
     canonical_sizes: dict[str, tuple[int, int]] = {}
+    is_fresh_waraqa = bool(
+        strict and run_config and run_config.get("provenance_kind") == "fresh_run" and run_config.get("reader_sha256")
+    )
     has_any_img_hash = any("image_sha256" in r and r["image_sha256"] for r in raw_by_id.values())
-    check_routes = bool(strict and run_config and run_config.get("force_mode") == "router")
+    check_sizes = bool(is_fresh_waraqa or (strict and run_config and run_config.get("force_mode") == "router"))
     if dataset_name is not None and lock is not None and dataset_name in lock.get("datasets", {}):
         spec = lock["datasets"][dataset_name]
         canonical_refs, canonical_img_hashes = load_locked_metadata(
             dataset_name,
             lock,
             data_dir=data_dir,
-            include_image_hashes=has_any_img_hash,
-            out_sizes=canonical_sizes if check_routes else None,
+            include_image_hashes=has_any_img_hash or is_fresh_waraqa,
+            out_sizes=canonical_sizes if check_sizes else None,
         )
         expected_ids = set(canonical_refs.keys())
         got_ids = set(raw_by_id.keys())
@@ -414,6 +418,11 @@ def load_prediction_rows(
     cfg_force_mode = run_config.get("force_mode") if run_config else None
     cfg_git_sha = run_config.get("git_sha") if run_config else None
     cfg_waraqa_ver = run_config.get("waraqa_version") if run_config else None
+
+    if is_fresh_waraqa:
+        for req_k in ("git_sha", "waraqa_version", "force_mode", "reader_sha256"):
+            if not run_config or not run_config.get(req_k):
+                raise ValueError(f"{path}: fresh_run run_config.json missing required field {req_k!r}")
 
     rows: list[dict[str, Any]] = []
     n_errors = 0
@@ -439,7 +448,7 @@ def load_prediction_rows(
 
         if (
             spec is not None
-            and (rec.get("dataset_commit_sha") or (strict and cfg_reader_sha is not None))
+            and (rec.get("dataset_commit_sha") or is_fresh_waraqa)
             and rec.get("dataset_commit_sha") != spec["commit_sha"]
         ):
             raise ValueError(
@@ -451,24 +460,33 @@ def load_prediction_rows(
                 f"{path} ({dataset_name}): model_reader_sha256 mismatch for {sid!r} "
                 f"({rec.get('model_reader_sha256')!r} != {cfg_reader_sha!r})"
             )
-        if strict and cfg_git_sha is not None and rec.get("git_sha") is not None and rec["git_sha"] != cfg_git_sha:
+        if (
+            strict
+            and cfg_git_sha is not None
+            and (is_fresh_waraqa or rec.get("git_sha") is not None)
+            and rec.get("git_sha") != cfg_git_sha
+        ):
             raise ValueError(
-                f"{path} ({dataset_name}): git_sha mismatch for {sid!r} ({rec['git_sha']!r} != {cfg_git_sha!r})"
+                f"{path} ({dataset_name}): git_sha mismatch for {sid!r} ({rec.get('git_sha')!r} != {cfg_git_sha!r})"
             )
         if (
             strict
             and cfg_waraqa_ver is not None
-            and rec.get("waraqa_version") is not None
-            and rec["waraqa_version"] != cfg_waraqa_ver
+            and (is_fresh_waraqa or rec.get("waraqa_version") is not None)
+            and rec.get("waraqa_version") != cfg_waraqa_ver
         ):
             raise ValueError(
                 f"{path} ({dataset_name}): waraqa_version mismatch for {sid!r} "
-                f"({rec['waraqa_version']!r} != {cfg_waraqa_ver!r})"
+                f"({rec.get('waraqa_version')!r} != {cfg_waraqa_ver!r})"
             )
-        if canonical_img_hashes and rec.get("image_sha256") and rec["image_sha256"] != canonical_img_hashes[sid]:
+        if (
+            canonical_img_hashes
+            and (is_fresh_waraqa or rec.get("image_sha256"))
+            and rec.get("image_sha256") != canonical_img_hashes[sid]
+        ):
             raise ValueError(
                 f"{path} ({dataset_name}): image_sha256 mismatch for {sid!r} "
-                f"({rec['image_sha256']} != {canonical_img_hashes[sid]})"
+                f"({rec.get('image_sha256')!r} != {canonical_img_hashes[sid]!r})"
             )
 
         # Detect explicit errors / safety refusals BEFORE requiring alternate serialization fields.
@@ -532,18 +550,28 @@ def load_prediction_rows(
                 f"(available keys: {sorted(rec.keys())})"
             )
 
-        # Validate route vs run_config & canonical geometry on non-error rows under strict scoring.
+        # Validate dimensions and route vs run_config & canonical geometry on non-error rows under strict scoring.
         if strict and cfg_force_mode is not None:
             row_route = rec.get("route")
-            if cfg_force_mode == "router" and sid in canonical_sizes:
+            if sid in canonical_sizes:
                 cw, ch = canonical_sizes[sid]
-                expected_route = route_image(cw, ch, force_mode="router")
-                if row_route != expected_route:
+                if is_fresh_waraqa and (rec.get("width") != cw or rec.get("height") != ch):
                     raise ValueError(
-                        f"{path} ({dataset_name}): row {sid!r} route={row_route!r} mismatches canonical "
-                        f"geometry {cw}x{ch} (expected {expected_route!r})"
+                        f"{path} ({dataset_name}): row {sid!r} dimensions "
+                        f"({rec.get('width')}x{rec.get('height')}) != canonical ({cw}x{ch})"
                     )
-            elif cfg_force_mode != "router" and row_route is not None and row_route != cfg_force_mode:
+                if cfg_force_mode == "router":
+                    expected_route = route_image(cw, ch, force_mode="router")
+                    if row_route != expected_route:
+                        raise ValueError(
+                            f"{path} ({dataset_name}): row {sid!r} route={row_route!r} mismatches canonical "
+                            f"geometry {cw}x{ch} (expected {expected_route!r})"
+                        )
+            if (
+                cfg_force_mode != "router"
+                and (is_fresh_waraqa or row_route is not None)
+                and row_route != cfg_force_mode
+            ):
                 raise ValueError(
                     f"{path} ({dataset_name}): row {sid!r} route={row_route!r} != force_mode={cfg_force_mode!r}"
                 )
@@ -1203,6 +1231,74 @@ def apply_holm_bonferroni(candidates: list[dict[str, Any]], alpha: float = 0.05)
 
 
 # --------------------------------------------------------------------------- directory scoring & sensitivity slices
+def _pinned_archival_sha256_by_name(
+    competitors_lock_path: Path = DEFAULT_COMPETITORS_LOCK_PATH,
+) -> tuple[dict[str, str], dict[str, set[str]]]:
+    """Return ``(by_upstream_filename, by_competitor_key)`` pinned archival SHA-256s from ``competitors.lock.json``."""
+    if not competitors_lock_path.is_file():
+        return {}, {}
+    data = json.loads(competitors_lock_path.read_text(encoding="utf-8"))
+    by_name: dict[str, str] = {}
+    by_comp: dict[str, set[str]] = {}
+    for ckey, comp in data.get("competitors", {}).items():
+        arch = comp.get("misraj_archival_reuse") or {}
+        digs = arch.get("file_sha256") or {}
+        if digs:
+            by_comp[ckey] = {str(d) for d in digs.values()}
+            for fname, digest in digs.items():
+                by_name[fname] = str(digest)
+    return by_name, by_comp
+
+
+def _verify_archival_file_digest(
+    jsonl_path: Path,
+    raw_cfg: dict[str, Any],
+    *,
+    pinned_by_name: dict[str, str],
+    pinned_by_comp: dict[str, set[str]],
+) -> None:
+    """Verify an archival prediction JSONL matches ``run_config.json`` AND any pinned upstream lock digest."""
+    src_map = raw_cfg.get("source_files_sha256")
+    if not isinstance(src_map, dict) or not src_map:
+        raise ValueError(
+            f"{jsonl_path.parent}/run_config.json: verified_archival run must provide non-empty 'source_files_sha256'"
+        )
+    entry = src_map.get(jsonl_path.name)
+    if entry is None:
+        raise ValueError(
+            f"{jsonl_path.parent}/run_config.json: 'source_files_sha256' missing entry for {jsonl_path.name!r}"
+        )
+    if isinstance(entry, dict):
+        declared_sha = str(entry.get("sha256") or "")
+        upstream_name = entry.get("upstream_file")
+    else:
+        declared_sha = str(entry)
+        upstream_name = (raw_cfg.get("upstream_source_files") or {}).get(jsonl_path.name)
+    if len(declared_sha) != 64:
+        raise ValueError(
+            f"{jsonl_path.parent}/run_config.json: invalid SHA-256 {declared_sha!r} for {jsonl_path.name!r}"
+        )
+    actual_sha = sha256_file(jsonl_path)
+    if actual_sha != declared_sha:
+        raise ValueError(f"{jsonl_path}: archival SHA-256 mismatch (actual {actual_sha} != run_config {declared_sha})")
+    if upstream_name:
+        if upstream_name not in pinned_by_name:
+            raise ValueError(
+                f"{jsonl_path}: archival upstream_file {upstream_name!r} is not pinned in competitors.lock.json"
+            )
+        if actual_sha != pinned_by_name[upstream_name]:
+            raise ValueError(
+                f"{jsonl_path}: archival SHA-256 {actual_sha} mismatches pinned competitors.lock.json "
+                f"digest {pinned_by_name[upstream_name]} for {upstream_name!r}"
+            )
+    comp_key = raw_cfg.get("competitor_key")
+    if comp_key and comp_key in pinned_by_comp and actual_sha not in pinned_by_comp[comp_key]:
+        raise ValueError(
+            f"{jsonl_path}: archival SHA-256 {actual_sha} does not match any pinned archival digest "
+            f"for competitor {comp_key!r} in competitors.lock.json"
+        )
+
+
 def _read_model_provenance(pred_dir: Path, lock_sha: str | None) -> tuple[dict[str, Any], dict[str, Any] | None]:
     cfg_path = pred_dir / "run_config.json"
     if not cfg_path.is_file():
@@ -1218,11 +1314,12 @@ def _read_model_provenance(pred_dir: Path, lock_sha: str | None) -> tuple[dict[s
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     prov = {
         "has_run_config": True,
-        "provenance_kind": cfg.get("provenance_kind", "fresh_run" if cfg.get("reader_sha256") else "unknown"),
+        "provenance_kind": cfg.get("provenance_kind", "missing"),
         "status": cfg.get("status", "unknown"),
         "diagnostic_override": bool(cfg.get("diagnostic_override", False)),
         "force_mode": cfg.get("force_mode"),
         "variant": cfg.get("variant"),
+        "custom_reader": bool(cfg.get("custom_reader", False)),
         "router": cfg.get("router"),
         "reader_sha256": cfg.get("reader_sha256"),
         "waraqa_version": cfg.get("waraqa_version"),
@@ -1237,6 +1334,7 @@ def _read_model_provenance(pred_dir: Path, lock_sha: str | None) -> tuple[dict[s
         "cpu_model": cfg.get("cpu_model"),
         "threads": cfg.get("threads"),
         "source_files_sha256": cfg.get("source_files_sha256"),
+        "archival_hashes_verified": None,
     }
     return prov, cfg
 
@@ -1265,6 +1363,9 @@ def score_model_dir(
         raise ValueError("tashkeel/exact-letter metrics are forbidden on al_ghayah_50 (digital Shamela ref)")
 
     provenance, raw_cfg = _read_model_provenance(pred_dir, lock_sha)
+    is_archival = bool(raw_cfg and raw_cfg.get("provenance_kind") == "verified_archival")
+    pinned_by_name, pinned_by_comp = _pinned_archival_sha256_by_name() if is_archival else ({}, {})
+    archival_verified_count = 0
     per_dataset: dict[str, dict[str, Any]] = {}
     sensitivity: dict[str, dict[str, Any]] = {}
 
@@ -1272,6 +1373,14 @@ def score_model_dir(
         ds_name = jsonl_path.stem
         if ds_name not in lock["datasets"]:
             continue
+        if is_archival and raw_cfg is not None:
+            _verify_archival_file_digest(
+                jsonl_path,
+                raw_cfg,
+                pinned_by_name=pinned_by_name,
+                pinned_by_comp=pinned_by_comp,
+            )
+            archival_verified_count += 1
         spec = lock["datasets"][ds_name]
         rows, n_errors, n_refusals = load_prediction_rows(
             jsonl_path,
@@ -1343,6 +1452,8 @@ def score_model_dir(
         if ds_sens:
             sensitivity[ds_name] = ds_sens
 
+    if is_archival:
+        provenance["archival_hashes_verified"] = bool(per_dataset) and archival_verified_count == len(per_dataset)
     all_complete = bool(per_dataset) and all(v["complete"] for v in per_dataset.values())
     return {
         "pred_dir": str(pred_dir),
@@ -1377,6 +1488,10 @@ def _matched_ok_comparison(score_a: dict[str, Any], score_b: dict[str, Any]) -> 
         "total_shared_items": len(shared),
         "errors_a": score_a["errors"],
         "errors_b": score_b["errors"],
+        "refusals_a": score_a.get("refusals", 0),
+        "refusals_b": score_b.get("refusals", 0),
+        "partial_errors_a": score_a.get("partial_errors", 0),
+        "partial_errors_b": score_b.get("partial_errors", 0),
         "cer_a": ea / max(1, rl) if matched else None,
         "cer_b": eb / max(1, rl) if matched else None,
     }
@@ -1618,6 +1733,8 @@ def main(argv: list[str] | None = None) -> int:
                 comparisons[key] = comp
 
     # Row winners: check #1 against EVERY other headline model, then apply Holm-Bonferroni correction!
+    pinned_int8_sha = lock.get("waraqa_models", {}).get("files", {}).get("models/v1-int8.onnx", {}).get("sha256")
+
     def _is_default_headline(lbl: str) -> bool:
         if lbl == diff_label:
             return False
@@ -1626,6 +1743,8 @@ def main(argv: list[str] | None = None) -> int:
         if m.get("diagnostic_hyp_field"):
             return False
         if prov.get("diagnostic_override"):
+            return False
+        if pinned_int8_sha and prov.get("reader_sha256") == pinned_int8_sha:
             return False
         return not (str(prov.get("variant") or "").lower() == "int8" or "int8" in lbl.lower())
 

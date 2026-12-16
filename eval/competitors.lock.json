@@ -89,9 +89,24 @@
         "kitab_hindawi": "train-00000-of-00001:0 through train-00000-of-00001:49 (first 50 pages)",
         "misraj_dococr": "train-00000-of-00002:0 through train-00000-of-00002:49 (first 50 pages)"
       },
-      "threads": 4,
+      "preprocessing": {
+        "primary_cpu_timing": "as-given (no upscaling; capped at max_image_pixels=2400000 matching nuqta as-given)",
+        "secondary_cpu_timing": "recommended (nuqta.preprocess.prepare 2.4 MP page enlargement; reported alongside as-given because 98/100 pages enlarge)"
+      },
+      "prompts": {
+        "kitab_hindawi": "Verbatim nuqta.prompts.PROMPTS['kitab'] from SalahALHaismawi/nuqta-ocr@9274f2a9",
+        "misraj_dococr": "Verbatim nuqta.prompts.PROMPTS['misraj'] from SalahALHaismawi/nuqta-ocr@9274f2a9"
+      },
+      "runtime": {
+        "engine": "llama.cpp llama-mtmd-cli / llama-server (log exact release tag & git commit in run_config.json)",
+        "threads": 4,
+        "n_gpu_layers": 0,
+        "ctx_size": 16384,
+        "image_max_tokens": "model_default_dynamic_projector (Qwen3-VL mmproj default, no custom cap)"
+      },
       "decoding": {
         "temperature": 0.0,
+        "enable_thinking": false,
         "max_tokens": 8192,
         "loop_killer": false
       }
@@ -121,12 +136,21 @@
       "tier": "recurring_core",
       "language": "ara",
       "oem": 1,
-      "psm_router": {
-        "page": "is_page(w, h) -> --psm 3 (fully automatic page segmentation)",
-        "block": "not is_page(w, h) and height > 96 and (w / max(h, 1)) < 4.0 -> --psm 6 (uniform text block)",
-        "line": "not is_page(w, h) and (height <= 96 or (w / max(h, 1)) >= 4.0) -> --psm 7 (single text line)"
+      "tessdata_model": {
+        "repo": "https://github.com/tesseract-ocr/tessdata_best",
+        "commit_sha": "9ddc24e750eec0994223a9edc3fcb434a2244f3b",
+        "file": "ara.traineddata",
+        "size_bytes": 12603724,
+        "sha256": "ab9d157d8e38ca00e7e39c7d5363a5239e053f5b0dbdb3167dde9d8124335896"
       },
-      "scope": "KITAB Printed-5 + Misraj-DocOCR + KITAB-PDF + Al-Ghayah-50 (log exact tesseract version and ara.traineddata SHA-256 + bytes in run_config.json)"
+      "total_model_bytes": 12603724,
+      "psm_router": {
+        "policy": "Mirrors Waraqa's exact two-branch geometry router (nuqta.preprocess.is_page); avoids routing multiline ArabicOCR blocks to single-line --psm 7.",
+        "page": "is_page(w, h) -> --psm 3 (fully automatic page segmentation)",
+        "non_page": "not is_page(w, h) -> --psm 6 (single uniform block of text; handles both single lines and multiline crops)",
+        "appendix_fixed_psm": "Also report fixed --psm 6 (all) and --psm 7 (single-line crops) in the Appendix, symmetric with Waraqa's fixed modes."
+      },
+      "scope": "KITAB Printed-5 + Misraj-DocOCR + KITAB-PDF + Al-Ghayah-50 (log exact tesseract binary version in run_config.json)"
     },
     "tahweel": {
       "tier": "one_time_dated_baseline",
@@ -148,9 +172,10 @@
       "prompt_kitab": "Transcribe the Arabic text in this image exactly as written. Include only the diacritics (tashkeel) that are visible in the image.",
       "prompt_markdown": "Convert this document to Markdown: headings, paragraphs, lists and tables in reading order. Include only the diacritics visible in the image.",
       "decoding": {
-        "temperature": 0.0,
+        "thinking_level": "LOW",
+        "temperature": null,
+        "temperature_note": "Omitted per Gemini 3.8 Flash documentation (temperature/top_p/top_k and thinking_budget are deprecated/unsupported on gemini-3.8-flash; LOW is the lowest supported thinking_level).",
         "max_output_tokens": 8192,
-        "thinking_budget": 0,
         "media_resolution": "default",
         "loop_killer": false
       },

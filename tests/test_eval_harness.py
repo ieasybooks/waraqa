@@ -100,13 +100,31 @@ def test_datasets_lock_and_pinned_artifacts_integrity() -> None:
         assert key in wm
         assert len(wm[key]["sha256"]) == 64
 
-    # Frozen Hindawi provenance & book-level cluster map exist and are non-empty
+    # Frozen Hindawi provenance (all 200 pages across 29 books in shards 0-2) & book-level cluster map
     h_prov = json.loads(DEFAULT_HINDAWI_PROVENANCE_PATH.read_text(encoding="utf-8"))
-    assert len(h_prov["kitab_hindawi"]["exact_sampled_chapter_ids"]) == 4
-    assert len(h_prov["kitab_hindawi"]["sampled_book_ids"]) == 50
+    kh = h_prov["kitab_hindawi"]
+    assert kh["attributed_pages"] == 200
+    assert kh["unique_books"] == 29
+    assert len(kh["exact_sampled_chapter_ids"]) == 4
+    assert len(kh["sampled_book_ids"]) == 50
+    assert len(kh["unsampled_book_ids"]) == 150
+    assert kh["unattributed_ids"] == []
     cmaps = json.loads(DEFAULT_CLUSTER_MAPS_PATH.read_text(encoding="utf-8"))
-    assert len(cmaps["kitab_hindawi"]) == 105
+    assert len(cmaps["kitab_hindawi"]) == 200
+    assert len(set(cmaps["kitab_hindawi"].values())) == 29
     assert len(cmaps["al_ghayah_50"]) == 50
+
+    # Frozen competitor lock: Tesseract two-branch router + tessdata_best SHA, Gemini thinking_level, GGUF protocol
+    comp_lock = json.loads((DEFAULT_LOCK_PATH.parent / "competitors.lock.json").read_text(encoding="utf-8"))
+    tess = comp_lock["competitors"]["tesseract-5"]
+    assert tess["tessdata_model"]["sha256"] == "ab9d157d8e38ca00e7e39c7d5363a5239e053f5b0dbdb3167dde9d8124335896"
+    assert "4.0" not in json.dumps(tess["psm_router"])
+    gem = comp_lock["competitors"]["gemini"]
+    assert gem["decoding"]["thinking_level"] == "LOW"
+    assert gem["decoding"]["temperature"] is None
+    assert "thinking_budget" not in gem["decoding"]
+    gguf = comp_lock["competitors"]["nuqta-0.8b-gguf-cpu"]
+    assert "primary_cpu_timing" in gguf["preprocessing"] and "kitab_hindawi" in gguf["prompts"]
 
 
 def test_dev_ids_truthful_exposure_and_v1_scoping() -> None:
@@ -169,6 +187,44 @@ def test_strict_model_resolution_enforces_aux_hashes_even_with_reader_override(t
     custom_reader.write_bytes(b"custom-v2")
     with pytest.raises(RuntimeError, match="SHA-256 mismatch"):
         resolve_pinned_models(lock, variant="fp16", model_dir=tmp_path, reader_path=custom_reader)
+
+    # Passing pinned INT8 reader via --reader-path with --variant fp16 MUST fail loudly (no variant spoofing)!
+    fake_lock = json.loads(json.dumps(lock))
+    for rel in (
+        "models/v1.onnx",
+        "models/v1-int8.onnx",
+        "book/lines.onnx",
+        "book/layout.onnx",
+        "book/couplets.onnx",
+        "book/english.onnx",
+        "book/tables.onnx",
+    ):
+        fp = tmp_path / rel
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        fp.write_bytes(rel.encode("utf-8"))
+        fake_lock["waraqa_models"]["files"][rel]["sha256"] = sha256_file(fp)
+
+    with pytest.raises(ValueError, match="conflicting with --variant 'fp16'"):
+        resolve_pinned_models(
+            fake_lock,
+            variant="fp16",
+            model_dir=tmp_path,
+            reader_path=tmp_path / "models/v1-int8.onnx",
+        )
+    res_int8 = resolve_pinned_models(
+        fake_lock,
+        variant="int8",
+        model_dir=tmp_path,
+        reader_path=tmp_path / "models/v1-int8.onnx",
+    )
+    assert res_int8.resolved_variant == "int8" and res_int8.custom_reader is False
+    res_custom = resolve_pinned_models(
+        fake_lock,
+        variant="fp16",
+        model_dir=tmp_path,
+        reader_path=custom_reader,
+    )
+    assert res_custom.resolved_variant == "custom" and res_custom.custom_reader is True
 
 
 def test_single_page_isolation_prevents_cross_page_header_leakage() -> None:
@@ -591,6 +647,21 @@ def test_contamination_audit_ordered_docs_no_shuffled_join_short_substrings_and_
     assert "train:2" in slices["kitab_hindawi"]["unflagged_incl_short_substrings"]
     assert "train:3" in slices["kitab_hindawi"]["unflagged_by_available_screens"]
 
+    # Whole-dataset Nuqta training exposure (HistoricalBooks 10/10) -> 0 unflagged items!
+    hb_lock = {"datasets": {"kitab_historicalbooks": {"recipe": "kitab"}}}
+    hb_refs = {f"train:{i}": f"كتاب تاريخي مطبوع قديم رقم {i}" for i in range(10)}
+    monkeypatch.setattr("eval.audit_contamination.load_locked_references", lambda ds, lock, data_dir=None: hb_refs)
+    hb_audit = run_contamination_audit(
+        lock=hb_lock,
+        data_root=data_root,
+        dataset_names=["kitab_historicalbooks"],
+        hindawi_provenance_path=fake_hprov,
+        allow_missing_sources=True,
+    )
+    hb_info = hb_audit["datasets"]["kitab_historicalbooks"]
+    assert hb_info["nuqta_whole_dataset_training_exposure"] is True
+    assert hb_info["unflagged_by_available_screens_count"] == 0
+
     md = render_contamination_markdown(audit)
     assert "**5** locked benchmark items across **1** dataset(s)" in md  # actual count, NEVER hardcoded 4,272!
     assert "4,272" not in md
@@ -648,6 +719,8 @@ def _make_clean_pub_scores(lock_sha: str) -> dict:
                 "provenance": {
                     "has_run_config": True,
                     "provenance_kind": "verified_archival",
+                    "source_files_sha256": {"misraj_dococr.jsonl": "0" * 64},
+                    "archival_hashes_verified": True,
                     "status": "complete",
                     "diagnostic_override": False,
                     "git_dirty": False,
@@ -731,13 +804,15 @@ def test_publication_gate_strict_rejections_verdict_pareto_and_appendix() -> Non
         ("no_teds", lambda s: s.update(with_teds=False)),
         ("low_bootstrap", lambda s: s.update(bootstrap_replicates=49)),
         ("excluded_from_headline", lambda s: s["row_winners"].update(headline_models=["waraqa"])),
+        ("archival_unverified", lambda s: s["models"]["nuqta4b"]["provenance"].update(archival_hashes_verified=False)),
+        ("contamination_missing", lambda s: s.update(contamination_sha256="a" * 64)),
         ("lock_mismatch", lambda s: s.update(lock_sha256="0" * 64)),
     ):
         bad = _make_clean_pub_scores(lock_sha)
         mut_fn(bad)
         with pytest.raises(ValueError, match="refusing publication render"):
             validate_scores_for_publication(bad, ["waraqa", "nuqta4b"], lock_sha=lock_sha, allow_draft=False)
-        # Under allow_draft=True, DRAFT banner MUST always appear in rendered Markdown!
+        # Under allow_draft=True, DRAFT banner MUST always appear in rendered Markdown & standalone verdict!
         draft_md = render_benchmarks_markdown(
             bad,
             lock=lock,
@@ -747,6 +822,40 @@ def test_publication_gate_strict_rejections_verdict_pareto_and_appendix() -> Non
             allow_draft=True,
         )
         assert "DRAFT / UNVERIFIED REPORT" in draft_md, f"missing draft banner for {mut_name}"
+        draft_v = render_precommitted_verdict(
+            bad, waraqa_key="waraqa", nuqta4b_key="nuqta4b", lock_sha=lock_sha, allow_draft=True
+        )
+        assert draft_v.startswith("**[DRAFT / UNVERIFIED]** "), f"missing draft verdict prefix for {mut_name}"
+
+    # Single-model model_order excluded from headline_models MUST also fail strict publication!
+    bad_single = _make_clean_pub_scores(lock_sha)
+    bad_single["row_winners"]["headline_models"] = ["nuqta4b"]
+    with pytest.raises(ValueError, match="excluded from row_winners.headline_models"):
+        validate_scores_for_publication(bad_single, ["waraqa"], lock_sha=lock_sha, allow_draft=False)
+
+    # Comparisons involving models outside model_order MUST NOT leak into Markdown!
+    scores_extra_comp = _make_clean_pub_scores(lock_sha)
+    scores_extra_comp["comparisons"]["waraqa__vs__diag"] = {
+        "model_a": "waraqa",
+        "model_b": "diag_hidden",
+        "kitab_macro": {
+            "kitab_printed_5": {
+                "diff_a_minus_b": 0.0,
+                "ci95": [0.0, 0.0],
+                "p_value": 1.0,
+                "ci_reliable": True,
+                "winner": "tie",
+            }
+        },
+    }
+    clean_md_no_leak = render_benchmarks_markdown(
+        scores_extra_comp,
+        lock=lock,
+        model_order=["waraqa", "nuqta4b"],
+        display_names={"waraqa": "Waraqa v1", "nuqta4b": "Nuqta-4B"},
+        lock_sha=lock_sha,
+    )
+    assert "diag_hidden" not in clean_md_no_leak
 
     # Pareto footprint MUST NOT accept missing provenance.total_model_bytes!
     with pytest.raises(ValueError, match="provenance.total_model_bytes"):
@@ -793,9 +902,134 @@ def test_publication_gate_strict_rejections_verdict_pareto_and_appendix() -> Non
     svg_draft = render_pareto_svg(
         [{"label": "Waraqa v1", "disk_mb": 224.1, "cer_pct": 3.8, "highlight": True}],
         [{"label": "Waraqa v1", "disk_mb": 224.1, "cer_pct": 26.0, "highlight": True}],
+        n_printed=1750,
+        n_all13=3760,
         draft_banner="DRAFT / UNVERIFIED CHART (1 publication check(s) failed)",
     )
-    assert "DRAFT / UNVERIFIED CHART" in svg_draft
+    assert "DRAFT / UNVERIFIED CHART" in svg_draft and "n = 1,750" in svg_draft
+
+
+def test_strict_provenance_schema_fresh_and_archival_and_pareto_cli(tmp_path: Path) -> None:
+    """Verify stripped fresh_run row fields, bogus archival digests, and Pareto-only diagnostic failures."""
+    from eval.render_report import main as render_main
+    from eval.score_suite import score_model_dir
+
+    lock = load_lock(DEFAULT_LOCK_PATH)
+    lock_sha = sha256_file(DEFAULT_LOCK_PATH)
+
+    # 1. Archival directory with missing or wrong source_files_sha256 MUST fail score_model_dir!
+    arch_dir = tmp_path / "arch"
+    arch_dir.mkdir()
+    arch_jsonl = arch_dir / "kitab_historicalbooks.jsonl"
+    arch_jsonl.write_text(json.dumps({"id": "train-00000-of-00001:0", "ref": "x", "hyp": "x"}) + "\n", encoding="utf-8")
+    (arch_dir / "run_config.json").write_text(
+        json.dumps({"provenance_kind": "verified_archival", "status": "complete", "lock_sha256": lock_sha}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="source_files_sha256"):
+        score_model_dir(arch_dir, lock=lock, lock_sha=lock_sha, strict=False)
+
+    (arch_dir / "run_config.json").write_text(
+        json.dumps(
+            {
+                "provenance_kind": "verified_archival",
+                "status": "complete",
+                "lock_sha256": lock_sha,
+                "source_files_sha256": {"kitab_historicalbooks.jsonl": "0" * 64},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="archival SHA-256 mismatch"):
+        score_model_dir(arch_dir, lock=lock, lock_sha=lock_sha, strict=False)
+
+    # 2. Fresh Waraqa run with stripped git_sha / image_sha256 / width MUST fail strict load_prediction_rows!
+    fresh_jsonl = tmp_path / "fresh.jsonl"
+    base_row = {
+        "id": "train-00000-of-00001:0",
+        "dataset": "kitab_historicalbooks",
+        "dataset_commit_sha": lock["datasets"]["kitab_historicalbooks"]["commit_sha"],
+        "model_reader_sha256": "r" * 64,
+        "waraqa_version": "0.1.2",
+        "git_sha": "g" * 40,
+        "image_sha256": "0" * 64,
+        "width": 100,
+        "height": 100,
+        "route": "page",
+        "hyp": "x",
+    }
+    fresh_cfg = {
+        "provenance_kind": "fresh_run",
+        "reader_sha256": "r" * 64,
+        "waraqa_version": "0.1.2",
+        "git_sha": "g" * 40,
+        "force_mode": "router",
+    }
+    for strip_key in ("git_sha", "waraqa_version", "image_sha256"):
+        row_copy = dict(base_row)
+        row_copy.pop(strip_key)
+        fresh_jsonl.write_text(json.dumps(row_copy) + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match=f"{strip_key}|invalid ID coverage"):
+            load_prediction_rows(
+                fresh_jsonl,
+                dataset_name="kitab_historicalbooks",
+                lock=lock,
+                strict=True,
+                run_config=fresh_cfg,
+            )
+
+    # 3. Pareto-only diagnostic model fails strict render_report CLI AND stamps BOTH MD & SVG under --allow-draft!
+    scores = _make_clean_pub_scores(lock_sha)
+    scores["models"]["diag_m"] = json.loads(json.dumps(scores["models"]["waraqa"]))
+    scores["models"]["diag_m"]["hyp_field"] = "hyp_noheaders"
+    scores["models"]["diag_m"]["diagnostic_hyp_field"] = True
+    scores_path = tmp_path / "scores.json"
+    scores_path.write_text(json.dumps(scores), encoding="utf-8")
+    meta_path = tmp_path / "meta.json"
+    meta_path.write_text(
+        json.dumps(
+            {
+                "model_order": ["waraqa"],
+                "pareto_models": {
+                    "waraqa": {"label": "Waraqa v1"},
+                    "diag_m": {"label": "Diag"},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_md = tmp_path / "out.md"
+    out_svg = tmp_path / "out.svg"
+    with pytest.raises(ValueError, match="refusing publication render"):
+        render_main(
+            [
+                "--scores",
+                str(scores_path),
+                "--metadata",
+                str(meta_path),
+                "--benchmarks-md",
+                str(out_md),
+                "--pareto-svg",
+                str(out_svg),
+            ]
+        )
+    assert not out_md.exists() and not out_svg.exists()
+    rc = render_main(
+        [
+            "--scores",
+            str(scores_path),
+            "--metadata",
+            str(meta_path),
+            "--benchmarks-md",
+            str(out_md),
+            "--pareto-svg",
+            str(out_svg),
+            "--allow-draft",
+        ]
+    )
+    assert rc == 0
+    assert "DRAFT / UNVERIFIED REPORT" in out_md.read_text(encoding="utf-8")
+    assert "DRAFT / UNVERIFIED CHART" in out_svg.read_text(encoding="utf-8")
 
 
 def test_direct_script_execution_help() -> None:
@@ -806,6 +1040,7 @@ def test_direct_script_execution_help() -> None:
         "eval/score_suite.py",
         "eval/audit_contamination.py",
         "eval/render_report.py",
+        "eval/build_hindawi_attribution.py",
         "eval/fetch_acceptance_fixtures.py",
     ):
         proc = subprocess.run(

@@ -178,6 +178,7 @@ def _reconstruct_v1_corpus_ordered_documents(corpus_path: Path) -> tuple[list[st
         hf_hub_download(
             "ReligiousLLMs/shamela_all_diacritized_fully",
             "data/train-00000-of-00008-c5f0411c0d575a99.parquet",
+            revision="c19036c328af50471b114ba8a3cd47292c0a34a9",
             repo_type="dataset",
         )
     )
@@ -185,6 +186,7 @@ def _reconstruct_v1_corpus_ordered_documents(corpus_path: Path) -> tuple[list[st
         hf_hub_download(
             "arbml/tashkeelav2",
             "data/test-00000-of-00001-ffd46a42fa4bfebf.parquet",
+            revision="25fed493dae0ac4918682e9baffe58a53630a751",
             repo_type="dataset",
         )
     )
@@ -192,6 +194,7 @@ def _reconstruct_v1_corpus_ordered_documents(corpus_path: Path) -> tuple[list[st
         hf_hub_download(
             "alielfilali01/Hindawi-Books-dataset",
             "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+            revision="3887016abbe64a46fb0f4aa2448f411dcafd561e",
             repo_type="dataset",
         )
     )
@@ -636,17 +639,22 @@ def run_contamination_audit(
         w_unattr_ids = sorted(set(h_ds.get("unattributed_ids", [])) & set(ds_items.keys()))
         has_unresolved_waraqa = bool(w_unattr_ids)
 
+        upstream_disc = NUQTA_UPSTREAM_DATASET_DISCLOSURES.get(ds_name)
+        whole_dataset_nuqta_train = bool(
+            upstream_disc and upstream_disc.get("provenance_status") == "all_source_images_in_nuqta_training"
+        )
         nuqta_text_ids = sorted(nuqta_excluded.get(ds_name, set()) & set(ds_items.keys()))
+        nuqta_flagged_ids = sorted(ds_items.keys()) if whole_dataset_nuqta_train else nuqta_text_ids
         dev_info = dev_data.get("datasets", {}).get(ds_name, {})
         dev_ids = sorted(set(dev_info.get("dev_ids", [])) & set(ds_items.keys()))
 
-        # Primary flagged IDs exclude active text, val/pool text, AND Waraqa same-book training exposure + Nuqta IDs.
+        # Primary flagged IDs exclude active text, val/pool text, Waraqa same-book training exposure,
+        # Nuqta item-level exclusions, AND confirmed whole-dataset Nuqta training sets (HistoricalBooks 10/10).
         w_all_text_ids = sorted(set(w_active_any_ids) | set(w_pool_only_ids))
         w_all_flagged_ids = sorted(set(w_all_text_ids) | set(w_same_book_ids))
-        unflagged_ids = sorted(set(ds_items.keys()) - (set(w_all_flagged_ids) | set(nuqta_text_ids)))
+        unflagged_ids = sorted(set(ds_items.keys()) - (set(w_all_flagged_ids) | set(nuqta_flagged_ids)))
         unflagged_incl_short_ids = sorted(set(unflagged_ids) - (set(w_short_sub_ids) | set(w_pool_short_ids)))
 
-        upstream_disc = NUQTA_UPSTREAM_DATASET_DISCLOSURES.get(ds_name)
         has_unresolved_upstream = bool(
             upstream_disc
             and upstream_disc.get("provenance_status")
@@ -682,7 +690,8 @@ def run_contamination_audit(
             "waraqa_pool_source_counts": dict(sorted(pool_src_counts.items())),
             "waraqa_dev_exposed_count": len(dev_ids),
             "nuqta_text_excluded_count": len(nuqta_text_ids),
-            "nuqta_flagged_ids": nuqta_text_ids,
+            "nuqta_whole_dataset_training_exposure": whole_dataset_nuqta_train,
+            "nuqta_flagged_ids": nuqta_flagged_ids,
             "nuqta_upstream_dataset_disclosure": upstream_disc,
             "has_unresolved_upstream_provenance": has_unresolved_upstream,
             "has_unresolved_waraqa_provenance": has_unresolved_waraqa,
@@ -721,9 +730,10 @@ def run_contamination_audit(
             ),
             "waraqa_hindawi_note": (
                 "Stage 1 corpus.txt drew 35% of its 250,000 lines from alielfilali01/Hindawi-Books-dataset shard 0 "
-                "(354 sampled chapters across 258 books). Of KITAB Hindawi's 200 pages, 50 belong to sampled books "
-                "(4 from exact sampled chapters: :2, :12, :115, :158; 46 from other chapters of the same books), "
-                "55 belong to unsampled shard-0 books, and 95 could not be attributed to shard 0."
+                "(354 sampled chapters across 258 books). Across all 3 Hindawi shards (build_hindawi_attribution.py), "
+                "all 200 KITAB Hindawi pages are attributed to 29 books: 50 belong to sampled shard-0 books "
+                "(4 from exact sampled chapters: :2, :12, :115, :158; 46 from other chapters of those books), "
+                "55 belong to unsampled shard-0 books, and 95 belong to 17 books present only in shards 1–2."
             ),
         },
         "competitor_disclosures": {
@@ -822,10 +832,11 @@ def render_contamination_markdown(audit: dict[str, Any]) -> str:
         [
             "",
             "*`*` Datasets marked with an asterisk have unresolved training-source provenance without complete",
-            "item-level attribution (for Nuqta: HistoricalBooks 10/10, KHATT-Para 200, KHATT-line 11, Muharaf 13–15;",
-            "for Waraqa: 95 unattributed Hindawi pages in `kitab_hindawi` after flagging 50 known sampled-book pages).",
+            "item-level attribution (for Nuqta: HistoricalBooks 10/10 whole-dataset training exposure, KHATT-Para 200,",
+            "KHATT-line 11, Muharaf 13–15; plus any dataset with unattributed Waraqa source books).",
             'Therefore "Unflagged by Avail. Screens" removes all item-level flags available locally (including',
-            "Waraqa's 50 Hindawi sampled-book pages) and MUST NOT be read as proven zero-overlap for all models.*",
+            "Waraqa's 50 Hindawi sampled-book pages and Nuqta's 10/10 HistoricalBooks) and MUST NOT be read as",
+            "proven zero-overlap for all models.*",
             "",
             "*`†` Datasets marked with a dagger have disclosed Nuqta dev-panel / checkpoint-selection exposure",
             "(Misraj-DocOCR 60-page dev panel; KHATT 20-item dev panel).*",

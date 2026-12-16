@@ -114,6 +114,8 @@ class ResolvedModels:
     paths: dict[str, Path]
     metadata: dict[str, dict[str, Any]]
     total_bytes: int
+    resolved_variant: str = "fp16"
+    custom_reader: bool = False
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -496,6 +498,13 @@ def resolve_pinned_models(
         "tables": "book/tables.onnx",
     }
 
+    pinned_reader_by_sha = {
+        pinned["models/v1.onnx"]["sha256"]: ("fp16", "models/v1.onnx"),
+        pinned["models/v1-int8.onnx"]["sha256"]: ("int8", "models/v1-int8.onnx"),
+    }
+    resolved_variant = variant
+    custom_reader = False
+
     paths: dict[str, Path] = {}
     metadata: dict[str, dict[str, Any]] = {}
     for role, rel in required.items():
@@ -504,10 +513,26 @@ def resolve_pinned_models(
             if not p.is_file():
                 raise FileNotFoundError(f"explicit reader model not found: {p}")
             actual_sha = sha256_file(p)
+            matched = pinned_reader_by_sha.get(actual_sha)
+            if matched is not None:
+                matched_var, matched_key = matched
+                if matched_var != variant:
+                    raise ValueError(
+                        f"--reader-path {p} matches pinned {matched_var!r} reader ({actual_sha[:12]}), "
+                        f"conflicting with --variant {variant!r}; pass --variant {matched_var}"
+                    )
+                resolved_variant = matched_var
+                custom_reader = False
+                pinned_key: str | None = matched_key
+            else:
+                resolved_variant = "custom"
+                custom_reader = True
+                pinned_key = None
             paths[role] = p
             metadata[role] = {
                 "file": str(p),
-                "pinned_key": None,
+                "pinned_key": pinned_key,
+                "custom_reader": custom_reader,
                 "size_bytes": p.stat().st_size,
                 "sha256": actual_sha,
             }
@@ -537,7 +562,13 @@ def resolve_pinned_models(
         }
 
     total_bytes = sum(m["size_bytes"] for m in metadata.values())
-    return ResolvedModels(paths=paths, metadata=metadata, total_bytes=total_bytes)
+    return ResolvedModels(
+        paths=paths,
+        metadata=metadata,
+        total_bytes=total_bytes,
+        resolved_variant=resolved_variant,
+        custom_reader=custom_reader,
+    )
 
 
 def load_strict_models(resolved: ResolvedModels, *, threads: int | None = None) -> Models:
@@ -712,8 +743,9 @@ def load_existing_jsonl_for_resume(
             raise RuntimeError(f"{path}:{line_no}: existing row missing 'ref' under --include-ref mode")
 
         row_route = rec.get("route")
-        is_error_row = bool(rec.get("error")) or str(rec.get("hyp") or "").startswith("<<ERROR")
-        if is_error_row:
+        hyp_s = str(rec.get("hyp") or "")
+        is_true_failure = hyp_s.startswith("<<ERROR") or (bool(rec.get("error")) and not hyp_s.strip())
+        if is_true_failure:
             if row_route not in ("error", "page", "line-split", "line-nosplit"):
                 raise RuntimeError(f"{path}:{line_no}: invalid route {row_route!r} on error row")
         elif expected_force_mode != "router":
@@ -969,7 +1001,8 @@ def main(argv: list[str] | None = None) -> int:
     immutable_keys = {
         "schema_version": 2,
         "provenance_kind": "fresh_run",
-        "variant": args.variant,
+        "variant": resolved.resolved_variant,
+        "custom_reader": resolved.custom_reader,
         "force_mode": args.force_mode,
         "threads": args.threads,
         "reader_sha256": reader_sha,
@@ -1069,8 +1102,9 @@ def main(argv: list[str] | None = None) -> int:
                             f"{out_jsonl}: existing row {sample.id!r} image_sha256 mismatch "
                             f"({ex.get('image_sha256')!r} != {sample.image_sha256!r})"
                         )
-                    is_err = bool(ex.get("error")) or str(ex.get("hyp") or "").startswith("<<ERROR")
-                    if not is_err:
+                    ex_hyp = str(ex.get("hyp") or "")
+                    is_true_failure = ex_hyp.startswith("<<ERROR") or (bool(ex.get("error")) and not ex_hyp.strip())
+                    if not is_true_failure:
                         with Image.open(io.BytesIO(sample.image_bytes)) as im:
                             actual_w, actual_h = im.size
                         if (ex.get("width"), ex.get("height")) != (actual_w, actual_h):
@@ -1106,13 +1140,12 @@ def main(argv: list[str] | None = None) -> int:
                         flush=True,
                     )
 
-        if args.limit is None:
-            unknown_ids = sorted(done_ids - seen_canonical_ids)
-            if unknown_ids:
-                raise RuntimeError(
-                    f"{out_jsonl}: existing rows contain {len(unknown_ids)} unknown IDs not in locked "
-                    f"{ds_name} (e.g. {unknown_ids[:5]})"
-                )
+        unknown_ids = sorted(done_ids - seen_canonical_ids)
+        if unknown_ids:
+            raise RuntimeError(
+                f"{out_jsonl}: existing rows contain {len(unknown_ids)} unknown/out-of-scope IDs not in "
+                f"requested {ds_name} slice (e.g. {unknown_ids[:5]})"
+            )
 
         ds_wall_s = time.perf_counter() - ds_t0
         all_rows = list(iter_jsonl_strict(out_jsonl))
