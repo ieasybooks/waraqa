@@ -4,6 +4,7 @@ from itertools import permutations
 
 import pytest
 
+from waraqa.book.export import grid
 from waraqa.book.tables import Cell, grid_table
 
 
@@ -93,3 +94,67 @@ def test_cell_reading_order_is_independent_of_detector_order_and_scale(pieces):
             table = grid_table(cells, [*boxes, (0, 0, 2000, 2000)], [*texts, "   "])
             assert table is not None
             assert table.rows == [["", expected]]
+
+
+@pytest.mark.parametrize("line", [(10, 165, 90, 195), (-1, 165, 90, 195), (10, 165, 105, 195), (10, 165, 90, 201)])
+def test_rowspan_extends_past_the_other_cells_in_its_rows(line):
+    cells = [
+        Cell((0, 0, 100, 200), 0, 0, rowspan=2),
+        Cell((100, 0, 200, 80), 0, 1),
+        Cell((100, 100, 200, 140), 1, 1),
+        Cell((0, 200, 100, 250), 2, 0),
+        Cell((100, 200, 200, 250), 2, 1),
+    ]
+    table = grid_table(cells, [line], ["merged"])
+    assert table is not None
+    assert table.rows == [["", "merged"], [""], ["", ""]]
+
+
+def test_rows_entirely_covered_by_spans_retain_their_export_position():
+    cells = [
+        Cell((0, 0, 100, 300), 0, 0, rowspan=3),
+        Cell((100, 0, 200, 300), 0, 1, rowspan=3),
+        Cell((0, 300, 200, 400), 3, 0, colspan=2),
+    ]
+    table = grid_table(cells, [(5, 150, 80, 190), (110, 210, 190, 245), (10, 310, 180, 350)], ["L", "R", "total"])
+    assert table is not None
+    assert table.rows == [["R", "L"], [], [], ["total"]]
+    assert table.spans == [[(3, 1), (3, 1)], [], [], [(1, 2)]]
+    assert [[s.text for s in row] for row in grid(table.rows, table.spans)] == [["R", "L"]] * 3 + [["total", "total"]]
+
+
+def test_gaps_use_nearest_edges_before_centers_and_warn_once(caplog):
+    cells = [
+        Cell((0, 0, 40, 40), 0, 0),
+        Cell((60, 0, 250, 40), 0, 1),
+        Cell((0, 60, 40, 250), 1, 0),
+        Cell((60, 60, 250, 250), 1, 1),
+    ]
+    table = grid_table(cells, [(10, 49, 30, 59), (49, 10, 59, 30), (45, 45, 55, 55)], ["price", "year", " "])
+    assert table is not None
+    assert table.rows == [["year", ""], ["", "price"]]
+    assert len(caplog.records) == 1
+    assert "2 line(s)" in caplog.text and "price" not in caplog.text and "year" not in caplog.text
+
+
+def test_incidental_graze_does_not_pull_text_away_from_its_row():
+    cells = [
+        Cell((0, 0, 80, 80), 0, 0),
+        Cell((0, 99, 120, 180), 1, 0),
+    ]
+    table = grid_table(cells, [(85, 50, 105, 100)], ["digit"])
+    assert table is not None
+    assert table.rows == [["digit"], [""]]
+
+
+@pytest.mark.parametrize("span", [0, 1, 10**9])
+def test_sparse_ids_and_invalid_spans_do_not_expand_the_grid(span):
+    cells = [Cell((0, 0, 100, 40), 0, 0, rowspan=span), Cell((0, 60, 100, 100), 10**9, 0)]
+    table = grid_table(cells, [(10, 10, 80, 20), (10, 70, 80, 90)], ["top", "bottom"])
+    assert table is not None
+    assert table.rows == [["top"], ["bottom"]]
+
+
+def test_mismatched_line_inputs_rejected():
+    with pytest.raises(ValueError, match="one text"):
+        grid_table([], [(10, 10, 40, 40)], [])

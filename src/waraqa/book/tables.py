@@ -6,6 +6,8 @@ then populates each cell with Waraqa's recognized Arabic text lines.
 
 from __future__ import annotations
 
+import logging
+from bisect import bisect_left
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +16,9 @@ import cv2
 import numpy as np
 
 from .._onnx import session
+from .geometry import area
+
+log = logging.getLogger(__name__)
 
 SIZE = 488
 MEAN = np.array([0.485, 0.456, 0.406], np.float32)
@@ -29,6 +34,14 @@ class Cell:
     col: int  # left to right, as given by SLANet+
     rowspan: int = 1
     colspan: int = 1
+
+    @property
+    def row_end(self) -> int:
+        return self.row + max(1, self.rowspan)
+
+    @property
+    def col_end(self) -> int:
+        return self.col + max(1, self.colspan)
 
 
 @dataclass
@@ -123,70 +136,128 @@ def _int(attr: str) -> int:
     return max(1, int(digits)) if digits else 1
 
 
+def _axis_fit(start: float, end: float, lo: float, hi: float) -> tuple[float, float]:
+    """Signed overlap ranks disjoint intervals by their nearest edges."""
+    return min(end, hi) - max(start, lo), -abs(start + end - lo - hi)
+
+
+def _intersection(a: Sequence[float], b: Sequence[float]) -> float:
+    return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+
+
+class _Grid:
+    """Cell starts determine output order. Cells covering a row determine eligibility."""
+
+    def __init__(self, cells: Sequence[Cell]):
+        self.cells = cells
+        self.starts: dict[int, list[int]] = {}
+        for k, cell in enumerate(cells):
+            self.starts.setdefault(cell.row, []).append(k)
+        self.rows = sorted(self.starts)
+        self.columns = min(c.col for c in cells), max(c.col_end for c in cells)
+        self.bottom = max(c.row_end for c in cells)
+        self.covering: dict[int, list[int]] = {r: [] for r in self.rows}
+        for k, cell in enumerate(cells):
+            first = bisect_left(self.rows, cell.row)
+            last = bisect_left(self.rows, cell.row_end)
+            for r in self.rows[first:last]:
+                self.covering[r].append(k)
+
+        self.bounds = {}
+        for r, indices in self.starts.items():
+            indices.sort(key=lambda k: -cells[k].col)
+            single = [k for k in indices if cells[k].rowspan == 1]
+            boxes = [cells[k].box for k in single or indices]
+            self.bounds[r] = min(b[1] for b in boxes), max(b[3] for b in boxes)
+
+    def complete(self) -> bool:
+        """Verify a rectangular tiling without expanding arbitrary IDs or spans."""
+        left, right = self.columns
+        if self.rows[0] < 0 or left < 0 or any(c.rowspan < 1 or c.colspan < 1 for c in self.cells):
+            return False
+        for row, stop in zip(self.rows, [*self.rows[1:], self.bottom]):
+            col = left
+            for k in sorted(self.covering[row], key=lambda k: self.cells[k].col):
+                c = self.cells[k]
+                if c.col != col or c.row_end < stop:
+                    return False
+                col = c.col_end
+            if col != right:
+                return False
+        return True
+
+    def output_rows(self) -> Sequence[int]:
+        # An entirely spanned row still needs a <tr> for subsequent cells to
+        # line up in exporters. Bound empty rows even for malformed span data.
+        layout = range(self.rows[0], self.bottom)
+        if 0 < self.bottom - self.rows[0] - len(self.rows) <= 1024 and self.complete():
+            return layout
+        return self.rows
+
+    def assign(self, line: Sequence[float]) -> int:
+        x0, y0, x1, y1 = line
+        row = max(self.rows, key=lambda r: _axis_fit(y0, y1, *self.bounds[r]))
+        best = max(
+            self.covering[row],
+            key=lambda k: (_axis_fit(x0, x1, self.cells[k].box[0], self.cells[k].box[2]), -self.cells[k].col),
+        )
+        return self._check_coverage(line, best, range(len(self.cells)))
+
+    def _check_coverage(self, line: Sequence[float], best: int, candidates: Sequence[int]) -> int:
+        # A short neighbouring cell can put the bottom of a rowspan outside
+        # every row envelope. Don't lose clear local evidence in that case.
+        size = area(line)
+        covered = _intersection(line, self.cells[best].box)
+        if covered >= size:
+            return best
+        full = []
+        dominant = []
+        for k in candidates:
+            c = self.cells[k]
+            overlap = _intersection(line, c.box)
+            if overlap == size:
+                full.append(k)
+            if overlap > size / 2:
+                dominant.append(k)
+        if len(full) == 1:
+            return full[0]
+        if len(dominant) == 1 and (covered == 0 or (self.cells[dominant[0]].rowspan > 1 and covered < size / 10)):
+            return dominant[0]
+        return best
+
+
 def grid_table(cells: Sequence[Cell], boxes: Sequence[Sequence[float]], texts: Sequence[str]) -> Table | None:
+    if len(boxes) != len(texts):
+        raise ValueError("Expected one text per table line box")
     if len(cells) < 2:
         return None
+    indices = [i for i, s in enumerate(texts) if s.strip()]
+    if not indices:
+        return None
+    grid = _Grid(cells)
     got: dict[int, list[int]] = {}
-    for i, b in enumerate(boxes):
-        if not texts[i].strip():
-            continue
-        k = _assign(cells, b)
+    misses = 0
+    for i in indices:
+        k = grid.assign(boxes[i])
         got.setdefault(k, []).append(i)
+        if not _intersection(boxes[i], cells[k].box):
+            misses += 1
+            example = boxes[i], cells[k].row, cells[k].col
+    if misses:
+        log.warning(
+            "Table: %d line(s) placed without overlap with their predicted cell (example %s, row %d, column %d)",
+            misses,
+            *example,
+        )
     rows: list[list[str]] = []
     spans: list[list[tuple[int, int]]] = []
-    for r in sorted({c.row for c in cells}):
-        ks = sorted((k for k, c in enumerate(cells) if c.row == r), key=lambda k: -cells[k].col)
+    for r in grid.output_rows():
+        ks = grid.starts.get(r, [])
         rows.append([_join(got.get(k, []), boxes, texts) for k in ks])
         spans.append([(cells[k].rowspan, cells[k].colspan) for k in ks])
-    if not any(cell.strip() for row in rows for cell in row):
-        return None
     if all(s == (1, 1) for row in spans for s in row):
         spans = []
     return Table(rows, spans)
-
-
-def _assign(cells: Sequence[Cell], line: Sequence[float]) -> int:
-    """Pick the cell for a recognized line, matching row first, then column.
-
-    Raw intersection area lets a line whose box spills past a row rule (or whose
-    predicted cell box stops short of the glyphs) land in the row below when
-    that cell happens to overlap it by a few more pixels, and a line with no
-    overlap at all falls through to nearest-centre, which can also jump a row.
-    The predicted grid already knows the rows, so choose the row by vertical
-    overlap (centre distance breaks ties) and only then the column inside it.
-    """
-    cy = (line[1] + line[3]) / 2
-    row_ranges: dict[int, tuple[float, float]] = {}
-    for r in sorted({c.row for c in cells}):
-        single = [c.box for c in cells if c.row == r and c.rowspan == 1]
-        boxes = single or [c.box for c in cells if c.row == r]
-        row_ranges[r] = (min(b[1] for b in boxes), max(b[3] for b in boxes))
-    row = max(
-        row_ranges,
-        key=lambda r: (
-            max(0.0, min(line[3], row_ranges[r][1]) - max(line[1], row_ranges[r][0])),
-            -abs(cy - (row_ranges[r][0] + row_ranges[r][1]) / 2),
-        ),
-    )
-    candidates = [k for k, c in enumerate(cells) if c.row <= row < c.row + c.rowspan]
-    if not candidates:
-        return max(range(len(cells)), key=lambda k: _fit(line, cells[k].box))
-    cx = (line[0] + line[2]) / 2
-    return max(
-        candidates,
-        key=lambda k: (
-            max(0.0, min(line[2], cells[k].box[2]) - max(line[0], cells[k].box[0])),
-            -abs(cx - (cells[k].box[0] + cells[k].box[2]) / 2),
-        ),
-    )
-
-
-def _fit(line: Sequence[float], cell: Sequence[float]) -> tuple[float, float]:
-    overlap = max(0.0, min(line[2], cell[2]) - max(line[0], cell[0])) * max(
-        0.0, min(line[3], cell[3]) - max(line[1], cell[1])
-    )
-    distance = abs(line[0] + line[2] - cell[0] - cell[2]) + abs(line[1] + line[3] - cell[1] - cell[3])
-    return overlap, -distance
 
 
 def _same_column(a: Sequence[float], b: Sequence[float]) -> bool:
