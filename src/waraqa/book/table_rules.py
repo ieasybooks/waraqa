@@ -59,7 +59,8 @@ def _axis_rules(
     # Opposite anchors preserve the ends of partial rules even for an even kernel.
     runs = cv2.erode(ink, kernel, anchor=(0, 0), borderType=cv2.BORDER_CONSTANT, borderValue=0)
     strokes = cv2.dilate(runs, kernel, anchor=(run - 1, 0), borderType=cv2.BORDER_CONSTANT, borderValue=0)
-    transitions = np.flatnonzero(np.diff(strokes.any(axis=1), prepend=False, append=False))
+    bands = strokes.any(axis=1)
+    transitions = np.flatnonzero(np.diff(bands, prepend=False, append=False))
     if len(transitions) != 2 * (count + 1):
         return None
     starts = transitions[::2] + origin
@@ -81,8 +82,13 @@ def _axis_rules(
             continue
         inset = (hi - lo) / 4
         y0, y1 = max(0, int(lo + inset) - origin), math.ceil(hi - inset) - origin
-        x0, x1 = max(0, int(left) - cross_origin), math.ceil(right) - cross_origin
-        if y0 < y1 and x0 < x1 and strokes[y0:y1, x0:x1].any():
+        x0, x1 = max(0, int(left) - cross_origin), min(ink.shape[1], math.ceil(right) - cross_origin)
+        if y0 >= y1 or x0 >= x1 or not bands[y0:y1].any():
+            continue
+        # A break can leave a shorter segment across the text itself, even
+        # though only the long segment on the other side survived erosion.
+        across = ink[y0:y1, x0:x1].all(axis=1)
+        if strokes[y0:y1, x0:x1].any() or (across & bands[y0:y1]).any():
             return None
     return Rules(first, starts.tolist(), ends.tolist())
 

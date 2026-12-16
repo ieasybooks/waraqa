@@ -216,24 +216,22 @@ class _Grid:
         cx, cy = center(line)
         row = self.horizontal.slot(cy) if self.horizontal else None
         col = self.vertical.slot(cx) if self.vertical else None
-        candidates: Sequence[int] = range(len(self.cells))
-        if row is not None:
-            # In a complete tiling a row with no starts is covered by exactly
-            # the same cells as the preceding row.
-            candidates = self.covering[self.rows[bisect_right(self.rows, row) - 1]]
-        if col is not None:
-            column = [k for k in candidates if self.cells[k].col <= col < self.cells[k].col_end]
-            if column:
-                best = max(
-                    column,
-                    key=lambda k: (_axis_fit(y0, y1, self.cells[k].box[1], self.cells[k].box[3]), -self.cells[k].row),
-                )
-                return self._check_coverage(line, best, column)
+        # A vertical rule constrains the column only. Even a reliable column
+        # can have much shorter predictions than the rest of the row.
         if row is None:
             row = max(self.rows, key=lambda r: _axis_fit(y0, y1, *self.bounds[r]))
             in_row = self.covering[row]
+            candidates: Sequence[int] = range(len(self.cells))
         else:
-            in_row = candidates
+            # A row with no starts in a complete grid is covered by the same
+            # cells as the preceding row.
+            in_row = self.covering[self.rows[bisect_right(self.rows, row) - 1]]
+            candidates = in_row
+        if col is not None:
+            column = [k for k in candidates if self.cells[k].col <= col < self.cells[k].col_end]
+            for k in column:
+                if self.cells[k].row <= row < self.cells[k].row_end:
+                    return self._check_coverage(line, k, column)
         best = max(
             in_row, key=lambda k: (_axis_fit(x0, x1, self.cells[k].box[0], self.cells[k].box[2]), -self.cells[k].col)
         )

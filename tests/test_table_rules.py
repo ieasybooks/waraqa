@@ -70,6 +70,20 @@ def test_axes_are_independent_and_layout_edges_allow_padding():
     assert place(ruled_page(outer, outer)) == [["", ""], ["x", ""]]
 
 
+def test_vertical_rules_alone_preserve_row_evidence_from_neighboring_cells():
+    # The left column alone favors the second row, but its neighbor shows
+    # how far the first row extends. A gap in a rule leaves only column evidence.
+    cells = [
+        Cell((20, 20, 80, 74), 0, 0),
+        Cell((80, 20, 220, 94), 0, 1),
+        Cell((20, 105, 80, 215), 1, 0),
+        Cell((80, 106, 220, 218), 1, 1),
+    ]
+    page = ruled_page([20, 120, 220], [20, 120, 220])
+    page[119:122, 115] = 255
+    assert place(page, cells=cells, line=(60, 70, 90, 115)) == [["", "x"], ["", ""]]
+
+
 @pytest.mark.parametrize(("paper", "ink"), [(255, 176), (182, 49), (180, 164)])
 def test_visible_light_rules_and_off_white_paper(paper, ink):
     assert place(ruled_page([20, 220], [20, 120, 220], paper=paper, ink=ink)) == [["x", ""], ["", ""]]
@@ -115,8 +129,10 @@ def test_unreliable_rulings_fall_back_to_predicted_cells(page):
     assert place(page) == [["", ""], ["x", ""]]
 
 
-def test_distractor_replacing_missing_rule_cuts_text_but_passes_cell_center_check():
+@pytest.mark.parametrize("gap", [0, 1, 3])
+def test_distractor_replacing_missing_rule_cuts_text_but_passes_cell_center_check(gap):
     page = ruled_page([20, 220], [20, 120, 220])
+    page[119:122, 80 : 80 + gap] = 255
     boxes = [LINE, (30, 105, 70, 142)]
     for text, expected in [("other", [["", ""], ["x", "other"]]), (" ", [["x", ""], ["", ""]])]:
         table = grid_table(CELLS, boxes, ["x", text], gray=page, table_box=LAYOUT)
@@ -154,3 +170,15 @@ def test_rule_can_select_row_with_no_cell_starts():
     ]
     page = ruled_page([20, 220], [20, 80, 160, 220])
     assert place(page, cells=cells, line=(40, 135, 60, 150)) == [["", "x"], [], [""]]
+
+
+def test_vertical_rules_still_allow_text_in_the_bottom_of_a_rowspan():
+    cells = [
+        Cell((20, 20, 120, 175), 0, 0, rowspan=2),
+        Cell((120, 20, 220, 60), 0, 1),
+        Cell((120, 80, 220, 115), 1, 1),
+        Cell((20, 180, 120, 220), 2, 0),
+        Cell((120, 180, 220, 220), 2, 1),
+    ]
+    page = ruled_page([20, 120, 220], [20, 220])
+    assert place(page, cells=cells, line=(25, 150, 125, 174)) == [["", "x"], [""], ["", ""]]
