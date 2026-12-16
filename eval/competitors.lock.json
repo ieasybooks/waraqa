@@ -94,8 +94,8 @@
         "secondary_cpu_timing": "recommended (nuqta.preprocess.prepare 2.4 MP page enlargement; reported alongside as-given because 98/100 pages enlarge)"
       },
       "prompts": {
-        "kitab_hindawi": "Verbatim nuqta.prompts.PROMPTS['kitab'] from SalahALHaismawi/nuqta-ocr@9274f2a9",
-        "misraj_dococr": "Verbatim nuqta.prompts.PROMPTS['misraj'] from SalahALHaismawi/nuqta-ocr@9274f2a9"
+        "kitab_hindawi": "Verbatim nuqta.text.PROMPTS['as-written'] from SalahALHaismawi/nuqta-ocr@9274f2a9 (src/nuqta/text.py)",
+        "misraj_dococr": "Verbatim nuqta.text.PROMPTS['markdown'] from SalahALHaismawi/nuqta-ocr@9274f2a9 (src/nuqta/text.py)"
       },
       "runtime": {
         "engine": "llama.cpp llama-mtmd-cli / llama-server (log exact release tag & git commit in run_config.json)",

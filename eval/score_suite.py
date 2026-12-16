@@ -60,6 +60,15 @@ DEFAULT_CLUSTER_MAPS_PATH = EVAL_DIR / "cluster_maps.json"
 DEFAULT_COMPETITORS_LOCK_PATH = EVAL_DIR / "competitors.lock.json"
 
 MIN_CLUSTERS_FOR_CI = 20
+_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def _norm_sha256(val: Any, *, field: str, context: str) -> str:
+    s = str(val or "").strip()
+    if not _SHA256_HEX_RE.fullmatch(s):
+        raise ValueError(f"{context}: invalid SHA-256 hex for {field!r}: {val!r}")
+    return s.lower()
+
 
 FORBIDDEN_HYP_FIELDS = frozenset(
     {
@@ -414,7 +423,11 @@ def load_prediction_rows(
             )
         ordered_ids = [sid for sid in canonical_refs if sid in raw_by_id]
 
-    cfg_reader_sha = run_config.get("reader_sha256") if run_config else None
+    cfg_reader_sha = (
+        _norm_sha256(run_config["reader_sha256"], field="reader_sha256", context=f"{path.parent}/run_config.json")
+        if run_config and run_config.get("reader_sha256")
+        else None
+    )
     cfg_force_mode = run_config.get("force_mode") if run_config else None
     cfg_git_sha = run_config.get("git_sha") if run_config else None
     cfg_waraqa_ver = run_config.get("waraqa_version") if run_config else None
@@ -455,11 +468,15 @@ def load_prediction_rows(
                 f"{path} ({dataset_name}): dataset_commit_sha mismatch for {sid!r} "
                 f"({rec.get('dataset_commit_sha')!r} != {spec['commit_sha']!r})"
             )
-        if strict and cfg_reader_sha is not None and rec.get("model_reader_sha256") != cfg_reader_sha:
-            raise ValueError(
-                f"{path} ({dataset_name}): model_reader_sha256 mismatch for {sid!r} "
-                f"({rec.get('model_reader_sha256')!r} != {cfg_reader_sha!r})"
+        if strict and cfg_reader_sha is not None:
+            row_rsha = _norm_sha256(
+                rec.get("model_reader_sha256"), field="model_reader_sha256", context=f"{path} ({sid})"
             )
+            if row_rsha != cfg_reader_sha:
+                raise ValueError(
+                    f"{path} ({dataset_name}): model_reader_sha256 mismatch for {sid!r} "
+                    f"({row_rsha!r} != {cfg_reader_sha!r})"
+                )
         if (
             strict
             and cfg_git_sha is not None
@@ -479,15 +496,13 @@ def load_prediction_rows(
                 f"{path} ({dataset_name}): waraqa_version mismatch for {sid!r} "
                 f"({rec.get('waraqa_version')!r} != {cfg_waraqa_ver!r})"
             )
-        if (
-            canonical_img_hashes
-            and (is_fresh_waraqa or rec.get("image_sha256"))
-            and rec.get("image_sha256") != canonical_img_hashes[sid]
-        ):
-            raise ValueError(
-                f"{path} ({dataset_name}): image_sha256 mismatch for {sid!r} "
-                f"({rec.get('image_sha256')!r} != {canonical_img_hashes[sid]!r})"
-            )
+        if canonical_img_hashes and (is_fresh_waraqa or rec.get("image_sha256")):
+            row_isha = _norm_sha256(rec.get("image_sha256"), field="image_sha256", context=f"{path} ({sid})")
+            if row_isha != canonical_img_hashes[sid].lower():
+                raise ValueError(
+                    f"{path} ({dataset_name}): image_sha256 mismatch for {sid!r} "
+                    f"({row_isha!r} != {canonical_img_hashes[sid]!r})"
+                )
 
         # Detect explicit errors / safety refusals BEFORE requiring alternate serialization fields.
         raw_base = rec.get("hyp")
@@ -495,6 +510,45 @@ def load_prediction_rows(
         finish_reason = str(rec.get("finish_reason") or "").upper()
         is_refusal_reason = finish_reason in REFUSAL_FINISH_REASONS
         has_err_flag = base_hyp.startswith("<<ERROR") or bool(rec.get("error"))
+        is_failure_row = (
+            base_hyp.startswith("<<ERROR")
+            or (is_refusal_reason and not base_hyp.strip())
+            or (has_err_flag and (hyp_field not in rec or rec[hyp_field] is None or not str(rec[hyp_field]).strip()))
+        )
+
+        # Validate fresh-run geometry & route metadata BEFORE any early return (covers error/refusal rows too!).
+        if is_fresh_waraqa and cfg_force_mode is not None:
+            row_route = rec.get("route")
+            w_val = rec.get("width")
+            h_val = rec.get("height")
+            if (
+                isinstance(w_val, bool)
+                or isinstance(h_val, bool)
+                or not isinstance(w_val, int)
+                or not isinstance(h_val, int)
+            ):
+                raise ValueError(
+                    f"{path} ({dataset_name}): row {sid!r} missing integer width/height ({w_val!r}x{h_val!r})"
+                )
+            if is_failure_row and row_route == "error":
+                if w_val != 0 or h_val != 0:
+                    raise ValueError(
+                        f"{path} ({dataset_name}): pre-decode error row {sid!r} must record 0x0, got {w_val}x{h_val}"
+                    )
+            elif sid in canonical_sizes:
+                cw, ch = canonical_sizes[sid]
+                if (w_val, h_val) != (cw, ch):
+                    raise ValueError(
+                        f"{path} ({dataset_name}): row {sid!r} dimensions ({w_val}x{h_val}) != canonical ({cw}x{ch})"
+                    )
+                expected_route = route_image(cw, ch, force_mode=cfg_force_mode)
+                if row_route != expected_route:
+                    raise ValueError(
+                        f"{path} ({dataset_name}): row {sid!r} route={row_route!r} mismatches canonical "
+                        f"geometry {cw}x{ch} (expected {expected_route!r})"
+                    )
+            elif row_route not in ("page", "line-split", "line-nosplit"):
+                raise ValueError(f"{path} ({dataset_name}): row {sid!r} invalid route={row_route!r}")
 
         if base_hyp.startswith("<<ERROR"):
             n_errors += 1
@@ -550,28 +604,18 @@ def load_prediction_rows(
                 f"(available keys: {sorted(rec.keys())})"
             )
 
-        # Validate dimensions and route vs run_config & canonical geometry on non-error rows under strict scoring.
-        if strict and cfg_force_mode is not None:
+        # Validate route vs run_config & canonical geometry on non-error rows under strict scoring.
+        if strict and not is_fresh_waraqa and cfg_force_mode is not None:
             row_route = rec.get("route")
-            if sid in canonical_sizes:
+            if sid in canonical_sizes and cfg_force_mode == "router":
                 cw, ch = canonical_sizes[sid]
-                if is_fresh_waraqa and (rec.get("width") != cw or rec.get("height") != ch):
+                expected_route = route_image(cw, ch, force_mode="router")
+                if row_route != expected_route:
                     raise ValueError(
-                        f"{path} ({dataset_name}): row {sid!r} dimensions "
-                        f"({rec.get('width')}x{rec.get('height')}) != canonical ({cw}x{ch})"
+                        f"{path} ({dataset_name}): row {sid!r} route={row_route!r} mismatches canonical "
+                        f"geometry {cw}x{ch} (expected {expected_route!r})"
                     )
-                if cfg_force_mode == "router":
-                    expected_route = route_image(cw, ch, force_mode="router")
-                    if row_route != expected_route:
-                        raise ValueError(
-                            f"{path} ({dataset_name}): row {sid!r} route={row_route!r} mismatches canonical "
-                            f"geometry {cw}x{ch} (expected {expected_route!r})"
-                        )
-            if (
-                cfg_force_mode != "router"
-                and (is_fresh_waraqa or row_route is not None)
-                and row_route != cfg_force_mode
-            ):
+            if cfg_force_mode != "router" and row_route is not None and row_route != cfg_force_mode:
                 raise ValueError(
                     f"{path} ({dataset_name}): row {sid!r} route={row_route!r} != force_mode={cfg_force_mode!r}"
                 )
@@ -1244,9 +1288,9 @@ def _pinned_archival_sha256_by_name(
         arch = comp.get("misraj_archival_reuse") or {}
         digs = arch.get("file_sha256") or {}
         if digs:
-            by_comp[ckey] = {str(d) for d in digs.values()}
+            by_comp[ckey] = {str(d).lower() for d in digs.values()}
             for fname, digest in digs.items():
-                by_name[fname] = str(digest)
+                by_name[fname] = str(digest).lower()
     return by_name, by_comp
 
 
@@ -1257,31 +1301,48 @@ def _verify_archival_file_digest(
     pinned_by_name: dict[str, str],
     pinned_by_comp: dict[str, set[str]],
 ) -> None:
-    """Verify an archival prediction JSONL matches ``run_config.json`` AND any pinned upstream lock digest."""
+    """Verify an archival JSONL matches BOTH ``run_config.json`` AND a pinned digest in ``competitors.lock.json``."""
+    cfg_ctx = f"{jsonl_path.parent}/run_config.json"
     src_map = raw_cfg.get("source_files_sha256")
     if not isinstance(src_map, dict) or not src_map:
-        raise ValueError(
-            f"{jsonl_path.parent}/run_config.json: verified_archival run must provide non-empty 'source_files_sha256'"
-        )
+        raise ValueError(f"{cfg_ctx}: verified_archival run must provide non-empty 'source_files_sha256'")
     entry = src_map.get(jsonl_path.name)
     if entry is None:
-        raise ValueError(
-            f"{jsonl_path.parent}/run_config.json: 'source_files_sha256' missing entry for {jsonl_path.name!r}"
-        )
+        raise ValueError(f"{cfg_ctx}: 'source_files_sha256' missing entry for {jsonl_path.name!r}")
+
+    upstream_candidates: list[str] = []
     if isinstance(entry, dict):
-        declared_sha = str(entry.get("sha256") or "")
-        upstream_name = entry.get("upstream_file")
-    else:
-        declared_sha = str(entry)
-        upstream_name = (raw_cfg.get("upstream_source_files") or {}).get(jsonl_path.name)
-    if len(declared_sha) != 64:
-        raise ValueError(
-            f"{jsonl_path.parent}/run_config.json: invalid SHA-256 {declared_sha!r} for {jsonl_path.name!r}"
+        declared_sha = _norm_sha256(
+            entry.get("sha256"), field=f"source_files_sha256[{jsonl_path.name}]", context=cfg_ctx
         )
-    actual_sha = sha256_file(jsonl_path)
+        if entry.get("upstream_file"):
+            upstream_candidates.append(str(entry["upstream_file"]))
+    else:
+        declared_sha = _norm_sha256(entry, field=f"source_files_sha256[{jsonl_path.name}]", context=cfg_ctx)
+    if (raw_cfg.get("upstream_source_files") or {}).get(jsonl_path.name):
+        upstream_candidates.append(str(raw_cfg["upstream_source_files"][jsonl_path.name]))
+    if raw_cfg.get("upstream_file"):
+        upstream_candidates.append(str(raw_cfg["upstream_file"]))
+
+    actual_sha = sha256_file(jsonl_path).lower()
     if actual_sha != declared_sha:
         raise ValueError(f"{jsonl_path}: archival SHA-256 mismatch (actual {actual_sha} != run_config {declared_sha})")
-    if upstream_name:
+
+    # Require competitor_key to be a recognized archival competitor in competitors.lock.json!
+    comp_key = raw_cfg.get("competitor_key")
+    if not comp_key or comp_key not in pinned_by_comp:
+        raise ValueError(
+            f"{cfg_ctx}: verified_archival run requires a pinned 'competitor_key' from competitors.lock.json "
+            f"(got {comp_key!r}; pinned archival competitors: {sorted(pinned_by_comp)})"
+        )
+    if actual_sha not in pinned_by_comp[comp_key]:
+        raise ValueError(
+            f"{jsonl_path}: archival SHA-256 {actual_sha} does not match any pinned archival digest "
+            f"for competitor {comp_key!r} in competitors.lock.json"
+        )
+
+    # Also enforce EVERY declared upstream_file binding (per-file, upstream_source_files, or top-level)!
+    for upstream_name in upstream_candidates:
         if upstream_name not in pinned_by_name:
             raise ValueError(
                 f"{jsonl_path}: archival upstream_file {upstream_name!r} is not pinned in competitors.lock.json"
@@ -1291,12 +1352,10 @@ def _verify_archival_file_digest(
                 f"{jsonl_path}: archival SHA-256 {actual_sha} mismatches pinned competitors.lock.json "
                 f"digest {pinned_by_name[upstream_name]} for {upstream_name!r}"
             )
-    comp_key = raw_cfg.get("competitor_key")
-    if comp_key and comp_key in pinned_by_comp and actual_sha not in pinned_by_comp[comp_key]:
-        raise ValueError(
-            f"{jsonl_path}: archival SHA-256 {actual_sha} does not match any pinned archival digest "
-            f"for competitor {comp_key!r} in competitors.lock.json"
-        )
+        if pinned_by_name[upstream_name] not in pinned_by_comp[comp_key]:
+            raise ValueError(
+                f"{jsonl_path}: upstream_file {upstream_name!r} does not belong to competitor {comp_key!r}"
+            )
 
 
 def _read_model_provenance(pred_dir: Path, lock_sha: str | None) -> tuple[dict[str, Any], dict[str, Any] | None]:
@@ -1733,7 +1792,9 @@ def main(argv: list[str] | None = None) -> int:
                 comparisons[key] = comp
 
     # Row winners: check #1 against EVERY other headline model, then apply Holm-Bonferroni correction!
-    pinned_int8_sha = lock.get("waraqa_models", {}).get("files", {}).get("models/v1-int8.onnx", {}).get("sha256")
+    pinned_int8_sha = str(
+        lock.get("waraqa_models", {}).get("files", {}).get("models/v1-int8.onnx", {}).get("sha256") or ""
+    ).lower()
 
     def _is_default_headline(lbl: str) -> bool:
         if lbl == diff_label:
@@ -1744,7 +1805,8 @@ def main(argv: list[str] | None = None) -> int:
             return False
         if prov.get("diagnostic_override"):
             return False
-        if pinned_int8_sha and prov.get("reader_sha256") == pinned_int8_sha:
+        rsha = str(prov.get("reader_sha256") or "").strip().lower()
+        if pinned_int8_sha and rsha == pinned_int8_sha:
             return False
         return not (str(prov.get("variant") or "").lower() == "int8" or "int8" in lbl.lower())
 

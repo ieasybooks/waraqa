@@ -8,8 +8,9 @@ Screens every locked benchmark item against a versioned, SHA-256-verified invent
        - Pre-shuffle ordered Shamela/Tashkeela/Hindawi documents reconstructed via ``data/build_corpus.py``'s
          exact ``seed=42`` replay whenever ``corpus.txt`` matches the v1 SHA-256 (verified byte-for-byte;
          NEVER bridges unrelated shuffled lines).
-  3. Book-level Waraqa Hindawi training exposure from ``eval/hindawi_provenance.json`` (50 pages from
-     sampled Hindawi books, including 4 from exact sampled chapters, plus 95 unattributed pages).
+  3. Book-level Waraqa Hindawi training exposure from ``eval/hindawi_provenance.json`` (all 200 pages
+     attributed across 29 books in shards 0–2: 50 from sampled shard-0 books including 4 exact chapters,
+     150 from unsampled books, 0 unattributed).
   4. Word-boundary substring screening for short items (< 50 chars and < 5 words), preserved separately
      as a weaker sensitivity screen rather than silently discarded or conflated with primary overlap.
 

@@ -125,6 +125,8 @@ def test_datasets_lock_and_pinned_artifacts_integrity() -> None:
     assert "thinking_budget" not in gem["decoding"]
     gguf = comp_lock["competitors"]["nuqta-0.8b-gguf-cpu"]
     assert "primary_cpu_timing" in gguf["preprocessing"] and "kitab_hindawi" in gguf["prompts"]
+    assert "nuqta.text.PROMPTS['as-written']" in gguf["prompts"]["kitab_hindawi"]
+    assert "nuqta.text.PROMPTS['markdown']" in gguf["prompts"]["misraj_dococr"]
 
 
 def test_dev_ids_truthful_exposure_and_v1_scoping() -> None:
@@ -910,90 +912,229 @@ def test_publication_gate_strict_rejections_verdict_pareto_and_appendix() -> Non
 
 
 def test_strict_provenance_schema_fresh_and_archival_and_pareto_cli(tmp_path: Path) -> None:
-    """Verify stripped fresh_run row fields, bogus archival digests, and Pareto-only diagnostic failures."""
+    """Verify archival lock enforcement, complete 10-row fresh provenance/geometry, exposure & atomic render CLI."""
     from eval.render_report import main as render_main
+    from eval.run_waraqa import load_locked_metadata
+    from eval.score_suite import main as score_main
     from eval.score_suite import score_model_dir
 
     lock = load_lock(DEFAULT_LOCK_PATH)
     lock_sha = sha256_file(DEFAULT_LOCK_PATH)
 
-    # 1. Archival directory with missing or wrong source_files_sha256 MUST fail score_model_dir!
+    # 1. Archival directory MUST fail on missing source_files_sha256, wrong digest, missing competitor_key,
+    #    unknown competitor_key, OR mismatched top-level upstream_file!
     arch_dir = tmp_path / "arch"
     arch_dir.mkdir()
     arch_jsonl = arch_dir / "kitab_historicalbooks.jsonl"
     arch_jsonl.write_text(json.dumps({"id": "train-00000-of-00001:0", "ref": "x", "hyp": "x"}) + "\n", encoding="utf-8")
-    (arch_dir / "run_config.json").write_text(
-        json.dumps({"provenance_kind": "verified_archival", "status": "complete", "lock_sha256": lock_sha}),
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="source_files_sha256"):
-        score_model_dir(arch_dir, lock=lock, lock_sha=lock_sha, strict=False)
+    real_sha = sha256_file(arch_jsonl)
 
-    (arch_dir / "run_config.json").write_text(
-        json.dumps(
+    for cfg_obj, err_pat in (
+        (
+            {"provenance_kind": "verified_archival", "status": "complete", "lock_sha256": lock_sha},
+            "source_files_sha256",
+        ),
+        (
             {
                 "provenance_kind": "verified_archival",
                 "status": "complete",
                 "lock_sha256": lock_sha,
                 "source_files_sha256": {"kitab_historicalbooks.jsonl": "0" * 64},
-            }
+            },
+            "archival SHA-256 mismatch",
         ),
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="archival SHA-256 mismatch"):
-        score_model_dir(arch_dir, lock=lock, lock_sha=lock_sha, strict=False)
+        (
+            {
+                "provenance_kind": "verified_archival",
+                "status": "complete",
+                "lock_sha256": lock_sha,
+                "source_files_sha256": {"kitab_historicalbooks.jsonl": real_sha},
+            },
+            "pinned 'competitor_key'",
+        ),
+        (
+            {
+                "provenance_kind": "verified_archival",
+                "competitor_key": "made-up",
+                "status": "complete",
+                "lock_sha256": lock_sha,
+                "source_files_sha256": {"kitab_historicalbooks.jsonl": real_sha},
+            },
+            "pinned 'competitor_key'",
+        ),
+        (
+            {
+                "provenance_kind": "verified_archival",
+                "competitor_key": "nuqta-4b",
+                "upstream_file": "nuqta-ocr-4b_recommended.jsonl",
+                "status": "complete",
+                "lock_sha256": lock_sha,
+                "source_files_sha256": {"kitab_historicalbooks.jsonl": real_sha},
+            },
+            "does not match any pinned archival digest",
+        ),
+    ):
+        (arch_dir / "run_config.json").write_text(json.dumps(cfg_obj), encoding="utf-8")
+        with pytest.raises(ValueError, match=err_pat):
+            score_model_dir(arch_dir, lock=lock, lock_sha=lock_sha, strict=False)
 
-    # 2. Fresh Waraqa run with stripped git_sha / image_sha256 / width MUST fail strict load_prediction_rows!
-    fresh_jsonl = tmp_path / "fresh.jsonl"
-    base_row = {
-        "id": "train-00000-of-00001:0",
-        "dataset": "kitab_historicalbooks",
-        "dataset_commit_sha": lock["datasets"]["kitab_historicalbooks"]["commit_sha"],
-        "model_reader_sha256": "r" * 64,
-        "waraqa_version": "0.1.2",
-        "git_sha": "g" * 40,
-        "image_sha256": "0" * 64,
-        "width": 100,
-        "height": 100,
-        "route": "page",
-        "hyp": "x",
-    }
+    # 2. Complete 10-row fresh_run on kitab_historicalbooks: baseline PASSES; removing ANY single provenance or
+    #    geometry field (on normal OR error rows!) MUST trigger THAT exact validation failure (zero coverage masking)!
+    hb_sizes: dict[str, tuple[int, int]] = {}
+    hb_refs, hb_imgs = load_locked_metadata(
+        "kitab_historicalbooks", lock, include_image_hashes=True, out_sizes=hb_sizes
+    )
+    valid_rsha = "a" * 64
+    base_rows = [
+        {
+            "id": sid,
+            "dataset": "kitab_historicalbooks",
+            "dataset_commit_sha": lock["datasets"]["kitab_historicalbooks"]["commit_sha"],
+            "model_reader_sha256": valid_rsha,
+            "waraqa_version": "0.1.2",
+            "git_sha": "g" * 40,
+            "image_sha256": hb_imgs[sid],
+            "width": hb_sizes[sid][0],
+            "height": hb_sizes[sid][1],
+            "route": route_image(*hb_sizes[sid], force_mode="router"),
+            "hyp": "نص",
+        }
+        for sid in hb_refs
+    ]
     fresh_cfg = {
         "provenance_kind": "fresh_run",
-        "reader_sha256": "r" * 64,
+        "reader_sha256": valid_rsha,
         "waraqa_version": "0.1.2",
         "git_sha": "g" * 40,
         "force_mode": "router",
     }
-    for strip_key in ("git_sha", "waraqa_version", "image_sha256"):
-        row_copy = dict(base_row)
-        row_copy.pop(strip_key)
-        fresh_jsonl.write_text(json.dumps(row_copy) + "\n", encoding="utf-8")
-        with pytest.raises(ValueError, match=f"{strip_key}|invalid ID coverage"):
+    fresh_jsonl = tmp_path / "fresh.jsonl"
+    fresh_jsonl.write_text("\n".join(json.dumps(r) for r in base_rows) + "\n", encoding="utf-8")
+    loaded, errs, _ = load_prediction_rows(
+        fresh_jsonl, dataset_name="kitab_historicalbooks", lock=lock, strict=True, run_config=fresh_cfg
+    )
+    assert len(loaded) == 10 and errs == 0
+
+    for _mut_desc, mut_fn, err_pat in (
+        ("strip_git_sha", lambda r: r.pop("git_sha"), "git_sha mismatch"),
+        ("strip_waraqa_version", lambda r: r.pop("waraqa_version"), "waraqa_version mismatch"),
+        ("strip_image_sha256", lambda r: r.pop("image_sha256"), "invalid SHA-256"),
+        ("strip_width", lambda r: r.pop("width"), "missing integer width/height"),
+        ("wrong_width", lambda r: r.update(width=1), "dimensions"),
+        ("wrong_route", lambda r: r.update(route="line-split"), "mismatches canonical geometry"),
+        (
+            "error_row_missing_geometry",
+            lambda r: (r.update(hyp="<<ERROR boom>>", error="boom"), r.pop("width")),
+            "missing integer width/height",
+        ),
+        (
+            "error_row_wrong_route",
+            lambda r: r.update(hyp="<<ERROR boom>>", error="boom", route="line-split"),
+            "mismatches canonical geometry",
+        ),
+    ):
+        rows_copy = [dict(r) for r in base_rows]
+        mut_fn(rows_copy[0])
+        fresh_jsonl.write_text("\n".join(json.dumps(r) for r in rows_copy) + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match=err_pat):
             load_prediction_rows(
-                fresh_jsonl,
-                dataset_name="kitab_historicalbooks",
-                lock=lock,
-                strict=True,
-                run_config=fresh_cfg,
+                fresh_jsonl, dataset_name="kitab_historicalbooks", lock=lock, strict=True, run_config=fresh_cfg
             )
 
-    # 3. Pareto-only diagnostic model fails strict render_report CLI AND stamps BOTH MD & SVG under --allow-draft!
+    # 3. Uppercase pinned INT8 reader SHA-256 MUST still be excluded from default headline_models!
+    int8_dir = tmp_path / "waraqa_fp16_spoof"
+    int8_dir.mkdir()
+    upper_int8 = lock["waraqa_models"]["files"]["models/v1-int8.onnx"]["sha256"].upper()
+    int8_rows = [dict(r, model_reader_sha256=upper_int8) for r in base_rows]
+    (int8_dir / "kitab_historicalbooks.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in int8_rows) + "\n", encoding="utf-8"
+    )
+    (int8_dir / "run_config.json").write_text(
+        json.dumps(
+            {
+                "provenance_kind": "fresh_run",
+                "variant": "fp16",
+                "reader_sha256": upper_int8,
+                "waraqa_version": "0.1.2",
+                "git_sha": "g" * 40,
+                "git_dirty": False,
+                "force_mode": "router",
+                "status": "complete",
+                "lock_sha256": lock_sha,
+            }
+        ),
+        encoding="utf-8",
+    )
+    scores_int8_json = tmp_path / "scores_int8.json"
+    assert score_main([str(int8_dir), "--bootstrap", "0", "--json", str(scores_int8_json)]) == 0
+    s_int8 = json.loads(scores_int8_json.read_text(encoding="utf-8"))
+    assert "waraqa_fp16_spoof" not in s_int8["row_winners"]["headline_models"]
+
+    # 4. Unflagged slice with contamination_sha256=None MUST fail (no None==None bypass!), and n=0 slice keeps '*'!
+    scores_unfl = _make_clean_pub_scores(lock_sha)
+    scores_unfl["models"]["waraqa"]["sensitivity"]["kitab_historicalbooks"] = {
+        "unflagged_by_available_screens": {"samples": 0, "note": "0 items remaining"}
+    }
+    with pytest.raises(ValueError, match="contamination audit mismatch/missing"):
+        validate_scores_for_publication(scores_unfl, ["waraqa", "nuqta4b"], lock_sha=lock_sha, allow_draft=False)
+    scores_unfl["contamination_sha256"] = "b" * 64
+    md_hb = render_benchmarks_markdown(
+        scores_unfl,
+        lock=lock,
+        model_order=["waraqa", "nuqta4b"],
+        display_names={"waraqa": "Waraqa v1", "nuqta4b": "Nuqta-4B"},
+        contamination={"datasets": {"kitab_historicalbooks": {"total_items": 10, "has_unresolved_provenance": True}}},
+        contamination_sha="b" * 64,
+        lock_sha=lock_sha,
+    )
+    assert "Unflagged by avail. screens (n=0) *" in md_hb
+
+    # 5. Embedded verdict model & Pareto-only diagnostic model validated BEFORE writing ANY file (atomic prepare)!
     scores = _make_clean_pub_scores(lock_sha)
     scores["models"]["diag_m"] = json.loads(json.dumps(scores["models"]["waraqa"]))
     scores["models"]["diag_m"]["hyp_field"] = "hyp_noheaders"
     scores["models"]["diag_m"]["diagnostic_hyp_field"] = True
     scores_path = tmp_path / "scores.json"
     scores_path.write_text(json.dumps(scores), encoding="utf-8")
-    meta_path = tmp_path / "meta.json"
-    meta_path.write_text(
+
+    # Missing Pareto model MUST raise before writing Markdown!
+    meta_missing_pareto = tmp_path / "meta_missing.json"
+    meta_missing_pareto.write_text(
         json.dumps(
             {
                 "model_order": ["waraqa"],
-                "pareto_models": {
-                    "waraqa": {"label": "Waraqa v1"},
-                    "diag_m": {"label": "Diag"},
-                },
+                "pareto_models": {"waraqa": {"label": "Waraqa"}, "nonexistent": {"label": "Ghost"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_md_m = tmp_path / "out_missing.md"
+    out_svg_m = tmp_path / "out_missing.svg"
+    with pytest.raises(ValueError, match="missing from scores.json"):
+        render_main(
+            [
+                "--scores",
+                str(scores_path),
+                "--metadata",
+                str(meta_missing_pareto),
+                "--benchmarks-md",
+                str(out_md_m),
+                "--pareto-svg",
+                str(out_svg_m),
+                "--allow-draft",
+            ]
+        )
+    assert not out_md_m.exists() and not out_svg_m.exists()
+
+    # Embedded verdict model (diag_m as nuqta4b_key without --verdict-out) MUST stamp BOTH MD & Pareto SVG!
+    meta_embed = tmp_path / "meta_embed.json"
+    meta_embed.write_text(
+        json.dumps(
+            {
+                "model_order": ["waraqa"],
+                "waraqa_key": "waraqa",
+                "nuqta4b_key": "diag_m",
+                "pareto_models": {"waraqa": {"label": "Waraqa v1"}},
             }
         ),
         encoding="utf-8",
@@ -1006,7 +1147,7 @@ def test_strict_provenance_schema_fresh_and_archival_and_pareto_cli(tmp_path: Pa
                 "--scores",
                 str(scores_path),
                 "--metadata",
-                str(meta_path),
+                str(meta_embed),
                 "--benchmarks-md",
                 str(out_md),
                 "--pareto-svg",
@@ -1019,7 +1160,7 @@ def test_strict_provenance_schema_fresh_and_archival_and_pareto_cli(tmp_path: Pa
             "--scores",
             str(scores_path),
             "--metadata",
-            str(meta_path),
+            str(meta_embed),
             "--benchmarks-md",
             str(out_md),
             "--pareto-svg",

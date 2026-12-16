@@ -81,7 +81,6 @@ def publication_gate_failures(
     *,
     lock_sha: str | None = None,
     contamination_sha: str | None = None,
-    require_headline: bool = True,
 ) -> list[str]:
     """Return every publication-gate violation for ``scores`` and ``model_order`` (empty list = clean)."""
     failures: list[str] = []
@@ -129,14 +128,16 @@ def publication_gate_failures(
                 failures.append(f"model {m!r} was run on a dirty git working tree (git_dirty=true)")
             if prov.get("lock_matches") is not True:
                 failures.append(f"model {m!r} run_config lock_sha256 does not match scored lock")
-        if require_headline and m not in hl_models:
+        if m not in hl_models:
             failures.append(f"displayed model {m!r} excluded from row_winners.headline_models")
         for ds_sens in me.get("sensitivity", {}).values():
             if any(k.startswith("unflagged_") for k in ds_sens):
                 has_unflagged_slices = True
 
     scored_contam_sha = scores.get("contamination_sha256")
-    if (scored_contam_sha or has_unflagged_slices) and contamination_sha != scored_contam_sha:
+    if (scored_contam_sha or has_unflagged_slices) and (
+        not contamination_sha or not scored_contam_sha or contamination_sha.lower() != str(scored_contam_sha).lower()
+    ):
         failures.append(
             "contamination audit mismatch/missing: render requires --contamination matching scores.json "
             f"contamination_sha256={scored_contam_sha!r} (got {contamination_sha!r})"
@@ -518,7 +519,7 @@ def render_benchmarks_markdown(
                     marks += " †"
             if n_slice == 0:
                 note = first_v.get("note", "0 items")
-                row_cells = [f"`{ds_name}`", f"{slice_label} (n=0)"] + [
+                row_cells = [f"`{ds_name}`", f"{slice_label} (n=0){marks}"] + [
                     f"*{note}*" if i == 0 else "—" for i in range(len(model_order))
                 ]
             else:
@@ -637,7 +638,7 @@ def render_benchmarks_markdown(
         n_aud = int(
             contamination.get(
                 "audited_total_items",
-                sum(v["total_items"] for v in contamination.get("datasets", {}).values()),
+                sum(v.get("total_items", 0) for v in contamination.get("datasets", {}).values()),
             )
         )
         lines.extend(
@@ -845,15 +846,15 @@ def main(argv: list[str] | None = None) -> int:
     nuqta4b_hardware_label = meta.get("nuqta4b_hardware_label", "GPU")
     footprints: dict[str, dict[str, Any]] = meta.get("pareto_models", {})
 
-    # Validate EVERY model displayed across tables, verdicts, AND Pareto SVG BEFORE writing any file!
+    # Validate EVERY model across tables, embedded/standalone verdicts, and Pareto SVG before writing any file!
     all_displayed: list[str] = list(model_order)
-    if args.verdict_out is not None:
+    if args.verdict_out is not None or (args.benchmarks_md is not None and waraqa_key and nuqta4b_key):
         for vk in (waraqa_key, nuqta4b_key):
             if vk and vk not in all_displayed:
                 all_displayed.append(vk)
     if args.pareto_svg is not None:
         for pk in footprints:
-            if pk in scores["models"] and pk not in all_displayed:
+            if pk not in all_displayed:
                 all_displayed.append(pk)
 
     gate_failures = validate_scores_for_publication(
@@ -863,6 +864,9 @@ def main(argv: list[str] | None = None) -> int:
         contamination_sha=contamination_sha,
         allow_draft=args.allow_draft,
     )
+
+    # Prepare ALL requested outputs in memory FIRST so any validation/footprint/verdict error writes ZERO partial files!
+    prepared: list[tuple[Path, str]] = []
 
     if args.benchmarks_md is not None:
         md = render_benchmarks_markdown(
@@ -881,9 +885,7 @@ def main(argv: list[str] | None = None) -> int:
             extra_gate_failures=gate_failures,
             allow_draft=args.allow_draft,
         )
-        args.benchmarks_md.parent.mkdir(parents=True, exist_ok=True)
-        args.benchmarks_md.write_text(md, encoding="utf-8")
-        print(f"Saved {args.benchmarks_md}")
+        prepared.append((args.benchmarks_md, md))
 
     if args.verdict_out is not None:
         if not waraqa_key or not nuqta4b_key:
@@ -899,9 +901,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         if gate_failures and not verdict.startswith("**[DRAFT / UNVERIFIED]**"):
             verdict = f"**[DRAFT / UNVERIFIED]** {verdict}"
-        args.verdict_out.parent.mkdir(parents=True, exist_ok=True)
-        args.verdict_out.write_text(verdict + "\n", encoding="utf-8")
-        print(f"Saved {args.verdict_out}")
+        prepared.append((args.verdict_out, verdict + "\n"))
 
     if args.pareto_svg is not None:
         pts_printed, pts_all13 = [], []
@@ -910,7 +910,7 @@ def main(argv: list[str] | None = None) -> int:
         n_all13_vals: list[int] = []
         for mkey, spec in footprints.items():
             if mkey not in scores["models"]:
-                continue
+                raise ValueError(f"Pareto plot model {mkey!r} missing from scores.json")
             mentry = scores["models"][mkey]
             ks = mentry["kitab_summary"]
             is_cloud = bool(spec.get("cloud"))
@@ -956,9 +956,12 @@ def main(argv: list[str] | None = None) -> int:
             n_all13=n_all13_vals[0] if len(set(n_all13_vals)) == 1 else None,
             draft_banner=banner,
         )
-        args.pareto_svg.parent.mkdir(parents=True, exist_ok=True)
-        args.pareto_svg.write_text(svg, encoding="utf-8")
-        print(f"Saved {args.pareto_svg}")
+        prepared.append((args.pareto_svg, svg))
+
+    for out_path, content in prepared:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(content, encoding="utf-8")
+        print(f"Saved {out_path}")
     return 0
 
 
