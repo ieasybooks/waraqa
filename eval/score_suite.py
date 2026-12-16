@@ -1,43 +1,62 @@
-"""Unified, acceptance-tested benchmark scorer with paired cluster bootstrap CIs.
+"""Unified, acceptance-tested benchmark scorer with paired cluster bootstrap CIs & Holm correction.
 
 Reuses vendored, byte-for-byte unchanged ``eval/vendor/kitab_official.py`` and
 ``eval/vendor/nuqta_score.py`` for all official KITAB-Bench and Misraj-DocOCR / Baseer metrics.
 
 Additional diagnostic metrics (all strictly NFC, never NFKC):
-  - Symmetric plain-text CER (strips HTML/Markdown/<img>/bare ``image here`` while keeping table cells)
-  - Order-insensitive token-multiset F1 (separating OCR accuracy from reading-order shifts)
-  - Strict CER (NFC) and Exact-Letter CER (NFC with explicit vocalization inventory removed)
-  - Legacy Base CER (``waraqa.alphabet.base_text``, diagnostic continuity only)
-  - Aligned Tashkeel F1, conditional DER, and invented-mark rate on unvocalized base letters
-  - Directional Arabic confusion rates (ي/ى, ة/ه, hamza-alef -> bare alef) per 1,000 eligible chars
-  - 10,000-replicate paired cluster / stratified bootstrap 95% CIs of model differences (seed=0)
-  - Sensitivity slices: ``never_seen`` (via ``eval/dev_ids.json``) and contamination-clean slices
+  - Symmetric plain-text Exact-Letter CER (strips HTML/Markdown/<img>/bare ``image here`` while
+    keeping table cells) + Order-insensitive token-multiset F1
+  - Exact paired cluster bootstrap for CER, TEDS, chrF2, MARS, and KITAB macro averages (10,000
+    replicates, seed=0) with minimum-cluster guard (k >= 20) and Holm-Bonferroni correction across
+    headline row-winner bolding decisions
+  - Strict validation against ``eval/datasets.lock.json`` (dataset provenance, image SHA-256,
+    reference integrity, 400-row KHATT-paragraph rejection, per-model ``--hyp-field`` without
+    silent fallback, refusal/error accounting + matched successful-only subsets)
+  - Optional Tashkeel F1/DER & directional letter confusions (Arabic-letter eligibility denominator;
+    enabled ONLY on explicitly marked print-verified vocalized sets, never on Al-Ghayah-50)
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import html as html_lib
 import json
 import math
 import re
 import statistics
+import sys
 import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-from Levenshtein import distance as lev
-from Levenshtein import editops
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-from eval.run_waraqa import DATASET_GROUPS, DEFAULT_LOCK_PATH, load_lock, load_locked_references
-from eval.vendor import kitab_official, nuqta_score
-from waraqa.alphabet import base_text
+import numpy as np  # noqa: E402
+from Levenshtein import distance as lev  # noqa: E402
+from Levenshtein import editops  # noqa: E402
+from sacrebleu.metrics.chrf import CHRF  # noqa: E402
+
+from eval.run_waraqa import (  # noqa: E402
+    DATASET_GROUPS,
+    DEFAULT_LOCK_PATH,
+    atomic_write_json,
+    iter_jsonl_strict,
+    load_lock,
+    load_locked_metadata,
+    sha256_file,
+)
+from eval.vendor import kitab_official, nuqta_score  # noqa: E402
+from waraqa.alphabet import ARABIC_LETTER_RE, base_text  # noqa: E402
 
 EVAL_DIR = Path(__file__).resolve().parent
 VENDOR_DIR = EVAL_DIR / "vendor"
 DEFAULT_DEV_IDS_PATH = EVAL_DIR / "dev_ids.json"
+
+MIN_CLUSTERS_FOR_CI = 20
 
 PINNED_VENDOR_SHA256: dict[str, str] = {
     "kitab_official.py": "0b8b3bc815b3484a90fdb62538e44ec6ba2bd8d6084919afbb3fadb8545de05d",
@@ -45,26 +64,33 @@ PINNED_VENDOR_SHA256: dict[str, str] = {
     "nuqta_excluded_ids.json": "ffdfa55a63736db30f2d4f153935755630ffdc89e82e7a29e44342b330043698",
 }
 
+REFUSAL_FINISH_REASONS = frozenset(
+    {"SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "CONTENT_FILTER"}
+)
+
 # Explicit Arabic vocalization inventory (8 core harakat + dagger alef) — NEVER NFKC.
 VOCALIZATION_MARKS = frozenset(
     {
-        "\u064b",  # fathatan
-        "\u064c",  # dammatan
-        "\u064d",  # kasratan
-        "\u064e",  # fatha
-        "\u064f",  # damma
-        "\u0650",  # kasra
-        "\u0651",  # shadda
-        "\u0652",  # sukun
-        "\u0670",  # superscript (dagger) alef
+        "\u064b",
+        "\u064c",
+        "\u064d",
+        "\u064e",
+        "\u064f",
+        "\u0650",
+        "\u0651",
+        "\u0652",
+        "\u0670",
     }
 )
 VOCALIZATION_RE = re.compile(r"[\u064B-\u0652\u0670]")
 TATWEEL = "\u0640"
 
-# Symmetric plain-text normalizer regexes (strips markup/placeholders while keeping table cells).
+# Symmetric plain-text normalizer regexes (self-closing img handled BEFORE paired img so real text is never eaten).
 _MD_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
-_HTML_IMG = re.compile(r"<img\b[^>]*>.*?</img>|<image\b[^>]*>.*?</image>|<img\b[^>]*/?>|<image>", re.I | re.S)
+_MD_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_HTML_IMG_SELF = re.compile(r"<(?:img|image)\b[^>]*/>|<image>", re.I)
+_HTML_IMG_PAIRED = re.compile(r"<(img|image)\b[^>]*>.*?</\1>", re.I | re.S)
+_HTML_IMG_OPEN = re.compile(r"<(?:img|image)\b[^>]*>", re.I)
 _BARE_IMAGE_HERE = re.compile(r"(?im)^\s*(?:\[?\s*image\s+here\s*\]?)\s*$")
 _CODE_FENCE = re.compile(r"```[a-zA-Z0-9_-]*")
 _HTML_TAG = re.compile(r"</?[a-zA-Z][a-zA-Z0-9_:-]*\b[^>]*/?>")
@@ -74,6 +100,7 @@ _MD_HEADING = re.compile(r"^[ \t]*#{1,6}[ \t]+", re.M)
 _MD_QUOTE = re.compile(r"^[ \t]*>[ \t]?", re.M)
 _MD_LIST_BULLET = re.compile(r"^[ \t]*[-*+][ \t]+", re.M)
 _MD_EMPH = re.compile(r"(\*\*|__|\*|_|~~|`)")
+_MD_ESCAPED = re.compile(r"\\([\\`*_\[\]<>|#.+\-=()])")
 
 
 def verify_vendor_digests() -> None:
@@ -85,6 +112,17 @@ def verify_vendor_digests() -> None:
         actual = hashlib.sha256(path.read_bytes()).hexdigest()
         if actual != expected:
             raise RuntimeError(f"vendored file {name} modified: expected {expected}, got {actual}")
+
+
+def sanitize_json(obj: Any) -> Any:
+    """Recursively strip private ``_`` keys and replace non-finite floats (NaN/Inf) with ``None``."""
+    if isinstance(obj, dict):
+        return {k: sanitize_json(v) for k, v in obj.items() if not k.startswith("_")}
+    if isinstance(obj, list):
+        return [sanitize_json(x) for x in obj]
+    if isinstance(obj, float) and not math.isfinite(obj):
+        return None
+    return obj
 
 
 # --------------------------------------------------------------------------- NFC & symmetric normalizers
@@ -104,16 +142,22 @@ def strip_markup_keep_cells(text: str) -> str:
     """Symmetric plain-text extractor for mixed documents: drops markup & image placeholders, KEEPS table cell text."""
     s = unicodedata.normalize("NFC", text or "")
     s = _CODE_FENCE.sub(" ", s)
-    s = _HTML_IMG.sub(" ", s)
+    # Strip self-closing image tags BEFORE paired tags so `<img src="a"/> text <img>b</img>` keeps `text`!
+    s = _HTML_IMG_SELF.sub(" ", s)
+    s = _HTML_IMG_PAIRED.sub(" ", s)
+    s = _HTML_IMG_OPEN.sub(" ", s)
     s = _MD_IMAGE.sub(" ", s)
+    s = _MD_LINK.sub(r"\1", s)
     s = _BARE_IMAGE_HERE.sub(" ", s)
     s = _PIPE_SEP_LINE.sub(" ", s)
     s = _HR_LINE.sub(" ", s)
     s = _HTML_TAG.sub(" ", s)
+    s = html_lib.unescape(s)
     s = _MD_HEADING.sub("", s)
     s = _MD_QUOTE.sub("", s)
     s = _MD_LIST_BULLET.sub("", s)
     s = _MD_EMPH.sub("", s)
+    s = _MD_ESCAPED.sub(r"\1", s)
     s = s.replace("|", " ")
     return " ".join(s.split())
 
@@ -149,38 +193,34 @@ def _base_and_marks(text: str) -> tuple[str, list[str]]:
         else:
             bases.append(ch)
             marks.append("")
-    # Normalize each mark cluster canonically via NFC.
     norm_marks = [unicodedata.normalize("NFC", m) for m in marks]
     return "".join(bases), norm_marks
 
 
 def tashkeel_and_confusion_metrics(refs: list[str], hyps: list[str]) -> dict[str, Any]:
-    """Compute aligned Tashkeel F1, conditional DER, invented-mark rate, and directional letter confusions."""
-    matched_bases = 0
-    total_ref_bases = 0
+    """Compute aligned Tashkeel F1, conditional DER, Arabic-letter invented-mark rate, and directional confusions."""
+    matched_bases = total_ref_bases = 0
+    matched_arabic = total_ref_arabic = 0
 
     tp = fp = fn = 0
-    ref_vocalized = 0
-    cond_errors = 0
-    ref_unvocalized = 0
-    invented_marks = 0
+    ref_vocalized = cond_errors = 0
+    ref_unvocalized_arabic = invented_marks_arabic = 0
 
-    # Directional confusion tallies over aligned base characters.
-    elig = Counter()
-    conf = Counter()
+    elig: Counter[str] = Counter()
+    conf: Counter[str] = Counter()
 
     for r_raw, h_raw in zip(refs, hyps):
         rb, rm = _base_and_marks(r_raw)
         hb, hm = _base_and_marks(h_raw)
         total_ref_bases += len(rb)
         for ch in rb:
+            if ARABIC_LETTER_RE.fullmatch(ch):
+                total_ref_arabic += 1
             if ch in ("ي", "ى", "ة", "ه", "أ", "إ", "آ"):
                 elig[ch] += 1
 
         ops = editops(rb, hb)
-        # Walk aligned positions (exact matches & 1-to-1 substitutions).
-        r_idx = h_idx = 0
-        op_i = 0
+        r_idx = h_idx = op_i = 0
         while r_idx < len(rb) and h_idx < len(hb):
             if op_i < len(ops) and ops[op_i][1] == r_idx and ops[op_i][2] == h_idx:
                 tag, _, _ = ops[op_i]
@@ -207,6 +247,9 @@ def tashkeel_and_confusion_metrics(refs: list[str], hyps: list[str]) -> dict[str
 
             # Exact base-character match at (r_idx, h_idx).
             matched_bases += 1
+            is_arabic = bool(ARABIC_LETTER_RE.fullmatch(rb[r_idx]))
+            if is_arabic:
+                matched_arabic += 1
             r_mark = rm[r_idx]
             h_mark = hm[h_idx]
             if r_mark:
@@ -218,10 +261,10 @@ def tashkeel_and_confusion_metrics(refs: list[str], hyps: list[str]) -> dict[str
                     fn += 1
                     if h_mark:
                         fp += 1
-            else:
-                ref_unvocalized += 1
+            elif is_arabic:
+                ref_unvocalized_arabic += 1
                 if h_mark:
-                    invented_marks += 1
+                    invented_marks_arabic += 1
                     fp += 1
             r_idx += 1
             h_idx += 1
@@ -234,7 +277,7 @@ def tashkeel_and_confusion_metrics(refs: list[str], hyps: list[str]) -> dict[str
         else (0.0 if (tp + fp + fn) > 0 else float("nan"))
     )
     cond_der = cond_errors / ref_vocalized if ref_vocalized > 0 else float("nan")
-    inv_rate = invented_marks / ref_unvocalized if ref_unvocalized > 0 else float("nan")
+    inv_rate = invented_marks_arabic / ref_unvocalized_arabic if ref_unvocalized_arabic > 0 else float("nan")
     hamza_elig = elig["أ"] + elig["إ"] + elig["آ"]
 
     def _per_k(num: int, den: int) -> float:
@@ -242,8 +285,9 @@ def tashkeel_and_confusion_metrics(refs: list[str], hyps: list[str]) -> dict[str
 
     return {
         "alignment_coverage": matched_bases / max(1, total_ref_bases),
+        "arabic_letter_alignment_coverage": matched_arabic / max(1, total_ref_arabic),
         "ref_vocalized_bases": ref_vocalized,
-        "ref_unvocalized_bases": ref_unvocalized,
+        "ref_unvocalized_arabic_letters": ref_unvocalized_arabic,
         "tashkeel_precision": prec,
         "tashkeel_recall": rec,
         "tashkeel_f1": f1,
@@ -275,64 +319,147 @@ def load_prediction_rows(
     data_dir: Path | None = None,
     hyp_field: str = "hyp",
     strict: bool = True,
-) -> tuple[list[dict[str, Any]], int]:
-    """Load prediction JSONL, validate exact ID coverage & ref integrity, and score failures as empty ``""``.
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Load prediction JSONL strictly on ``\\n``, validate provenance, and score failures as ``""``.
 
-    Returns ``(rows, n_errors)`` where every row has ``{"id", "ref", "hyp", "is_error"}`` in canonical order.
+    Returns ``(rows, n_errors, n_refusals)``. Never silently falls back when ``hyp_field`` is missing.
     """
     raw_by_id: dict[str, dict[str, Any]] = {}
     ordered_ids: list[str] = []
-    for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-        if not line.strip():
-            continue
-        rec = json.loads(line)
+    for rec in iter_jsonl_strict(path):
         sid = str(rec["id"])
         if sid in raw_by_id:
-            raise ValueError(f"{path}:{line_no}: duplicate prediction id {sid!r}")
+            raise ValueError(f"{path}: duplicate prediction id {sid!r}")
+        # Always forbid obsolete old-split rows in kitab_khattparagraph even under --allow-partial!
+        if dataset_name == "kitab_khattparagraph" and sid.startswith("old-"):
+            raise ValueError(f"{path}: obsolete 'old-' split row {sid!r} is forbidden in kitab_khattparagraph")
+        if (
+            dataset_name is not None
+            and "dataset" in rec
+            and rec["dataset"] is not None
+            and rec["dataset"] != dataset_name
+        ):
+            raise ValueError(f"{path}: row {sid!r} declares dataset={rec['dataset']!r} != {dataset_name!r}")
         raw_by_id[sid] = rec
         ordered_ids.append(sid)
 
+    if dataset_name == "kitab_khattparagraph" and len(raw_by_id) > 200:
+        raise ValueError(f"{path}: kitab_khattparagraph has {len(raw_by_id)} rows (> 200 train-only limit)")
+
     canonical_refs: dict[str, str] | None = None
-    if strict and dataset_name is not None and lock is not None and dataset_name in lock.get("datasets", {}):
-        canonical_refs = load_locked_references(dataset_name, lock, data_dir=data_dir)
+    canonical_img_hashes: dict[str, str] | None = None
+    has_any_img_hash = any("image_sha256" in r and r["image_sha256"] for r in raw_by_id.values())
+    if dataset_name is not None and lock is not None and dataset_name in lock.get("datasets", {}):
+        canonical_refs, canonical_img_hashes = load_locked_metadata(
+            dataset_name,
+            lock,
+            data_dir=data_dir,
+            include_image_hashes=has_any_img_hash,
+        )
         expected_ids = set(canonical_refs.keys())
         got_ids = set(raw_by_id.keys())
         missing = sorted(expected_ids - got_ids)
         extra = sorted(got_ids - expected_ids)
-        if missing or extra:
+        if extra:
             raise ValueError(
-                f"{path} ({dataset_name}): invalid ID coverage — missing={len(missing)} "
-                f"(e.g. {missing[:5]}), extra={len(extra)} (e.g. {extra[:5]})"
+                f"{path} ({dataset_name}): unknown/extra IDs not in locked dataset — "
+                f"extra={len(extra)} (e.g. {extra[:5]})"
             )
-        ordered_ids = list(canonical_refs.keys())
+        if strict and missing:
+            raise ValueError(
+                f"{path} ({dataset_name}): invalid ID coverage — missing={len(missing)} (e.g. {missing[:5]})"
+            )
+        ordered_ids = [sid for sid in canonical_refs if sid in raw_by_id]
 
     rows: list[dict[str, Any]] = []
     n_errors = 0
+    n_refusals = 0
     for sid in ordered_ids:
         rec = raw_by_id[sid]
         if canonical_refs is not None:
             ref = canonical_refs[sid]
             if "ref" in rec and rec["ref"] is not None and rec["ref"] != ref:
                 raise ValueError(f"{path} ({dataset_name}): reference text mismatch for id {sid!r}")
+            # If the JSONL omits raw refs, require either matching image_sha256 OR matching dataset binding!
+            if (
+                ("ref" not in rec or rec["ref"] is None)
+                and not rec.get("image_sha256")
+                and rec.get("dataset") != dataset_name
+            ):
+                raise ValueError(
+                    f"{path} ({dataset_name}): reference-free row {sid!r} lacks both 'image_sha256' and "
+                    "matching 'dataset' binding (prevents cross-dataset file substitution)"
+                )
         else:
             ref = rec["ref"]
 
-        raw_hyp = rec.get(hyp_field)
-        if raw_hyp is None and hyp_field != "hyp":
-            raw_hyp = rec.get("hyp", "")
-        raw_hyp_str = str(raw_hyp or "")
-        is_err = raw_hyp_str.startswith("<<ERROR") or bool(rec.get("error"))
-        if is_err:
+        if canonical_img_hashes and rec.get("image_sha256") and rec["image_sha256"] != canonical_img_hashes[sid]:
+            raise ValueError(
+                f"{path} ({dataset_name}): image_sha256 mismatch for {sid!r} "
+                f"({rec['image_sha256']} != {canonical_img_hashes[sid]})"
+            )
+
+        # Detect explicit errors / safety refusals BEFORE requiring alternate serialization fields.
+        base_hyp = str(rec.get("hyp") or "")
+        finish_reason = str(rec.get("finish_reason") or "").upper()
+        has_err_flag = base_hyp.startswith("<<ERROR") or bool(rec.get("error"))
+        is_refusal = finish_reason in REFUSAL_FINISH_REASONS and not base_hyp.strip()
+
+        if base_hyp.startswith("<<ERROR"):
             n_errors += 1
-            hyp = ""
-        else:
-            hyp = raw_hyp_str
+            rows.append({"id": sid, "ref": ref, "hyp": "", "is_error": True, "is_refusal": False})
+            continue
+        if is_refusal:
+            n_errors += 1
+            n_refusals += 1
+            rows.append({"id": sid, "ref": ref, "hyp": "", "is_error": True, "is_refusal": True})
+            continue
 
-        rows.append({"id": sid, "ref": ref, "hyp": hyp, "is_error": is_err})
-    return rows, n_errors
+        # Require requested hyp_field explicitly — NEVER silently fall back to 'hyp'!
+        if hyp_field not in rec or rec[hyp_field] is None:
+            raise KeyError(
+                f"{path}: requested --hyp-field {hyp_field!r} missing on non-error row {sid!r} "
+                f"(available keys: {sorted(rec.keys())})"
+            )
+        hyp_val = str(rec[hyp_field])
+        if has_err_flag and not hyp_val.strip():
+            n_errors += 1
+            rows.append({"id": sid, "ref": ref, "hyp": "", "is_error": True, "is_refusal": False})
+            continue
+        # Preserve usable partial outputs intact (never overwrite non-empty partial hyp with '').
+        rows.append({"id": sid, "ref": ref, "hyp": hyp_val, "is_error": False, "is_refusal": False})
+
+    return rows, n_errors, n_refusals
 
 
-# --------------------------------------------------------------------------- per-dataset scoring
+# --------------------------------------------------------------------------- per-dataset scoring & chrF stats
+_CHRF_METRIC = CHRF(char_order=6, word_order=0, beta=2, eps_smoothing=False)
+
+
+def _chrf_per_page_stats(refs: list[str], hyps: list[str]) -> np.ndarray:
+    """Return exact per-page sacrebleu CHRF 18-int stats array of shape ``(n, 18)``."""
+    raw = _CHRF_METRIC._extract_corpus_statistics(hyps, [refs])
+    return np.asarray(raw, dtype=np.int64)
+
+
+def _chrf_from_summed_stats(stats_arr: np.ndarray, beta: float = 2.0) -> np.ndarray:
+    """Exact vectorized equivalent of ``sacrebleu.metrics.chrf.CHRF._compute_f_score`` (eps_smoothing=False)."""
+    # stats_arr shape: (..., 18) -> reshape to (..., 6, 3) = [n_hyp, n_ref, n_match]
+    s = stats_arr.reshape(*stats_arr.shape[:-1], 6, 3)
+    n_hyp = s[..., 0].astype(np.float64)
+    n_ref = s[..., 1].astype(np.float64)
+    n_match = s[..., 2].astype(np.float64)
+    active = (n_hyp > 0) & (n_ref > 0)
+    eff_order = active.sum(axis=-1)
+    prec = np.where(active, n_match / np.maximum(1.0, n_hyp), 0.0).sum(axis=-1)
+    rec = np.where(active, n_match / np.maximum(1.0, n_ref), 0.0).sum(axis=-1)
+    avg_p = np.where(eff_order > 0, prec / np.maximum(1, eff_order), 0.0)
+    avg_r = np.where(eff_order > 0, rec / np.maximum(1, eff_order), 0.0)
+    b2 = beta * beta
+    denom = b2 * avg_p + avg_r
+    return np.where(denom > 0, 100.0 * (1.0 + b2) * avg_p * avg_r / np.maximum(1e-18, denom), 0.0)
+
+
 def _cer_stats(pairs: list[tuple[str, str]]) -> dict[str, Any]:
     eds: list[int] = []
     ref_lens: list[int] = []
@@ -364,6 +491,7 @@ def score_dataset_rows(
     teds_jobs: int = 1,
     with_teds: bool = True,
     n_errors: int = 0,
+    n_refusals: int = 0,
     include_tashkeel: bool = False,
 ) -> dict[str, Any]:
     """Score one dataset using vendored official KITAB/Misraj recipes plus NFC & symmetric diagnostics."""
@@ -378,21 +506,15 @@ def score_dataset_rows(
     refs_raw = [r["ref"] for r in rows]
     hyps_raw = [r["hyp"] for r in rows]
 
-    # NFC Strict, Exact-Letter, and Legacy Base CER
-    strict_stats = _cer_stats([(normalize_strict_nfc(r), normalize_strict_nfc(h)) for r, h in zip(refs_raw, hyps_raw)])
-    exact_letter_stats = _cer_stats(
-        [(normalize_exact_letter(r), normalize_exact_letter(h)) for r, h in zip(refs_raw, hyps_raw)]
-    )
-    base_stats = _cer_stats([(base_text(r), base_text(h)) for r, h in zip(refs_raw, hyps_raw)])
-
     out: dict[str, Any] = {
         "recipe": recipe,
         "samples": len(rows),
         "errors": n_errors,
+        "refusals": n_refusals,
         "error_rate": n_errors / max(1, len(rows)),
+        "refusal_rate": n_refusals / max(1, len(rows)),
         "runaways": official["runaways"],
         "runaway_rate": official["runaways"] / max(1, len(rows)),
-        # Official KITAB / Misraj headline numbers (unchanged from vendored nuqta_score.py)
         "cer": official["cer"],
         "wer": official["wer"],
         "bleu": official["bleu"],
@@ -404,22 +526,37 @@ def score_dataset_rows(
         "ref_chars": official["ref_chars"],
         "hyp_chars": official["hyp_chars"],
         "ref_words": official["ref_words"],
-        # NFC & Base diagnostics
-        "strict_nfc_cer": strict_stats["cer"],
-        "exact_letter_cer": exact_letter_stats["cer"],
-        "legacy_base_cer": base_stats["cer"],
-        # Internal per-item arrays for paired bootstrap (stripped before saving JSON)
         "_ids": official["_ids"],
+        "_is_error": [bool(r.get("is_error")) for r in rows],
         "_refs_norm_cluster": [" ".join(r.split()) for r in refs_raw],
         "_eds": official["_eds"],
         "_ref_lens": official["_ref_lens"],
-        "_exact_eds": exact_letter_stats["_eds"],
-        "_exact_ref_lens": exact_letter_stats["_ref_lens"],
-        "_base_eds": base_stats["_eds"],
-        "_base_ref_lens": base_stats["_ref_lens"],
     }
 
-    if recipe == "misraj":
+    if recipe == "kitab":
+        strict_stats = _cer_stats(
+            [(normalize_strict_nfc(r), normalize_strict_nfc(h)) for r, h in zip(refs_raw, hyps_raw)]
+        )
+        exact_stats = _cer_stats(
+            [(normalize_exact_letter(r), normalize_exact_letter(h)) for r, h in zip(refs_raw, hyps_raw)]
+        )
+        base_stats = _cer_stats([(base_text(r), base_text(h)) for r, h in zip(refs_raw, hyps_raw)])
+        out["strict_nfc_cer"] = strict_stats["cer"]
+        out["exact_letter_cer"] = exact_stats["cer"]
+        out["legacy_base_cer"] = base_stats["cer"]
+        out["_exact_eds"] = exact_stats["_eds"]
+        out["_exact_ref_lens"] = exact_stats["_ref_lens"]
+        out["_base_eds"] = base_stats["_eds"]
+        out["_base_ref_lens"] = base_stats["_ref_lens"]
+    else:
+        # Track 2 (misraj): compute Baseer standardized chrF per-page stats for exact MARS bootstrap!
+        std_refs, std_hyps = [], []
+        for r, h in zip(refs_raw, hyps_raw):
+            rt, _ = nuqta_score.baseer_standardize(r)
+            ht, _ = nuqta_score.baseer_standardize(h)
+            std_refs.append(kitab_official.preprocess_arabic_text(rt).strip())
+            std_hyps.append(kitab_official.preprocess_arabic_text(ht).strip())
+        out["_chrf_stats"] = _chrf_per_page_stats(std_refs, std_hyps)
         out["gt_tables"] = official["gt_tables"]
         out["pred_tables"] = official["pred_tables"]
         if with_teds:
@@ -429,7 +566,7 @@ def score_dataset_rows(
             out["mars_chrf3"] = official["mars_chrf3"]
             out["_teds"] = official["_teds"]
 
-        # Symmetric plain-text common metric (keeps table cells, drops markup/<img>/bare 'image here')
+        # Symmetric plain-text common metrics (headline = exact_letter_cer; kitab_cer kept as diagnostic)
         plain_refs_exact = [normalize_exact_letter(strip_markup_keep_cells(r)) for r in refs_raw]
         plain_hyps_exact = [normalize_exact_letter(strip_markup_keep_cells(h)) for h in hyps_raw]
         plain_exact = _cer_stats(list(zip(plain_refs_exact, plain_hyps_exact)))
@@ -445,7 +582,8 @@ def score_dataset_rows(
             "kitab_cer": plain_kitab["cer"],
             "kitab_page_median": plain_kitab["cer_page_median"],
             "kitab_page_p90": plain_kitab["cer_page_p90"],
-            "token_multiset_f1": token_multiset_f1(plain_refs_kitab, plain_hyps_kitab),
+            "token_multiset_f1": token_multiset_f1(plain_refs_exact, plain_hyps_exact),
+            "token_multiset_f1_kitab": token_multiset_f1(plain_refs_kitab, plain_hyps_kitab),
         }
         out["_plain_exact_eds"] = plain_exact["_eds"]
         out["_plain_exact_ref_lens"] = plain_exact["_ref_lens"]
@@ -455,30 +593,11 @@ def score_dataset_rows(
     if include_tashkeel:
         out["tashkeel_and_confusions"] = tashkeel_and_confusion_metrics(refs_raw, hyps_raw)
 
-    # If any rows failed/refused, also compute successful-only diagnostic.
-    if n_errors > 0:
-        ok_rows = [r for r in rows if not r["is_error"]]
-        if ok_rows:
-            ok_score = score_dataset_rows(
-                ok_rows,
-                recipe=recipe,
-                teds_jobs=teds_jobs,
-                with_teds=with_teds,
-                n_errors=0,
-                include_tashkeel=False,
-            )
-            out["successful_only"] = {
-                "samples": len(ok_rows),
-                "cer": ok_score["cer"],
-                "exact_letter_cer": ok_score["exact_letter_cer"],
-                **({"teds": ok_score["teds"], "mars": ok_score["mars"]} if recipe == "misraj" and with_teds else {}),
-            }
-
     return out
 
 
 # --------------------------------------------------------------------------- KITAB macro summaries
-def summarize_kitab_groups(per_dataset: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def summarize_kitab_groups(per_dataset: dict[str, dict[str, Any]], lock: dict[str, Any]) -> dict[str, Any]:
     """Compute official All-13 KITAB macro (2-dp rounded & 3-dp unrounded) plus Printed-5 and OOS-8 subgroups."""
     summary: dict[str, Any] = {}
     for group_name, members in (
@@ -491,9 +610,13 @@ def summarize_kitab_groups(per_dataset: dict[str, dict[str, Any]]) -> dict[str, 
             cers = [per_dataset[m]["cer"] for m in present]
             wers = [per_dataset[m]["wer"] for m in present]
             chrfs = [per_dataset[m]["chrf"] for m in present]
+            expected_items = sum(lock["datasets"][m]["row_count"] for m in present)
+            actual_items = sum(per_dataset[m]["samples"] for m in present)
             summary[group_name] = {
                 "subsets": len(present),
-                "items": sum(per_dataset[m]["samples"] for m in present),
+                "items": actual_items,
+                "expected_items": expected_items,
+                "complete": actual_items == expected_items,
                 "cer_official_2dp": statistics.fmean(round(c, 2) for c in cers),
                 "cer_unrounded": statistics.fmean(cers),
                 "wer_official_2dp": statistics.fmean(round(w, 2) for w in wers),
@@ -505,12 +628,19 @@ def summarize_kitab_groups(per_dataset: dict[str, dict[str, Any]]) -> dict[str, 
 
 
 # --------------------------------------------------------------------------- Paired cluster & stratified bootstrap CIs
-def _percentile_ci(samples: np.ndarray | list[float]) -> tuple[float, float]:
+def _percentile_ci(samples: np.ndarray) -> tuple[float, float]:
     xs = np.sort(np.asarray(samples, dtype=np.float64))
     n = len(xs)
     lo = float(xs[int(0.025 * n)])
     hi = float(xs[min(n - 1, int(0.975 * n) - 1)])
     return lo, hi
+
+
+def _two_sided_boot_p(diffs: np.ndarray) -> float:
+    n = len(diffs)
+    le0 = int(np.sum(diffs <= 0.0))
+    ge0 = int(np.sum(diffs >= 0.0))
+    return float(min(1.0, (1.0 + 2.0 * min(le0, ge0)) / (n + 1.0)))
 
 
 def _build_clusters(
@@ -523,7 +653,6 @@ def _build_clusters(
     for idx, (sid, fallback_key) in enumerate(zip(ids, default_cluster_keys)):
         key = cluster_map[sid] if cluster_map and sid in cluster_map else fallback_key
         groups[key].append(idx)
-    # Deterministic cluster ordering by first canonical ID in each cluster.
     ordered_keys = sorted(groups.keys(), key=lambda k: min(ids[i] for i in groups[k]))
     return [groups[k] for k in ordered_keys]
 
@@ -552,69 +681,99 @@ def _bootstrap_ratio_diffs(
     return out
 
 
+def _finalize_diff_result(
+    *,
+    metric: str,
+    pt_a: float,
+    pt_b: float,
+    diffs: np.ndarray,
+    higher_is_better: bool,
+    n_items: int,
+    n_clusters: int,
+    n_replicates: int,
+    seed: int,
+    min_clusters: int = MIN_CLUSTERS_FOR_CI,
+) -> dict[str, Any]:
+    lo, hi = _percentile_ci(diffs)
+    p_val = _two_sided_boot_p(diffs)
+    reliable = n_clusters >= min_clusters
+    if not reliable:
+        sig = False
+        winner = "underpowered"
+    else:
+        sig = lo > 0.0 or hi < 0.0
+        if not sig:
+            winner = "tie"
+        elif higher_is_better:
+            winner = "A" if lo > 0.0 else "B"
+        else:
+            winner = "A" if hi < 0.0 else "B"
+    return {
+        "metric": metric,
+        "higher_is_better": higher_is_better,
+        "point_a": pt_a,
+        "point_b": pt_b,
+        "diff_a_minus_b": pt_a - pt_b,
+        "ci95": [lo, hi],
+        "p_value": p_val,
+        "ci_reliable": reliable,
+        "significant": sig,
+        "winner": winner,
+        "n_items": n_items,
+        "n_clusters": n_clusters,
+        "min_clusters_required": min_clusters,
+        "n_replicates": n_replicates,
+        "seed": seed,
+    }
+
+
 def paired_bootstrap_cer_diff(
     score_a: dict[str, Any],
     score_b: dict[str, Any],
     *,
     eds_key: str = "_eds",
     ref_len_key: str = "_ref_lens",
+    metric_name: str = "cer",
     cluster_map: dict[str, str] | None = None,
     n_replicates: int = 10_000,
     seed: int = 0,
+    min_clusters: int = MIN_CLUSTERS_FOR_CI,
 ) -> dict[str, Any]:
     """Paired cluster bootstrap CI for ``Δ CER = CER(A) - CER(B)`` (negative favors A)."""
     ids_a, ids_b = score_a["_ids"], score_b["_ids"]
-    if ids_a != ids_b:
-        if set(ids_a) != set(ids_b):
-            raise ValueError("paired bootstrap requires identical ID sets for model A and model B")
-        idx_a = {sid: i for i, sid in enumerate(ids_a)}
-        idx_b = {sid: i for i, sid in enumerate(ids_b)}
-        ids = sorted(ids_a)
-        eds_a = [score_a[eds_key][idx_a[sid]] for sid in ids]
-        eds_b = [score_b[eds_key][idx_b[sid]] for sid in ids]
-        ref_lens = [score_a[ref_len_key][idx_a[sid]] for sid in ids]
-        ref_lens_b = [score_b[ref_len_key][idx_b[sid]] for sid in ids]
-        if ref_lens != ref_lens_b:
-            raise ValueError("paired bootstrap reference lengths differ between model A and model B")
-        c_keys = [score_a["_refs_norm_cluster"][idx_a[sid]] for sid in ids]
-    else:
-        ids = ids_a
-        eds_a = score_a[eds_key]
-        eds_b = score_b[eds_key]
-        ref_lens = score_a[ref_len_key]
-        if ref_lens != score_b[ref_len_key]:
-            raise ValueError("paired bootstrap reference lengths differ between model A and model B")
-        c_keys = score_a["_refs_norm_cluster"]
+    if set(ids_a) != set(ids_b):
+        raise ValueError("paired bootstrap requires identical ID sets for model A and model B")
+    idx_a = {sid: i for i, sid in enumerate(ids_a)}
+    idx_b = {sid: i for i, sid in enumerate(ids_b)}
+    ids = sorted(ids_a)
+    eds_a = [score_a[eds_key][idx_a[sid]] for sid in ids]
+    eds_b = [score_b[eds_key][idx_b[sid]] for sid in ids]
+    ref_lens = [score_a[ref_len_key][idx_a[sid]] for sid in ids]
+    if ref_lens != [score_b[ref_len_key][idx_b[sid]] for sid in ids]:
+        raise ValueError("paired bootstrap reference lengths differ between model A and model B")
+    c_keys = [score_a["_refs_norm_cluster"][idx_a[sid]] for sid in ids]
 
     clusters = _build_clusters(ids, c_keys, cluster_map)
     c_ea = [sum(eds_a[i] for i in cl) for cl in clusters]
     c_eb = [sum(eds_b[i] for i in cl) for cl in clusters]
     c_rl = [sum(ref_lens[i] for i in cl) for cl in clusters]
-    k = len(clusters)
-
     tot_rl = max(1, sum(c_rl))
-    pt_a = sum(c_ea) / tot_rl
-    pt_b = sum(c_eb) / tot_rl
-    pt_diff = pt_a - pt_b
+    pt_a, pt_b = sum(c_ea) / tot_rl, sum(c_eb) / tot_rl
 
     rng = np.random.default_rng(seed)
     diffs = _bootstrap_ratio_diffs(c_ea, c_eb, c_rl, n_replicates=n_replicates, rng=rng)
-    lo, hi = _percentile_ci(diffs)
-    sig = lo > 0.0 or hi < 0.0
-    winner = "A" if hi < 0.0 else ("B" if lo > 0.0 else "tie")
-    return {
-        "metric": "cer",
-        "point_a": pt_a,
-        "point_b": pt_b,
-        "diff_a_minus_b": pt_diff,
-        "ci95": [lo, hi],
-        "significant": sig,
-        "winner": winner,
-        "n_items": len(ids),
-        "n_clusters": k,
-        "n_replicates": n_replicates,
-        "seed": seed,
-    }
+    return _finalize_diff_result(
+        metric=metric_name,
+        pt_a=pt_a,
+        pt_b=pt_b,
+        diffs=diffs,
+        higher_is_better=False,
+        n_items=len(ids),
+        n_clusters=len(clusters),
+        n_replicates=n_replicates,
+        seed=seed,
+        min_clusters=min_clusters,
+    )
 
 
 def paired_bootstrap_teds_diff(
@@ -624,6 +783,7 @@ def paired_bootstrap_teds_diff(
     cluster_map: dict[str, str] | None = None,
     n_replicates: int = 10_000,
     seed: int = 0,
+    min_clusters: int = MIN_CLUSTERS_FOR_CI,
 ) -> dict[str, Any]:
     """Paired cluster bootstrap CI for ``Δ TEDS = TEDS(A) - TEDS(B)`` on table pages (positive favors A)."""
     idx_a = {sid: i for i, sid in enumerate(score_a["_ids"])}
@@ -631,10 +791,7 @@ def paired_bootstrap_teds_diff(
     if set(idx_a) != set(idx_b):
         raise ValueError("paired TEDS bootstrap requires identical ID sets")
     ids = sorted(idx_a)
-    table_ids: list[str] = []
-    ta: list[float] = []
-    tb: list[float] = []
-    c_keys: list[str] = []
+    table_ids, ta, tb, c_keys = [], [], [], []
     for sid in ids:
         va = score_a["_teds"][idx_a[sid]]
         vb = score_b["_teds"][idx_b[sid]]
@@ -647,16 +804,19 @@ def paired_bootstrap_teds_diff(
             c_keys.append(score_a["_refs_norm_cluster"][idx_a[sid]])
 
     if not table_ids:
-        return {"metric": "teds", "n_table_pages": 0, "significant": False, "winner": "tie"}
+        return {
+            "metric": "teds",
+            "n_items": 0,
+            "n_clusters": 0,
+            "ci_reliable": False,
+            "significant": False,
+            "winner": "underpowered",
+        }
 
     clusters = _build_clusters(table_ids, c_keys, cluster_map)
     diff_arr = np.asarray([sum(ta[i] - tb[i] for i in cl) for cl in clusters], dtype=np.float64)
     n_arr = np.asarray([len(cl) for cl in clusters], dtype=np.int64)
     k = len(clusters)
-
-    pt_a = sum(ta) / len(ta)
-    pt_b = sum(tb) / len(tb)
-    pt_diff = pt_a - pt_b
 
     rng = np.random.default_rng(seed)
     diffs = np.empty(n_replicates, dtype=np.float64)
@@ -667,22 +827,111 @@ def paired_bootstrap_teds_diff(
         diffs[pos : pos + bs] = diff_arr[idx].sum(axis=1) / np.maximum(1, n_arr[idx].sum(axis=1))
         pos += bs
 
-    lo, hi = _percentile_ci(diffs)
-    sig = lo > 0.0 or hi < 0.0
-    winner = "A" if lo > 0.0 else ("B" if hi < 0.0 else "tie")
-    return {
-        "metric": "teds",
-        "point_a": pt_a,
-        "point_b": pt_b,
-        "diff_a_minus_b": pt_diff,
-        "ci95": [lo, hi],
-        "significant": sig,
-        "winner": winner,
-        "n_table_pages": len(table_ids),
-        "n_clusters": k,
-        "n_replicates": n_replicates,
-        "seed": seed,
-    }
+    return _finalize_diff_result(
+        metric="teds",
+        pt_a=sum(ta) / len(ta),
+        pt_b=sum(tb) / len(tb),
+        diffs=diffs,
+        higher_is_better=True,
+        n_items=len(table_ids),
+        n_clusters=k,
+        n_replicates=n_replicates,
+        seed=seed,
+        min_clusters=min_clusters,
+    )
+
+
+def paired_bootstrap_chrf_and_mars_diff(
+    score_a: dict[str, Any],
+    score_b: dict[str, Any],
+    *,
+    cluster_map: dict[str, str] | None = None,
+    n_replicates: int = 10_000,
+    seed: int = 0,
+    min_clusters: int = MIN_CLUSTERS_FOR_CI,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Exact paired cluster bootstrap CIs for Track 2 ``chrF2`` and ``MARS = (chrF2 + TEDS) / 2``."""
+    idx_a = {sid: i for i, sid in enumerate(score_a["_ids"])}
+    idx_b = {sid: i for i, sid in enumerate(score_b["_ids"])}
+    if set(idx_a) != set(idx_b):
+        raise ValueError("paired chrF/MARS bootstrap requires identical ID sets")
+    ids = sorted(idx_a)
+    c_keys = [score_a["_refs_norm_cluster"][idx_a[sid]] for sid in ids]
+    clusters = _build_clusters(ids, c_keys, cluster_map)
+    k = len(clusters)
+
+    sa_pages = score_a["_chrf_stats"]
+    sb_pages = score_b["_chrf_stats"]
+    c_sa = np.asarray([sa_pages[[idx_a[ids[i]] for i in cl]].sum(axis=0) for cl in clusters], dtype=np.int64)
+    c_sb = np.asarray([sb_pages[[idx_b[ids[i]] for i in cl]].sum(axis=0) for cl in clusters], dtype=np.int64)
+
+    pt_chrf_a = float(_chrf_from_summed_stats(c_sa.sum(axis=0)))
+    pt_chrf_b = float(_chrf_from_summed_stats(c_sb.sum(axis=0)))
+
+    has_teds = "_teds" in score_a and "_teds" in score_b and any(v is not None for v in score_a["_teds"])
+    c_ta_sum = np.zeros(k, dtype=np.float64)
+    c_tb_sum = np.zeros(k, dtype=np.float64)
+    c_tn = np.zeros(k, dtype=np.int64)
+    if has_teds:
+        for ci, cl in enumerate(clusters):
+            for i in cl:
+                sid = ids[i]
+                va = score_a["_teds"][idx_a[sid]]
+                vb = score_b["_teds"][idx_b[sid]]
+                if (va is None) != (vb is None):
+                    raise ValueError(f"table-page presence mismatch on id {sid!r}")
+                if va is not None:
+                    c_ta_sum[ci] += 100.0 * va
+                    c_tb_sum[ci] += 100.0 * vb
+                    c_tn[ci] += 1
+
+    rng = np.random.default_rng(seed)
+    chrf_diffs = np.empty(n_replicates, dtype=np.float64)
+    mars_diffs = np.empty(n_replicates, dtype=np.float64) if has_teds else None
+    pos = 0
+    while pos < n_replicates:
+        bs = min(2000, n_replicates - pos)
+        idx = rng.integers(0, k, size=(bs, k))
+        ca = _chrf_from_summed_stats(c_sa[idx].sum(axis=1))
+        cb = _chrf_from_summed_stats(c_sb[idx].sum(axis=1))
+        chrf_diffs[pos : pos + bs] = ca - cb
+        if mars_diffs is not None:
+            tn = c_tn[idx].sum(axis=1)
+            teds_a = np.where(tn > 0, c_ta_sum[idx].sum(axis=1) / np.maximum(1, tn), 0.0)
+            teds_b = np.where(tn > 0, c_tb_sum[idx].sum(axis=1) / np.maximum(1, tn), 0.0)
+            mars_diffs[pos : pos + bs] = 0.5 * ((ca + teds_a) - (cb + teds_b))
+        pos += bs
+
+    chrf_res = _finalize_diff_result(
+        metric="chrf",
+        pt_a=pt_chrf_a,
+        pt_b=pt_chrf_b,
+        diffs=chrf_diffs,
+        higher_is_better=True,
+        n_items=len(ids),
+        n_clusters=k,
+        n_replicates=n_replicates,
+        seed=seed,
+        min_clusters=min_clusters,
+    )
+    mars_res = None
+    if mars_diffs is not None:
+        tot_tn = int(c_tn.sum())
+        pt_teds_a = float(c_ta_sum.sum() / max(1, tot_tn))
+        pt_teds_b = float(c_tb_sum.sum() / max(1, tot_tn))
+        mars_res = _finalize_diff_result(
+            metric="mars",
+            pt_a=0.5 * (pt_chrf_a + pt_teds_a),
+            pt_b=0.5 * (pt_chrf_b + pt_teds_b),
+            diffs=mars_diffs,
+            higher_is_better=True,
+            n_items=len(ids),
+            n_clusters=min(k, int(np.sum(c_tn > 0))),
+            n_replicates=n_replicates,
+            seed=seed,
+            min_clusters=min_clusters,
+        )
+    return chrf_res, mars_res
 
 
 def paired_bootstrap_kitab_macro_diff(
@@ -690,11 +939,15 @@ def paired_bootstrap_kitab_macro_diff(
     scores_b: dict[str, dict[str, Any]],
     subset_names: list[str],
     *,
+    cluster_maps: dict[str, dict[str, str]] | None = None,
     n_replicates: int = 10_000,
     seed: int = 0,
+    min_clusters: int = MIN_CLUSTERS_FOR_CI,
 ) -> dict[str, Any]:
     """Stratified paired cluster bootstrap CI for ``Δ macro CER = macro_CER(A) - macro_CER(B)``."""
     sub_data = []
+    tot_items = 0
+    tot_clusters = 0
     for name in sorted(subset_names):
         sa, sb = scores_a[name], scores_b[name]
         idx_a = {sid: i for i, sid in enumerate(sa["_ids"])}
@@ -708,15 +961,17 @@ def paired_bootstrap_kitab_macro_diff(
         if rls != [sb["_ref_lens"][idx_b[sid]] for sid in ids]:
             raise ValueError(f"{name}: reference length mismatch between models")
         c_keys = [sa["_refs_norm_cluster"][idx_a[sid]] for sid in ids]
-        clusters = _build_clusters(ids, c_keys)
+        cmap = cluster_maps.get(name) if cluster_maps else None
+        clusters = _build_clusters(ids, c_keys, cmap)
         c_ea = [sum(eds_a[i] for i in cl) for cl in clusters]
         c_eb = [sum(eds_b[i] for i in cl) for cl in clusters]
         c_rl = [sum(rls[i] for i in cl) for cl in clusters]
         sub_data.append((c_ea, c_eb, c_rl))
+        tot_items += len(ids)
+        tot_clusters += len(clusters)
 
     pt_a = statistics.fmean(sum(ea) / max(1, sum(rl)) for ea, _, rl in sub_data)
     pt_b = statistics.fmean(sum(eb) / max(1, sum(rl)) for _, eb, rl in sub_data)
-    pt_diff = pt_a - pt_b
 
     rng = np.random.default_rng(seed)
     acc = np.zeros(n_replicates, dtype=np.float64)
@@ -724,36 +979,72 @@ def paired_bootstrap_kitab_macro_diff(
         acc += _bootstrap_ratio_diffs(c_ea, c_eb, c_rl, n_replicates=n_replicates, rng=rng)
     diffs = acc / len(sub_data)
 
-    lo, hi = _percentile_ci(diffs)
-    sig = lo > 0.0 or hi < 0.0
-    winner = "A" if hi < 0.0 else ("B" if lo > 0.0 else "tie")
-    return {
-        "metric": "kitab_macro_cer_unrounded",
-        "subsets": sorted(subset_names),
-        "point_a": pt_a,
-        "point_b": pt_b,
-        "diff_a_minus_b": pt_diff,
-        "ci95": [lo, hi],
-        "significant": sig,
-        "winner": winner,
-        "n_replicates": n_replicates,
-        "seed": seed,
-    }
+    res = _finalize_diff_result(
+        metric="kitab_macro_cer_unrounded",
+        pt_a=pt_a,
+        pt_b=pt_b,
+        diffs=diffs,
+        higher_is_better=False,
+        n_items=tot_items,
+        n_clusters=tot_clusters,
+        n_replicates=n_replicates,
+        seed=seed,
+        min_clusters=min_clusters,
+    )
+    res["subsets"] = sorted(subset_names)
+    return res
 
 
-def _strip_private(obj: Any) -> Any:
-    if isinstance(obj, dict):
-        return {k: _strip_private(v) for k, v in obj.items() if not k.startswith("_")}
-    if isinstance(obj, list):
-        return [_strip_private(x) for x in obj]
-    return obj
+def apply_holm_bonferroni(candidates: list[dict[str, Any]], alpha: float = 0.05) -> None:
+    """In-place Holm-Bonferroni step-down correction across all row-winner bolding decisions."""
+    eligible = [c for c in candidates if c.get("all_beat_unadjusted") and c.get("ci_reliable")]
+    m = len(eligible)
+    for c in candidates:
+        c["p_holm"] = None
+        c["bold_winner"] = None
+    if m == 0:
+        return
+    eligible.sort(key=lambda c: float(c["max_p_value"]))
+    running_max = 0.0
+    rejected = True
+    for rank, c in enumerate(eligible):
+        adj = min(1.0, float(c["max_p_value"]) * (m - rank))
+        running_max = max(running_max, adj)
+        c["p_holm"] = running_max
+        if rejected and running_max < alpha:
+            c["bold_winner"] = c["best"]
+        else:
+            rejected = False
+            c["bold_winner"] = None
 
 
 # --------------------------------------------------------------------------- directory scoring & sensitivity slices
+def _read_model_provenance(pred_dir: Path, lock_sha: str | None) -> dict[str, Any]:
+    cfg_path = pred_dir / "run_config.json"
+    if not cfg_path.is_file():
+        return {"has_run_config": False, "status": "external_or_untracked", "diagnostic_override": False}
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    return {
+        "has_run_config": True,
+        "status": cfg.get("status", "unknown"),
+        "diagnostic_override": bool(cfg.get("diagnostic_override", False)),
+        "force_mode": cfg.get("force_mode"),
+        "variant": cfg.get("variant"),
+        "router": cfg.get("router"),
+        "total_model_bytes": cfg.get("total_model_bytes"),
+        "model_load_rss_mb": cfg.get("model_load_rss_mb"),
+        "lock_sha256": cfg.get("lock_sha256"),
+        "lock_matches": (cfg.get("lock_sha256") == lock_sha) if (cfg.get("lock_sha256") and lock_sha) else None,
+        "cpu_model": cfg.get("cpu_model"),
+        "threads": cfg.get("threads"),
+    }
+
+
 def score_model_dir(
     pred_dir: Path,
     *,
     lock: dict[str, Any],
+    lock_sha: str | None = None,
     dev_ids_map: dict[str, set[str]] | None = None,
     contamination_map: dict[str, dict[str, set[str]]] | None = None,
     data_dir: Path | None = None,
@@ -761,17 +1052,19 @@ def score_model_dir(
     teds_jobs: int = 1,
     with_teds: bool = True,
     strict: bool = True,
+    tashkeel_sets: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Score every locked ``<dataset>.jsonl`` inside ``pred_dir`` plus sensitivity slices."""
+    """Score every locked ``<dataset>.jsonl`` inside ``pred_dir`` plus explicit sensitivity slices."""
     per_dataset: dict[str, dict[str, Any]] = {}
     sensitivity: dict[str, dict[str, Any]] = {}
+    tash_set = tashkeel_sets or set()
 
     for jsonl_path in sorted(pred_dir.glob("*.jsonl")):
         ds_name = jsonl_path.stem
         if ds_name not in lock["datasets"]:
             continue
         spec = lock["datasets"][ds_name]
-        rows, n_errors = load_prediction_rows(
+        rows, n_errors, n_refusals = load_prediction_rows(
             jsonl_path,
             dataset_name=ds_name,
             lock=lock,
@@ -779,53 +1072,99 @@ def score_model_dir(
             hyp_field=hyp_field,
             strict=strict,
         )
-        include_tash = spec["track"] == "turath_case_study"
         per_dataset[ds_name] = score_dataset_rows(
             rows,
             recipe=spec["recipe"],
             teds_jobs=teds_jobs,
             with_teds=with_teds,
             n_errors=n_errors,
-            include_tashkeel=include_tash,
+            n_refusals=n_refusals,
+            include_tashkeel=ds_name in tash_set,
         )
+        per_dataset[ds_name]["expected_samples"] = spec["row_count"]
+        per_dataset[ds_name]["complete"] = len(rows) == spec["row_count"]
 
-        # Sensitivity slices: never-seen & contamination-clean subsets
         ds_sens: dict[str, Any] = {}
         if dev_ids_map and ds_name in dev_ids_map:
             dev_set = dev_ids_map[ds_name]
             unseen_rows = [r for r in rows if r["id"] not in dev_set]
-            if 0 < len(unseen_rows) < len(rows):
-                unseen_err = sum(1 for r in unseen_rows if r["is_error"])
-                s_unseen = score_dataset_rows(
-                    unseen_rows,
-                    recipe=spec["recipe"],
-                    teds_jobs=teds_jobs,
-                    with_teds=with_teds,
-                    n_errors=unseen_err,
-                )
-                ds_sens["never_seen"] = _strip_private(s_unseen)
-        if contamination_map and ds_name in contamination_map:
-            for slice_label, flagged_ids in contamination_map[ds_name].items():
-                clean_rows = [r for r in rows if r["id"] not in flagged_ids]
-                if 0 < len(clean_rows) < len(rows):
-                    clean_err = sum(1 for r in clean_rows if r["is_error"])
-                    s_clean = score_dataset_rows(
-                        clean_rows,
+            if len(unseen_rows) == 0:
+                ds_sens["never_seen"] = {
+                    "samples": 0,
+                    "note": f"0 unseen items (all {len(rows)} items previously evaluated or cluster/book-exposed)",
+                }
+            elif len(unseen_rows) < len(rows):
+                u_err = sum(1 for r in unseen_rows if r["is_error"])
+                u_ref = sum(1 for r in unseen_rows if r["is_refusal"])
+                ds_sens["never_seen"] = sanitize_json(
+                    score_dataset_rows(
+                        unseen_rows,
                         recipe=spec["recipe"],
                         teds_jobs=teds_jobs,
                         with_teds=with_teds,
-                        n_errors=clean_err,
+                        n_errors=u_err,
+                        n_refusals=u_ref,
                     )
-                    ds_sens[slice_label] = _strip_private(s_clean)
+                )
+        if contamination_map and ds_name in contamination_map:
+            for slice_label, flagged_ids in contamination_map[ds_name].items():
+                clean_rows = [r for r in rows if r["id"] not in flagged_ids]
+                if len(clean_rows) == 0:
+                    ds_sens[slice_label] = {
+                        "samples": 0,
+                        "note": f"0 items remaining after excluding {len(flagged_ids)}",
+                    }
+                elif len(clean_rows) < len(rows):
+                    c_err = sum(1 for r in clean_rows if r["is_error"])
+                    c_ref = sum(1 for r in clean_rows if r["is_refusal"])
+                    ds_sens[slice_label] = sanitize_json(
+                        score_dataset_rows(
+                            clean_rows,
+                            recipe=spec["recipe"],
+                            teds_jobs=teds_jobs,
+                            with_teds=with_teds,
+                            n_errors=c_err,
+                            n_refusals=c_ref,
+                        )
+                    )
         if ds_sens:
             sensitivity[ds_name] = ds_sens
 
+    all_complete = bool(per_dataset) and all(v["complete"] for v in per_dataset.values())
     return {
         "pred_dir": str(pred_dir),
         "hyp_field": hyp_field,
+        "all_complete": all_complete,
+        "provenance": _read_model_provenance(pred_dir, lock_sha),
         "datasets": per_dataset,
-        "kitab_summary": summarize_kitab_groups(per_dataset),
+        "kitab_summary": summarize_kitab_groups(per_dataset, lock),
         "sensitivity": sensitivity,
+    }
+
+
+def _matched_ok_comparison(score_a: dict[str, Any], score_b: dict[str, Any]) -> dict[str, Any] | None:
+    """Compute matched successful-only CER when either model has errors/refusals."""
+    if score_a["errors"] == 0 and score_b["errors"] == 0:
+        return None
+    idx_a = {sid: i for i, sid in enumerate(score_a["_ids"])}
+    idx_b = {sid: i for i, sid in enumerate(score_b["_ids"])}
+    shared = sorted(set(idx_a) & set(idx_b))
+    ea = eb = rl = matched = 0
+    for sid in shared:
+        ia, ib = idx_a[sid], idx_b[sid]
+        if score_a["_is_error"][ia] or score_b["_is_error"][ib]:
+            continue
+        matched += 1
+        ea += score_a["_eds"][ia]
+        eb += score_b["_eds"][ib]
+        rl += score_a["_ref_lens"][ia]
+    return {
+        "matched_ok_items": matched,
+        "total_shared_items": len(shared),
+        "errors_a": score_a["errors"],
+        "errors_b": score_b["errors"],
+        "cer_a": ea / max(1, rl) if matched else None,
+        "cer_b": eb / max(1, rl) if matched else None,
     }
 
 
@@ -842,86 +1181,125 @@ def load_contamination_slices(path: Path | None) -> dict[str, dict[str, set[str]
     data = json.loads(path.read_text(encoding="utf-8"))
     out: dict[str, dict[str, set[str]]] = {}
     for ds, info in data.get("datasets", {}).items():
-        w_ids = set(info.get("waraqa_flagged_ids", []))
+        w_active = set(info.get("waraqa_active_flagged_ids", info.get("waraqa_flagged_ids", [])))
+        w_all = set(info.get("waraqa_flagged_ids", []))
         n_ids = set(info.get("nuqta_flagged_ids", []))
         slices: dict[str, set[str]] = {}
-        if w_ids:
-            slices["clean_waraqa"] = w_ids
+        if w_active:
+            slices["unflagged_waraqa_active"] = w_active
         if n_ids:
-            slices["clean_nuqta"] = n_ids
-        if w_ids or n_ids:
-            slices["clean_both"] = w_ids | n_ids
+            slices["unflagged_nuqta_text"] = n_ids
+        if w_all or n_ids:
+            slices["unflagged_by_available_screens"] = w_all | n_ids
         if slices:
             out[ds] = slices
     return out
 
 
+def _parse_dir_spec(spec: str, default_hyp_field: str) -> tuple[Path, str]:
+    """Parse ``PATH`` or ``PATH:HYP_FIELD`` (for per-model serialization selection)."""
+    p = Path(spec)
+    if p.exists():
+        return p, default_hyp_field
+    if ":" in spec:
+        left, field = spec.rsplit(":", 1)
+        lp = Path(left)
+        if lp.exists():
+            return lp, field
+    return p, default_hyp_field
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("dirs", nargs="+", type=Path, help="one or more model prediction directories (named by dir name)")
+    ap.add_argument(
+        "dirs",
+        nargs="+",
+        help="one or more model prediction directories (optionally PATH:HYP_FIELD for per-model serialization)",
+    )
     ap.add_argument("--lock", type=Path, default=DEFAULT_LOCK_PATH)
     ap.add_argument("--dev-ids", type=Path, default=DEFAULT_DEV_IDS_PATH)
-    ap.add_argument("--contamination", type=Path, help="optional contamination_audit.json for clean-subset slices")
+    ap.add_argument("--contamination", type=Path, help="optional contamination_audit.json")
+    ap.add_argument("--cluster-map", type=Path, help="optional JSON mapping {dataset: {id: cluster_key}}")
     ap.add_argument("--data-dir", type=Path, help="optional local parquet mirror")
-    ap.add_argument("--hyp-field", default="hyp", help="JSONL field to score (default: hyp)")
+    ap.add_argument("--hyp-field", default="hyp", help="default JSONL field to score (fails loudly if missing)")
+    ap.add_argument(
+        "--headline-models",
+        nargs="+",
+        help="explicit model labels competing for Holm-corrected row_winners bolding (default: all non-diff models)",
+    )
+    ap.add_argument("--tashkeel-sets", nargs="*", default=[], help="print-verified vocalized sets for tashkeel F1/DER")
     ap.add_argument("--teds-jobs", type=int, default=4)
     ap.add_argument("--no-teds", action="store_true")
-    ap.add_argument(
-        "--allow-partial", action="store_true", help="skip strict locked-ID coverage check (smoke tests only)"
-    )
+    ap.add_argument("--allow-partial", action="store_true", help="skip strict locked-ID coverage check (drafts only)")
     ap.add_argument("--bootstrap", type=int, default=10_000, help="paired bootstrap replicates (0 to disable)")
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--diff", type=Path, help="optional baseline prediction directory for version-to-version diff")
-    ap.add_argument("--json", type=Path, help="write full machine-readable scores JSON")
+    ap.add_argument("--diff", help="optional baseline prediction dir (excluded from headline row_winners)")
+    ap.add_argument("--json", type=Path, help="write strict RFC-8259 scores JSON")
     args = ap.parse_args(argv)
 
     verify_vendor_digests()
     lock = load_lock(args.lock)
+    lock_sha = sha256_file(args.lock)
     dev_map = load_dev_ids(args.dev_ids)
     contam_map = load_contamination_slices(args.contamination)
+    cluster_maps: dict[str, dict[str, str]] = (
+        json.loads(args.cluster_map.read_text(encoding="utf-8")) if args.cluster_map else {}
+    )
+    # Al-Ghayah-50 is one single book -> single-book cluster by default so bootstrap marks it underpowered!
+    if "al_ghayah_50" not in cluster_maps and "al_ghayah_50" in lock["datasets"]:
+        ag_rows = lock["datasets"]["al_ghayah_50"]["row_indices"] or []
+        cluster_maps["al_ghayah_50"] = {f"train-00000-of-00001:{r}": "book:al_ghayah" for r in ag_rows}
 
-    all_dirs = [args.diff, *args.dirs] if args.diff is not None else list(args.dirs)
+    specs = [_parse_dir_spec(s, args.hyp_field) for s in args.dirs]
+    diff_label: str | None = None
+    if args.diff is not None:
+        diff_dir, diff_field = _parse_dir_spec(args.diff, args.hyp_field)
+        specs = [(diff_dir, diff_field), *specs]
+
     scored: dict[str, dict[str, Any]] = {}
-    for d in all_dirs:
-        label = d.name
+    for idx_s, (d, hfield) in enumerate(specs):
+        label = d.name if hfield == "hyp" else f"{d.name}:{hfield}"
         if label in scored:
-            label = f"{d.parent.name}/{d.name}"
+            label = f"{d.parent.name}/{label}"
+        if args.diff is not None and idx_s == 0:
+            diff_label = label
         scored[label] = score_model_dir(
             d,
             lock=lock,
+            lock_sha=lock_sha,
             dev_ids_map=dev_map,
             contamination_map=contam_map,
             data_dir=args.data_dir,
-            hyp_field=args.hyp_field,
+            hyp_field=hfield,
             teds_jobs=args.teds_jobs,
             with_teds=not args.no_teds,
             strict=not args.allow_partial,
+            tashkeel_sets=set(args.tashkeel_sets),
         )
-        print(f"\n=== {label} ({d}) ===")
+        print(f"\n=== {label} ({d}, field={hfield}) ===")
         for ds_name, s in scored[label]["datasets"].items():
             extra = ""
             if s["recipe"] == "misraj" and "mars" in s:
                 sp = s["symmetric_plain"]
                 extra = (
                     f"  TEDS={s['teds']:.2f}  MARS={s['mars']:.2f}"
-                    f"  PlainCER={100 * sp['kitab_cer']:.2f}% (med {100 * sp['kitab_page_median']:.2f}%)"
+                    f"  PlainExact={100 * sp['exact_letter_cer']:.2f}%"
+                    f" (med {100 * sp['exact_letter_page_median']:.2f}%)"
                     f"  TokF1={100 * sp['token_multiset_f1']:.2f}%"
                 )
             print(
-                f"  {ds_name:<22} n={s['samples']:>4}  CER={100 * s['cer']:6.2f}%  "
-                f"Exact={100 * s['exact_letter_cer']:6.2f}%  runaways={s['runaways']}  err={s['errors']}{extra}"
+                f"  {ds_name:<22} n={s['samples']:>4}/{s['expected_samples']:<4}  CER={100 * s['cer']:6.2f}%  "
+                f"runaways={s['runaways']}  err={s['errors']}(ref={s['refusals']}){extra}"
             )
         for gname, gs in scored[label]["kitab_summary"].items():
             print(
                 f"  >> {gname:<18} official_2dp={100 * gs['cer_official_2dp']:.2f}%  "
-                f"unrounded={100 * gs['cer_unrounded']:.3f}%  (n={gs['items']})"
+                f"unrounded={100 * gs['cer_unrounded']:.3f}%  (n={gs['items']}/{gs['expected_items']})"
             )
 
     comparisons: dict[str, Any] = {}
-    row_winners: dict[str, Any] = {"datasets": {}, "kitab_macro": {}}
     labels = list(scored.keys())
     if args.bootstrap > 0 and len(labels) >= 2:
-        # Compute all unordered pairwise comparisons (vectorized numpy makes 10k replicates ~15ms each).
         for i, lbl_a in enumerate(labels):
             for lbl_b in labels[i + 1 :]:
                 key = f"{lbl_a}__vs__{lbl_b}"
@@ -930,31 +1308,58 @@ def main(argv: list[str] | None = None) -> int:
                 ds_b = scored[lbl_b]["datasets"]
                 shared = sorted(set(ds_a) & set(ds_b))
                 for ds_name in shared:
+                    cmap = cluster_maps.get(ds_name)
                     item_comp: dict[str, Any] = {
                         "cer": paired_bootstrap_cer_diff(
-                            ds_a[ds_name], ds_b[ds_name], n_replicates=args.bootstrap, seed=args.seed
-                        ),
-                        "exact_letter_cer": paired_bootstrap_cer_diff(
+                            ds_a[ds_name],
+                            ds_b[ds_name],
+                            cluster_map=cmap,
+                            n_replicates=args.bootstrap,
+                            seed=args.seed,
+                        )
+                    }
+                    matched_ok = _matched_ok_comparison(ds_a[ds_name], ds_b[ds_name])
+                    if matched_ok is not None:
+                        item_comp["matched_successful_only"] = matched_ok
+                    if ds_a[ds_name]["recipe"] == "kitab" and ds_name != "al_ghayah_50":
+                        item_comp["exact_letter_cer"] = paired_bootstrap_cer_diff(
                             ds_a[ds_name],
                             ds_b[ds_name],
                             eds_key="_exact_eds",
                             ref_len_key="_exact_ref_lens",
-                            n_replicates=args.bootstrap,
-                            seed=args.seed,
-                        ),
-                    }
-                    if ds_a[ds_name]["recipe"] == "misraj":
-                        item_comp["symmetric_plain_kitab_cer"] = paired_bootstrap_cer_diff(
-                            ds_a[ds_name],
-                            ds_b[ds_name],
-                            eds_key="_plain_kitab_eds",
-                            ref_len_key="_plain_kitab_ref_lens",
+                            metric_name="exact_letter_cer",
+                            cluster_map=cmap,
                             n_replicates=args.bootstrap,
                             seed=args.seed,
                         )
+                    elif ds_a[ds_name]["recipe"] == "misraj":
+                        item_comp["symmetric_plain_exact_letter_cer"] = paired_bootstrap_cer_diff(
+                            ds_a[ds_name],
+                            ds_b[ds_name],
+                            eds_key="_plain_exact_eds",
+                            ref_len_key="_plain_exact_ref_lens",
+                            metric_name="symmetric_plain_exact_letter_cer",
+                            cluster_map=cmap,
+                            n_replicates=args.bootstrap,
+                            seed=args.seed,
+                        )
+                        chrf_c, mars_c = paired_bootstrap_chrf_and_mars_diff(
+                            ds_a[ds_name],
+                            ds_b[ds_name],
+                            cluster_map=cmap,
+                            n_replicates=args.bootstrap,
+                            seed=args.seed,
+                        )
+                        item_comp["chrf"] = chrf_c
+                        if mars_c is not None:
+                            item_comp["mars"] = mars_c
                         if not args.no_teds and "_teds" in ds_a[ds_name] and "_teds" in ds_b[ds_name]:
                             item_comp["teds"] = paired_bootstrap_teds_diff(
-                                ds_a[ds_name], ds_b[ds_name], n_replicates=args.bootstrap, seed=args.seed
+                                ds_a[ds_name],
+                                ds_b[ds_name],
+                                cluster_map=cmap,
+                                n_replicates=args.bootstrap,
+                                seed=args.seed,
                             )
                     comp["datasets"][ds_name] = item_comp
 
@@ -965,70 +1370,187 @@ def main(argv: list[str] | None = None) -> int:
                 ):
                     if all(m in shared for m in members):
                         comp["kitab_macro"][gname] = paired_bootstrap_kitab_macro_diff(
-                            ds_a, ds_b, members, n_replicates=args.bootstrap, seed=args.seed
+                            ds_a,
+                            ds_b,
+                            members,
+                            cluster_maps=cluster_maps,
+                            n_replicates=args.bootstrap,
+                            seed=args.seed,
                         )
                 comparisons[key] = comp
 
-        # Determine statistically backed row winners (bold ONLY when #1 beats #2 with 95% CI excluding 0).
-        all_ds = sorted({ds for m in scored.values() for ds in m["datasets"]})
+    # Row winners: check #1 against EVERY other headline model, then apply Holm-Bonferroni correction!
+    headline_labels = args.headline_models or [lbl for lbl in labels if lbl != diff_label]
+    row_winners: dict[str, Any] = {
+        "headline_models": headline_labels,
+        "correction": "holm_bonferroni_alpha_0.05",
+        "min_clusters_required": MIN_CLUSTERS_FOR_CI,
+        "datasets": {},
+        "track2_mars": {},
+        "track2_plain_exact": {},
+        "kitab_macro": {},
+    }
+    holm_pool: list[dict[str, Any]] = []
+
+    if args.bootstrap > 0 and len(headline_labels) >= 2:
+        all_ds = sorted({ds for lbl in headline_labels for ds in scored[lbl]["datasets"]})
         for ds_name in all_ds:
-            candidates = [
-                (lbl, scored[lbl]["datasets"][ds_name]["cer"]) for lbl in labels if ds_name in scored[lbl]["datasets"]
+            cmap = cluster_maps.get(ds_name)
+            cands = [
+                (lbl, scored[lbl]["datasets"][ds_name]["cer"])
+                for lbl in headline_labels
+                if ds_name in scored[lbl]["datasets"]
             ]
-            if len(candidates) >= 2:
-                candidates.sort(key=lambda x: x[1])
-                best_lbl, second_lbl = candidates[0][0], candidates[1][0]
-                diff_res = paired_bootstrap_cer_diff(
-                    scored[best_lbl]["datasets"][ds_name],
-                    scored[second_lbl]["datasets"][ds_name],
-                    n_replicates=args.bootstrap,
-                    seed=args.seed,
-                )
-                row_winners["datasets"][ds_name] = {
+            if len(cands) >= 2:
+                cands.sort(key=lambda x: x[1])
+                best_lbl = cands[0][0]
+                others = [lbl for lbl, _ in cands[1:]]
+                diffs_vs_all = [
+                    paired_bootstrap_cer_diff(
+                        scored[best_lbl]["datasets"][ds_name],
+                        scored[o]["datasets"][ds_name],
+                        cluster_map=cmap,
+                        n_replicates=args.bootstrap,
+                        seed=args.seed,
+                    )
+                    for o in others
+                ]
+                entry = {
                     "best": best_lbl,
-                    "runner_up": second_lbl,
-                    "bold_winner": best_lbl if diff_res["winner"] == "A" else None,
-                    "ci95_diff": diff_res["ci95"],
+                    "runner_up": others[0],
+                    "ci_reliable": all(d["ci_reliable"] for d in diffs_vs_all),
+                    "all_beat_unadjusted": all(d["winner"] == "A" for d in diffs_vs_all),
+                    "max_p_value": max(d["p_value"] for d in diffs_vs_all),
+                    "ci95_vs_runner_up": diffs_vs_all[0]["ci95"],
                 }
+                row_winners["datasets"][ds_name] = entry
+                holm_pool.append(entry)
+
+            # For Track 2 sets, ALSO run all-vs-#1 winner checks on MARS and symmetric_plain.exact_letter_cer!
+            if lock["datasets"][ds_name]["recipe"] == "misraj":
+                mcands = [
+                    (lbl, scored[lbl]["datasets"][ds_name]["mars"])
+                    for lbl in headline_labels
+                    if ds_name in scored[lbl]["datasets"]
+                    and scored[lbl]["datasets"][ds_name].get("mars") is not None
+                    and not math.isnan(scored[lbl]["datasets"][ds_name]["mars"])
+                ]
+                if len(mcands) >= 2:
+                    mcands.sort(key=lambda x: -x[1])
+                    best_lbl = mcands[0][0]
+                    others = [lbl for lbl, _ in mcands[1:]]
+                    m_diffs = [
+                        paired_bootstrap_chrf_and_mars_diff(
+                            scored[best_lbl]["datasets"][ds_name],
+                            scored[o]["datasets"][ds_name],
+                            cluster_map=cmap,
+                            n_replicates=args.bootstrap,
+                            seed=args.seed,
+                        )[1]
+                        for o in others
+                    ]
+                    if all(d is not None for d in m_diffs):
+                        entry_m = {
+                            "best": best_lbl,
+                            "runner_up": others[0],
+                            "ci_reliable": all(d["ci_reliable"] for d in m_diffs if d),
+                            "all_beat_unadjusted": all(d["winner"] == "A" for d in m_diffs if d),
+                            "max_p_value": max(d["p_value"] for d in m_diffs if d),
+                            "ci95_vs_runner_up": m_diffs[0]["ci95"],
+                        }
+                        row_winners["track2_mars"][ds_name] = entry_m
+                        holm_pool.append(entry_m)
+
+                pcands = [
+                    (lbl, scored[lbl]["datasets"][ds_name]["symmetric_plain"]["exact_letter_cer"])
+                    for lbl in headline_labels
+                    if ds_name in scored[lbl]["datasets"]
+                ]
+                if len(pcands) >= 2:
+                    pcands.sort(key=lambda x: x[1])
+                    best_lbl = pcands[0][0]
+                    others = [lbl for lbl, _ in pcands[1:]]
+                    p_diffs = [
+                        paired_bootstrap_cer_diff(
+                            scored[best_lbl]["datasets"][ds_name],
+                            scored[o]["datasets"][ds_name],
+                            eds_key="_plain_exact_eds",
+                            ref_len_key="_plain_exact_ref_lens",
+                            metric_name="symmetric_plain_exact_letter_cer",
+                            cluster_map=cmap,
+                            n_replicates=args.bootstrap,
+                            seed=args.seed,
+                        )
+                        for o in others
+                    ]
+                    entry_p = {
+                        "best": best_lbl,
+                        "runner_up": others[0],
+                        "ci_reliable": all(d["ci_reliable"] for d in p_diffs),
+                        "all_beat_unadjusted": all(d["winner"] == "A" for d in p_diffs),
+                        "max_p_value": max(d["p_value"] for d in p_diffs),
+                        "ci95_vs_runner_up": p_diffs[0]["ci95"],
+                    }
+                    row_winners["track2_plain_exact"][ds_name] = entry_p
+                    holm_pool.append(entry_p)
+
         for gname, members in (
             ("kitab_all_13", DATASET_GROUPS["kitab"]),
             ("kitab_printed_5", DATASET_GROUPS["kitab_printed"]),
             ("kitab_oos_8", DATASET_GROUPS["kitab_oos"]),
         ):
-            candidates = [
+            cands = [
                 (lbl, scored[lbl]["kitab_summary"][gname]["cer_unrounded"])
-                for lbl in labels
+                for lbl in headline_labels
                 if gname in scored[lbl]["kitab_summary"]
             ]
-            if len(candidates) >= 2:
-                candidates.sort(key=lambda x: x[1])
-                best_lbl, second_lbl = candidates[0][0], candidates[1][0]
-                diff_res = paired_bootstrap_kitab_macro_diff(
-                    scored[best_lbl]["datasets"],
-                    scored[second_lbl]["datasets"],
-                    members,
-                    n_replicates=args.bootstrap,
-                    seed=args.seed,
-                )
-                row_winners["kitab_macro"][gname] = {
+            if len(cands) >= 2:
+                cands.sort(key=lambda x: x[1])
+                best_lbl = cands[0][0]
+                others = [lbl for lbl, _ in cands[1:]]
+                diffs_vs_all = [
+                    paired_bootstrap_kitab_macro_diff(
+                        scored[best_lbl]["datasets"],
+                        scored[o]["datasets"],
+                        members,
+                        cluster_maps=cluster_maps,
+                        n_replicates=args.bootstrap,
+                        seed=args.seed,
+                    )
+                    for o in others
+                ]
+                entry = {
                     "best": best_lbl,
-                    "runner_up": second_lbl,
-                    "bold_winner": best_lbl if diff_res["winner"] == "A" else None,
-                    "ci95_diff": diff_res["ci95"],
+                    "runner_up": others[0],
+                    "ci_reliable": all(d["ci_reliable"] for d in diffs_vs_all),
+                    "all_beat_unadjusted": all(d["winner"] == "A" for d in diffs_vs_all),
+                    "max_p_value": max(d["p_value"] for d in diffs_vs_all),
+                    "ci95_vs_runner_up": diffs_vs_all[0]["ci95"],
                 }
+                row_winners["kitab_macro"][gname] = entry
+                holm_pool.append(entry)
 
-    payload = {
-        "schema_version": 1,
-        "bootstrap_replicates": args.bootstrap,
-        "bootstrap_seed": args.seed,
-        "models": {k: _strip_private(v) for k, v in scored.items()},
-        "comparisons": comparisons,
-        "row_winners": row_winners,
-    }
+        apply_holm_bonferroni(holm_pool, alpha=0.05)
+
+    all_models_complete = bool(scored) and all(v["all_complete"] for v in scored.values())
+    payload = sanitize_json(
+        {
+            "schema_version": 2,
+            "strict_validated": not args.allow_partial,
+            "all_complete": all_models_complete,
+            "lock_sha256": lock_sha,
+            "bootstrap_replicates": args.bootstrap,
+            "bootstrap_seed": args.seed,
+            "models": scored,
+            "comparisons": comparisons,
+            "row_winners": row_winners,
+        }
+    )
     if args.json is not None:
-        args.json.parent.mkdir(parents=True, exist_ok=True)
-        args.json.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        print(f"\nSaved {args.json}")
+        atomic_write_json(args.json, payload)
+        print(
+            f"\nSaved {args.json} (strict_validated={payload['strict_validated']}, all_complete={all_models_complete})"
+        )
     return 0
 
 

@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "external_total_items": 4222,
   "kitab_printed_items": 1750,
   "kitab_out_of_scope_items": 2010,
@@ -7,9 +7,11 @@
   "turath_case_study_items": 50,
   "geometry_router": {
     "name": "nuqta_is_page_v1",
+    "decision_date": "2026-12-16",
     "predicate": "max(w, h) / max(min(w, h), 1) <= 2.0 and min(w, h) >= 450",
-    "page_branch": "isolated single-page analyze_page + fix_book([page]) with include_headers=True",
-    "non_page_branch": "Waraqa.read(image, crop=True, split=True) with pinned book/lines.onnx"
+    "page_branch": "isolated single-page analyze_page + fix_book([page]); plain_text(include_headers=True) on KITAB, shipped export.markdown on Misraj/KITAB-PDF",
+    "non_page_branch": "Waraqa.read(image, crop=True, split=True) with pinned book/lines.onnx",
+    "plan_deviation_note": "Adopted verbatim nuqta.preprocess.is_page (2-branch) on 2026-12-16 instead of the draft plan's 3-way (h<=96 or w/h>=4.0) sketch after geometry-only inspection showed kitab_arabicocr multi-line blocks (689x162, aspect=4.25) fell into the single-line branch. Fixed modes (always page, always line-split, always line-nosplit) are reported alongside in the BENCHMARKS.md appendix. Output format (plain vs Markdown) is selected by track recipe (kitab vs misraj), symmetric with nuqta-ocr/benchmarks/run.py."
   },
   "waraqa_models": {
     "hf_repo": "ieasybooks-org/waraqa",
@@ -64,6 +66,7 @@
         "text"
       ],
       "row_indices": null,
+      "sampling_rule": "full train split",
       "row_count": 50,
       "unique_refs_count": 50,
       "duplicate_ref_clusters_count": 0,
@@ -71,7 +74,7 @@
       "domain": "printed_block",
       "recipe": "kitab",
       "redistribute_allowed": false,
-      "license_note": "KITAB-Bench (upstream dataset license not declared; publish hypotheses only)",
+      "license_note": "KITAB-Bench (upstream license not declared; publish hypotheses only)",
       "ids_sha256": "97bc0ac168a8bcbcab42b458a01232d78101cce2773dd67d8da01178e4ef4d1e",
       "refs_sha256": "cbe00d92c89a1aa70a286f1dd16a56f914447af3f5a38d576181d4ae7475e819",
       "images_sha256": "8a377cf0c31d156c7db369cf77c8b9b7b5f65a9ff194a9fa6e18e533baa92546"
@@ -90,6 +93,7 @@
         "text"
       ],
       "row_indices": null,
+      "sampling_rule": "full train split",
       "row_count": 200,
       "unique_refs_count": 190,
       "duplicate_ref_clusters_count": 8,
@@ -116,6 +120,7 @@
         "text"
       ],
       "row_indices": null,
+      "sampling_rule": "full train split",
       "row_count": 500,
       "unique_refs_count": 478,
       "duplicate_ref_clusters_count": 21,
@@ -142,6 +147,7 @@
         "answer"
       ],
       "row_indices": null,
+      "sampling_rule": "full train split",
       "row_count": 500,
       "unique_refs_count": 460,
       "duplicate_ref_clusters_count": 38,
@@ -168,6 +174,7 @@
         "text"
       ],
       "row_indices": null,
+      "sampling_rule": "full train split",
       "row_count": 500,
       "unique_refs_count": 499,
       "duplicate_ref_clusters_count": 1,
@@ -194,6 +201,7 @@
         "text"
       ],
       "row_indices": null,
+      "sampling_rule": "full train split",
       "row_count": 200,
       "unique_refs_count": 194,
       "duplicate_ref_clusters_count": 5,
@@ -220,6 +228,7 @@
         "answer"
       ],
       "row_indices": null,
+      "sampling_rule": "full train split",
       "row_count": 200,
       "unique_refs_count": 195,
       "duplicate_ref_clusters_count": 1,
@@ -227,7 +236,7 @@
       "domain": "handwriting_paragraph",
       "recipe": "kitab",
       "redistribute_allowed": false,
-      "license_note": "KITAB-Bench / KHATT paragraph train split ONLY (excludes obsolete old-00000-of-00001.parquet)",
+      "license_note": "KITAB-Bench / KHATT paragraph train split ONLY (excludes obsolete old-00000-of-00001.parquet; IDs are train-00000-of-00001:0..199, corresponding to 200..399 in upstream combined old+train glob)",
       "ids_sha256": "cd4da603bc4c9897da0c8d0aad01f78b1b18d5bdd12768f4ba26b4927aadc4a3",
       "refs_sha256": "647cad96f4811718d9dfb6e477076df0b57e4f6d8dbd9b5fb1892be341f4c7a3",
       "images_sha256": "492c29fa98e43e26b74530884084d824ff49bcd1bfaa0ddcb7b419a1f1aa185e"
@@ -246,6 +255,7 @@
         "text"
       ],
       "row_indices": null,
+      "sampling_rule": "full train split",
       "row_count": 200,
       "unique_refs_count": 197,
       "duplicate_ref_clusters_count": 2,
@@ -272,6 +282,7 @@
         "text"
       ],
       "row_indices": null,
+      "sampling_rule": "full train split",
       "row_count": 200,
       "unique_refs_count": 180,
       "duplicate_ref_clusters_count": 18,
@@ -298,6 +309,7 @@
         "text"
       ],
       "row_indices": null,
+      "sampling_rule": "full train split",
       "row_count": 200,
       "unique_refs_count": 200,
       "duplicate_ref_clusters_count": 0,
@@ -324,6 +336,7 @@
         "text"
       ],
       "row_indices": null,
+      "sampling_rule": "full train split",
       "row_count": 200,
       "unique_refs_count": 197,
       "duplicate_ref_clusters_count": 2,
@@ -350,6 +363,7 @@
         "answer"
       ],
       "row_indices": null,
+      "sampling_rule": "full train split",
       "row_count": 10,
       "unique_refs_count": 10,
       "duplicate_ref_clusters_count": 0,
@@ -376,6 +390,7 @@
         "text"
       ],
       "row_indices": null,
+      "sampling_rule": "full train split",
       "row_count": 800,
       "unique_refs_count": 643,
       "duplicate_ref_clusters_count": 70,
@@ -404,6 +419,7 @@
         "markdown"
       ],
       "row_indices": null,
+      "sampling_rule": "full train split",
       "row_count": 400,
       "unique_refs_count": 400,
       "duplicate_ref_clusters_count": 0,
@@ -430,6 +446,7 @@
         "markdown"
       ],
       "row_indices": null,
+      "sampling_rule": "full train split",
       "row_count": 62,
       "unique_refs_count": 62,
       "duplicate_ref_clusters_count": 0,
@@ -475,6 +492,7 @@
         630,
         670,
         710,
+        750,
         790,
         830,
         870,
@@ -505,9 +523,9 @@
         1870,
         1910,
         1950,
-        1990,
-        2030
+        1990
       ],
+      "sampling_rule": "range(30, 1991, 40) (50 deterministic stride-40 pages, zero ad-hoc omissions)",
       "row_count": 50,
       "unique_refs_count": 50,
       "duplicate_ref_clusters_count": 0,
@@ -515,10 +533,10 @@
       "domain": "classical_turath_single_book",
       "recipe": "kitab",
       "redistribute_allowed": false,
-      "license_note": "CC BY-NC-ND 4.0 — DO NOT redistribute images or modified refs; retrieve by pinned row_indices only",
-      "ids_sha256": "8640656cc8f8af489299ababfa994a0463eec9a49beceedc8bfe36c5657ceaad",
-      "refs_sha256": "5a82cb2696dba6354166e88d411ea8cc20b7396e41023fa7afff4bd82dc024b5",
-      "images_sha256": "7768fa364244ce67cd62456b2d6177dc0eb2038d4c8dd85b8334de567da7baa9"
+      "license_note": "CC BY-NC-ND 4.0 — DO NOT redistribute images or modified refs; deterministic stride range(30, 1991, 40) (50 pages, zero ad-hoc omissions)",
+      "ids_sha256": "8d65dc3871987e1d3993049ec93103ddefa71aa1da44ae2c52f11afed74b0185",
+      "refs_sha256": "d3f397665c331aff8d2c46d5f4e75989faea79ca679afaf95978b025ef7a4a56",
+      "images_sha256": "e50eed8b4bc0e90c6bf67173e793946e3a67b0037ae76b6d73c8cb226bf9d4ab"
     }
   }
 }

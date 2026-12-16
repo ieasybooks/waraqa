@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "frozen_date": "2026-12-16",
+  "policy": {
+    "no_loop_killer": "Mid-generation heuristic loop detectors are forbidden for ALL models. Runaways are measured post-hoc via len(hyp) > 2*len(ref) + 20.",
+    "failure_scoring": "Complete API/runtime errors and safety refusals (empty output) are scored as empty string '' in headline all-items metrics AND reported alongside matched successful-only diagnostics and failure/refusal rates.",
+    "khattparagraph_split": "All fresh competitor runs MUST evaluate only data/train-00000-of-00001.parquet (200 rows, IDs train-00000-of-00001:0..199), excluding obsolete old-00000-of-00001.parquet."
+  },
+  "competitors": {
+    "nuqta-0.8b": {
+      "tier": "recurring_core",
+      "hf_repo": "SalahALHaismawi/Nuqta-Arabic-OCR-0.8B",
+      "official_runner": "SalahALHaismawi/nuqta-ocr@9274f2a9b2aa95cb99bb1e7b4d4cc0de90a277c6:benchmarks/run.py (patched only to load train-only parquet on kitab_khattparagraph)",
+      "decoding": {
+        "temperature": 0.0,
+        "repetition_penalty": 1.0,
+        "enable_thinking": false,
+        "max_tokens": 8192,
+        "max_image_pixels": 2400000,
+        "loop_killer": false
+      },
+      "variants": ["as-given", "recommended (page-enlarging via is_page)"],
+      "misraj_archival_reuse": {
+        "source": "SalahALHaismawi/nuqta-ocr@9274f2a9b2aa95cb99bb1e7b4d4cc0de90a277c6:benchmarks/predictions/misraj_dococr/",
+        "note": "Reuse verified 400-page archival predictions for accuracy; never infer speed from archival files."
+      }
+    },
+    "nuqta-4b": {
+      "tier": "recurring_core",
+      "hf_repo": "SalahALHaismawi/Nuqta-Arabic-OCR-4B",
+      "official_runner": "SalahALHaismawi/nuqta-ocr@9274f2a9b2aa95cb99bb1e7b4d4cc0de90a277c6:benchmarks/run.py (patched only to load train-only parquet on kitab_khattparagraph)",
+      "decoding": {
+        "temperature": 0.0,
+        "repetition_penalty": 1.0,
+        "enable_thinking": false,
+        "max_tokens": 8192,
+        "max_image_pixels": 2400000,
+        "loop_killer": false
+      },
+      "variants": ["as-given", "recommended (page-enlarging via is_page)"],
+      "hardware_gate": "Run 5-page 2.4 MP exact BF16 VRAM pilot on main-pc RTX 4070 (12 GB) first; if OOM or offloading occurs, run on 24 GB GPU rather than quantizing.",
+      "misraj_archival_reuse": {
+        "source": "SalahALHaismawi/nuqta-ocr@9274f2a9b2aa95cb99bb1e7b4d4cc0de90a277c6:benchmarks/predictions/misraj_dococr/",
+        "note": "Reuse verified 400-page archival predictions for accuracy; never infer speed from archival files."
+      }
+    },
+    "nuqta-0.8b-gguf-cpu": {
+      "tier": "deployment_timing_check",
+      "hf_repo": "SalahALHaismawi/Nuqta-Arabic-OCR-0.8B-GGUF",
+      "scope": "50 kitab_hindawi + 50 misraj_dococr pages on identical CPU and thread budget as Waraqa for apples-to-apples CPU latency & RSS comparison.",
+      "decoding": {
+        "temperature": 0.0,
+        "max_tokens": 8192,
+        "loop_killer": false
+      }
+    },
+    "qari-0.4.0": {
+      "tier": "one_time_dated_baseline",
+      "hf_repo": "NAMAA-Space/Qari-OCR-0.4.0-VL-4B-Instruct",
+      "prompt": "Free OCR.",
+      "decoding": {
+        "temperature": 0.0,
+        "max_tokens": 2048,
+        "loop_killer": false
+      },
+      "hardware_gate": "Run 5-page 2.4 MP exact BF16 VRAM pilot on main-pc RTX 4070 (12 GB) first; move to 24 GB GPU if OOM.",
+      "contamination_note": "Trained on ~45,000 Seemorg examples; Seemorg-20 excluded from headline comparisons."
+    },
+    "tesseract-5": {
+      "tier": "recurring_core",
+      "language": "ara",
+      "psm_policy": "geometry-matched: --psm 6 for page/block (is_page or multi-line), --psm 7 for single-line crops (or default --psm 3 on pages; exact version, tessdata sha256, and psm logged in run_config.json)",
+      "scope": "KITAB Printed-5 + Misraj-DocOCR + KITAB-PDF + Al-Ghayah-50 (plus published KITAB-13 cited with provenance)"
+    },
+    "tahweel": {
+      "tier": "one_time_dated_baseline",
+      "binary": "tahweel-rs (exact binary version & CLI flags logged in run_config.json)",
+      "scope": "KITAB Printed-5 + Misraj-DocOCR + KITAB-PDF + Al-Ghayah-50",
+      "pricing_note": "Cloud API (Google Cloud Vision backend); log latency, error rate, and USD / 1,000 pages."
+    },
+    "gemini": {
+      "tier": "one_time_dated_baseline",
+      "model_pin": "Exact immutable dated Gemini model snapshot logged in run_config.json",
+      "prompt_kitab": "Transcribe the Arabic text in this image exactly as written. Include only the diacritics (tashkeel) that are visible in the image.",
+      "prompt_markdown": "Convert this document to Markdown: headings, paragraphs, lists and tables in reading order. Include only the diacritics visible in the image.",
+      "decoding": {
+        "temperature": 0.0,
+        "max_output_tokens": 8192,
+        "loop_killer": false
+      },
+      "scope": "KITAB Printed-5 + Misraj-DocOCR + KITAB-PDF + Al-Ghayah-50",
+      "logging": "Log finish_reason, safety_ratings, input/output tokens, latency, failure/refusal %, and exact USD / 1,000 pages."
+    }
+  }
+}

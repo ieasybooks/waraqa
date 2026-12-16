@@ -1,14 +1,14 @@
-"""Render publication-ready benchmark reports, README blocks, and two-panel Pareto SVG strictly from scored JSONs.
+"""Render publication-ready benchmark reports, verdict blocks, and two-panel Pareto SVG strictly from verified JSONs.
 
 Design invariants:
-  - Zero hardcoded or invented benchmark numbers: every number is read directly from ``scores.json``
-    produced by ``eval/score_suite.py``, ``contamination_audit.json`` produced by
-    ``eval/audit_contamination.py``, and ``run_config.json`` provenance files.
-  - Bolding discipline: bolds ONLY row winners where ``row_winners`` confirms the 10,000-replicate
-    paired cluster bootstrap 95% CI against the runner-up excludes 0.
-  - Pre-committed verdict sentence template filled strictly from measured numbers (even if Waraqa trails).
-  - Honest two-panel Pareto SVG: X = complete local disk footprint in MB (log scale), separating
-    line+finder vs full-page footprints; cloud APIs rendered ONLY as horizontal dashed reference lines.
+  - Publication gate: REFUSES to render publication reports unless ``scores.json`` is strictly
+    validated, all included datasets are complete, and no local model used a diagnostic override
+    (unless ``--allow-draft`` is explicitly passed, which stamps a DRAFT warning banner).
+  - Zero hardcoded numbers or hand-written local footprints: table counts come from actual scored
+    samples, and local disk footprints are read from ``provenance.total_model_bytes`` (run_config.json).
+  - Bolding discipline: bolds ONLY Holm-Bonferroni-adjusted all-competitor row winners from ``row_winners``.
+  - Scope discipline: Track 2 displays symmetric plain-text Exact-Letter CER alongside Baseer MARS/TEDS;
+    Track 3 (Al-Ghayah-50) displays KITAB & Legacy Base CER only (never Exact-Letter or tashkeel).
 """
 
 from __future__ import annotations
@@ -17,10 +17,15 @@ import argparse
 import html
 import json
 import math
+import sys
 from pathlib import Path
 from typing import Any
 
-from eval.run_waraqa import DATASET_GROUPS, DEFAULT_LOCK_PATH, load_lock
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from eval.run_waraqa import DATASET_GROUPS, DEFAULT_LOCK_PATH, load_lock  # noqa: E402
 
 DATASET_LABELS: dict[str, tuple[str, str]] = {
     "kitab_arabicocr": ("KITAB ArabicOCR", "Printed news blocks"),
@@ -58,36 +63,109 @@ def _bold_if(text: str, is_winner: bool) -> str:
     return f"**{text}**" if is_winner else text
 
 
+def validate_scores_for_publication(
+    scores: dict[str, Any], model_order: list[str], *, allow_draft: bool = False
+) -> None:
+    """Refuse publication rendering for partial, non-strict, or diagnostic-override runs."""
+    if allow_draft:
+        return
+    if not scores.get("strict_validated"):
+        raise ValueError("refusing publication render: scores.json was produced with --allow-partial (not strict)")
+    if not scores.get("all_complete"):
+        raise ValueError("refusing publication render: one or more datasets in scores.json are incomplete")
+    models = scores.get("models", {})
+    for m in model_order:
+        if m not in models:
+            raise ValueError(f"refusing publication render: requested model {m!r} missing from scores.json")
+        prov = models[m].get("provenance", {})
+        if prov.get("has_run_config"):
+            if prov.get("status") != "complete":
+                raise ValueError(f"refusing publication render: model {m!r} run_config status={prov.get('status')!r}")
+            if prov.get("diagnostic_override"):
+                raise ValueError(f"refusing publication render: model {m!r} used a diagnostic_override")
+            if prov.get("lock_matches") is False:
+                raise ValueError(f"refusing publication render: model {m!r} lock_sha256 mismatches current lock")
+
+
+def _find_macro_comparison(scores: dict[str, Any], key_a: str, key_b: str, group: str) -> dict[str, Any] | None:
+    comps = scores.get("comparisons", {})
+    fwd = comps.get(f"{key_a}__vs__{key_b}", {}).get("kitab_macro", {}).get(group)
+    if fwd is not None:
+        return fwd
+    rev = comps.get(f"{key_b}__vs__{key_a}", {}).get("kitab_macro", {}).get(group)
+    if rev is None:
+        return None
+    lo, hi = rev["ci95"]
+    return {
+        **rev,
+        "point_a": rev["point_b"],
+        "point_b": rev["point_a"],
+        "diff_a_minus_b": -rev["diff_a_minus_b"],
+        "ci95": [-hi, -lo],
+        "winner": "A" if rev["winner"] == "B" else ("B" if rev["winner"] == "A" else rev["winner"]),
+    }
+
+
 def render_precommitted_verdict(
     scores: dict[str, Any],
     *,
     waraqa_key: str,
     nuqta4b_key: str,
+    nuqta4b_footprint_label: str = "9.75 GB GPU",
+    allow_draft: bool = False,
 ) -> str:
-    """Fill the pre-committed README verdict sentence strictly from measured KITAB Printed-5 and OOS-8 numbers."""
+    """Fill the pre-committed README verdict sentence strictly from measured KITAB Printed-5 & OOS-8 numbers + CIs."""
+    validate_scores_for_publication(scores, [waraqa_key, nuqta4b_key], allow_draft=allow_draft)
     models = scores["models"]
-    if waraqa_key not in models or nuqta4b_key not in models:
-        raise KeyError(f"verdict requires both {waraqa_key!r} and {nuqta4b_key!r} in scores.json")
     w_sum = models[waraqa_key]["kitab_summary"]
     n_sum = models[nuqta4b_key]["kitab_summary"]
-    if "kitab_printed_5" not in w_sum or "kitab_printed_5" not in n_sum:
-        raise KeyError("verdict requires full 5-set kitab_printed_5 scores for both Waraqa and Nuqta-4B")
-    if "kitab_oos_8" not in w_sum or "kitab_oos_8" not in n_sum:
-        raise KeyError("verdict requires full 8-set kitab_oos_8 scores for both Waraqa and Nuqta-4B")
+    for g in ("kitab_printed_5", "kitab_oos_8"):
+        if g not in w_sum or g not in n_sum:
+            raise KeyError(f"verdict requires full {g} scores for both {waraqa_key!r} and {nuqta4b_key!r}")
 
+    w_mb = models[waraqa_key].get("provenance", {}).get("total_model_bytes")
+    if not w_mb:
+        raise ValueError(f"verdict requires verified provenance.total_model_bytes for {waraqa_key!r}")
+    w_mb_str = f"{w_mb / 1e6:.1f} MB"
+
+    n_printed = w_sum["kitab_printed_5"]["items"]
+    n_oos_items = w_sum["kitab_oos_8"]["items"]
     w_p = 100.0 * w_sum["kitab_printed_5"]["cer_unrounded"]
     n_p = 100.0 * n_sum["kitab_printed_5"]["cer_unrounded"]
     delta_pp = w_p - n_p
+    p_comp = _find_macro_comparison(scores, waraqa_key, nuqta4b_key, "kitab_printed_5")
+
+    if p_comp is not None and p_comp.get("ci_reliable"):
+        lo, hi = p_comp["ci95"]
+        ci_txt = f"95% CI [{100 * lo:+.2f}, {100 * hi:+.2f}] pp"
+        if p_comp["winner"] == "tie":
+            printed_rel = (
+                f"**statistically tied with** Nuqta-4B (`{n_p:.2f}%`, `{nuqta4b_footprint_label}`; "
+                f"Δ = `{delta_pp:+.2f} pp`, {ci_txt})"
+            )
+        else:
+            rel_word = "ahead of" if delta_pp < 0 else "behind"
+            printed_rel = (
+                f"**{abs(delta_pp):.2f} pp {rel_word}** Nuqta-4B (`{n_p:.2f}%`, `{nuqta4b_footprint_label}`; {ci_txt})"
+            )
+    else:
+        rel_word = "ahead of" if delta_pp < 0 else "behind"
+        printed_rel = f"**{abs(delta_pp):.2f} pp {rel_word}** Nuqta-4B (`{n_p:.2f}%`, `{nuqta4b_footprint_label}`)"
+
     w_oos = 100.0 * w_sum["kitab_oos_8"]["cer_unrounded"]
     n_oos = 100.0 * n_sum["kitab_oos_8"]["cer_unrounded"]
-    ratio = w_oos / max(n_oos, 1e-6)
-    rel_word = "ahead of" if delta_pp < 0 else "behind"
+    if w_oos > n_oos and n_oos > 0:
+        oos_clause = f"Nuqta-4B has **{w_oos / n_oos:.1f}× lower error** (`{n_oos:.2f}%` vs `{w_oos:.2f}%`)"
+    elif n_oos > w_oos and w_oos > 0:
+        oos_clause = f"Waraqa has **{n_oos / w_oos:.1f}× lower error** (`{w_oos:.2f}%` vs `{n_oos:.2f}%`)"
+    else:
+        oos_clause = f"Nuqta-4B scores `{n_oos:.2f}%` vs Waraqa `{w_oos:.2f}%`"
+
     return (
-        f"On full machine-printed Arabic benchmarks (KITAB printed 5 sets, `n = 1,750`), "
-        f"Waraqa (`24.3 MB` reader / `29.1 MB` with line detector / `224.1 MB` full page pipeline, CPU-only) "
-        f"achieves **{w_p:.2f}% CER** — **{abs(delta_pp):.2f} pp {rel_word}** Nuqta-4B (`{n_p:.2f}%`, `9.75 GB` GPU). "
-        f"On handwriting, medieval manuscripts, street signs, and complex mixed documents (KITAB out-of-scope 8 sets, "
-        f"`n = 2,010`), Nuqta-4B has **{ratio:.1f}× lower error** (`{n_oos:.2f}%` vs `{w_oos:.2f}%`)."
+        f"On full machine-printed Arabic benchmarks (KITAB printed 5 sets, `n = {n_printed:,}`), "
+        f"Waraqa (`{w_mb_str}` complete CPU pipeline) achieves **{w_p:.2f}% CER** — {printed_rel}. "
+        f"On handwriting, medieval manuscripts, antique print, and street signs (KITAB out-of-scope 8 sets, "
+        f"`n = {n_oos_items:,}`), {oos_clause}."
     )
 
 
@@ -99,43 +177,61 @@ def render_benchmarks_markdown(
     display_names: dict[str, str],
     waraqa_key: str | None = None,
     nuqta4b_key: str | None = None,
+    nuqta4b_footprint_label: str = "9.75 GB GPU",
     contamination: dict[str, Any] | None = None,
     deployment_rows: list[dict[str, Any]] | None = None,
+    allow_draft: bool = False,
 ) -> str:
-    """Render full ``BENCHMARKS.md`` with all 16 datasets, CIs, sensitivity slices, and deployment metrics."""
+    """Render full ``BENCHMARKS.md`` with strict publication gating, Holm-corrected bolding, and scope discipline."""
+    validate_scores_for_publication(scores, model_order, allow_draft=allow_draft)
     models = scores["models"]
-    winners_ds = scores.get("row_winners", {}).get("datasets", {})
-    winners_macro = scores.get("row_winners", {}).get("kitab_macro", {})
+    rw = scores.get("row_winners", {})
+    winners_ds = rw.get("datasets", {})
+    winners_macro = rw.get("kitab_macro", {})
+    winners_t2_mars = rw.get("track2_mars", {})
+    winners_t2_plain = rw.get("track2_plain_exact", {})
 
-    lines: list[str] = [
-        "# Waraqa Reproducible Benchmarks",
-        "",
-        "All numbers below are generated automatically by `eval/score_suite.py` using vendored, unchanged",
-        "KITAB-Bench (`eval/vendor/kitab_official.py`) and Misraj-DocOCR / Baseer (`eval/vendor/nuqta_score.py`)",
-        "scorers against pinned Hugging Face revisions in `eval/datasets.lock.json`.",
-        "",
-        "- **Bolding rule:** Only statistically backed row winners whose 10,000-replicate paired cluster",
-        "  bootstrap 95% CI against the runner-up excludes 0 are bolded.",
-        "- **`kitab_khattparagraph` split note:** Uses the official 200-row `train` split only (excluding the",
-        "  obsolete `old-00000-of-00001.parquet` split).",
-        "- **Waraqa invocation:** Single frozen geometry-only router identical to `nuqta.preprocess.is_page`",
-        "  (`max(w,h)/min(w,h) <= 2.0 and min(w,h) >= 450`), isolated 1 page per call, `include_headers=True`,",
-        "  zero dataset names passed to Waraqa.",
-        "",
-    ]
+    lines: list[str] = ["# Waraqa Reproducible Benchmarks", ""]
+    if allow_draft and (not scores.get("strict_validated") or not scores.get("all_complete")):
+        lines.extend(
+            [
+                "> [!WARNING]",
+                "> **DRAFT / UNVERIFIED REPORT:** Generated with `--allow-draft` from partial or unverified data.",
+                "",
+            ]
+        )
+
+    lines.extend(
+        [
+            "All numbers below are generated automatically by `eval/score_suite.py` using vendored, unchanged",
+            "KITAB-Bench (`eval/vendor/kitab_official.py`) and Misraj-DocOCR / Baseer (`eval/vendor/nuqta_score.py`)",
+            "scorers against pinned Hugging Face revisions in `eval/datasets.lock.json`.",
+            "",
+            "- **Bolding rule:** Only Holm-Bonferroni-adjusted (`alpha = 0.05`) all-competitor row winners with",
+            "  `>= 20` independent resampling clusters and 10,000-replicate paired cluster bootstrap 95% CIs",
+            "  excluding 0 are bolded.",
+            "- **`kitab_khattparagraph` split note:** Uses the official 200-row `train` split only (excluding the",
+            "  obsolete `old-00000-of-00001.parquet` split).",
+            "- **Waraqa invocation:** Frozen geometry-only router (`nuqta.preprocess.is_page`, adopted 2026-12-16;",
+            "  see `eval/datasets.lock.json`), isolated 1 page per call. Output format is selected by track recipe",
+            "  (`plain_text(include_headers=True)` on KITAB; shipped `export.markdown` on Misraj / KITAB-PDF),",
+            "  symmetric with `nuqta-ocr/benchmarks/run.py`.",
+            "",
+        ]
+    )
 
     if waraqa_key and nuqta4b_key and waraqa_key in models and nuqta4b_key in models:
         ws = models[waraqa_key]["kitab_summary"]
         ns = models[nuqta4b_key]["kitab_summary"]
         if "kitab_printed_5" in ws and "kitab_printed_5" in ns and "kitab_oos_8" in ws and "kitab_oos_8" in ns:
-            lines.extend(
-                [
-                    "## Headline Summary",
-                    "",
-                    "> " + render_precommitted_verdict(scores, waraqa_key=waraqa_key, nuqta4b_key=nuqta4b_key),
-                    "",
-                ]
+            verdict = render_precommitted_verdict(
+                scores,
+                waraqa_key=waraqa_key,
+                nuqta4b_key=nuqta4b_key,
+                nuqta4b_footprint_label=nuqta4b_footprint_label,
+                allow_draft=allow_draft,
             )
+            lines.extend(["## Headline Summary", "", f"> {verdict}", ""])
 
     headers = ["Dataset", "Domain", "n"] + [display_names.get(m, m) for m in model_order]
     sep = ["---", "---", "---:"] + ["---:" for _ in model_order]
@@ -143,13 +239,20 @@ def render_benchmarks_markdown(
     def _table_header() -> list[str]:
         return ["| " + " | ".join(headers) + " |", "| " + " | ".join(sep) + " |"]
 
+    def _actual_n(ds_name: str) -> str:
+        counts = sorted(
+            {models[m]["datasets"][ds_name]["samples"] for m in model_order if ds_name in models[m]["datasets"]}
+        )
+        if not counts:
+            return "—"
+        return str(counts[0]) if len(counts) == 1 else "/".join(str(c) for c in counts)
+
     def _dataset_row(ds_name: str) -> str:
         lbl, dom = DATASET_LABELS.get(ds_name, (ds_name, ""))
-        n_items = lock["datasets"][ds_name]["row_count"]
         bold_m = winners_ds.get(ds_name, {}).get("bold_winner")
-        cells = [lbl, dom, str(n_items)]
+        cells = [lbl, dom, _actual_n(ds_name)]
         for m in model_order:
-            ds_s = models.get(m, {}).get("datasets", {}).get(ds_name)
+            ds_s = models[m]["datasets"].get(ds_name)
             if ds_s is None:
                 cells.append("—")
             else:
@@ -161,15 +264,17 @@ def render_benchmarks_markdown(
 
     def _macro_row(group_key: str, label: str, domain_note: str) -> str:
         bold_m = winners_macro.get(group_key, {}).get("bold_winner")
-        n_items = None
+        counts = sorted(
+            {
+                models[m]["kitab_summary"][group_key]["items"]
+                for m in model_order
+                if group_key in models[m]["kitab_summary"]
+            }
+        )
+        n_txt = str(counts[0]) if len(counts) == 1 else ("/".join(str(c) for c in counts) if counts else "—")
+        cells = [f"**{label}**", domain_note, n_txt]
         for m in model_order:
-            gs = models.get(m, {}).get("kitab_summary", {}).get(group_key)
-            if gs is not None:
-                n_items = gs["items"]
-                break
-        cells = [f"**{label}**", domain_note, str(n_items or "—")]
-        for m in model_order:
-            gs = models.get(m, {}).get("kitab_summary", {}).get(group_key)
+            gs = models[m]["kitab_summary"].get(group_key)
             if gs is None:
                 cells.append("—")
             else:
@@ -178,7 +283,7 @@ def render_benchmarks_markdown(
         return "| " + " | ".join(cells) + " |"
 
     # Track 1A: KITAB Printed
-    lines.extend(["## Track 1A — Machine-Printed Arabic (KITAB Printed, 5 Sets, n = 1,750)", "", *_table_header()])
+    lines.extend(["## Track 1A — Machine-Printed Arabic (KITAB Printed, 5 Sets)", "", *_table_header()])
     for ds_name in DATASET_GROUPS["kitab_printed"]:
         lines.append(_dataset_row(ds_name))
     lines.append(_macro_row("kitab_printed_5", "5-Set Printed Avg (derived subgroup)", "official 2dp (unrounded)"))
@@ -186,7 +291,11 @@ def render_benchmarks_markdown(
 
     # Track 1B: KITAB Out-of-Scope + All-13 Official Macro
     lines.extend(
-        ["## Track 1B — Out-of-Scope (Handwriting, Manuscripts, Scene Text, 8 Sets, n = 2,010)", "", *_table_header()]
+        [
+            "## Track 1B — Out-of-Scope (Handwriting, Manuscripts, Antique Print, Scene Text, 8 Sets)",
+            "",
+            *_table_header(),
+        ]
     )
     for ds_name in DATASET_GROUPS["kitab_oos"]:
         lines.append(_dataset_row(ds_name))
@@ -194,78 +303,108 @@ def render_benchmarks_markdown(
     lines.append(_macro_row("kitab_all_13", "All-13 Official KITAB-Bench Macro", "official 2dp (unrounded)"))
     lines.append("")
 
-    # Track 2: Mixed Documents & Tables (Official Baseer/Misraj + Symmetric Plain Text)
+    # Track 2: Mixed Documents & Tables (Official Baseer/Misraj + Symmetric Plain Exact-Letter CER)
     lines.extend(
         [
-            "## Track 2 — Mixed Real Documents & Complex Tables (n = 462)",
+            "## Track 2 — Mixed Real Documents & Complex Tables",
             "",
             (
-                "| Dataset | Model | Baseer CER | TEDS | MARS | Plain CER (w/ cells) | "
+                "| Dataset | Model | n | Baseer CER | TEDS | MARS | Plain Exact-Letter CER (w/ cells) | "
                 "Plain Median CER | Token-Multiset F1 | Runaways | Errors |"
             ),
-            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
     )
     for ds_name in DATASET_GROUPS["mixed"]:
         lbl, _ = DATASET_LABELS[ds_name]
+        mars_win = winners_t2_mars.get(ds_name, {}).get("bold_winner")
+        plain_win = winners_t2_plain.get(ds_name, {}).get("bold_winner")
         for m in model_order:
-            ds_s = models.get(m, {}).get("datasets", {}).get(ds_name)
+            ds_s = models[m]["datasets"].get(ds_name)
             if ds_s is None:
                 continue
             sp = ds_s.get("symmetric_plain", {})
+            mars_cell = _bold_if(_num(ds_s.get("mars")), mars_win == m)
+            plain_cell = _bold_if(_pct(sp.get("exact_letter_cer")), plain_win == m)
             lines.append(
-                f"| {lbl} | {display_names.get(m, m)} | {_pct(ds_s['cer'])} | {_num(ds_s.get('teds'))} | "
-                f"{_num(ds_s.get('mars'))} | {_pct(sp.get('kitab_cer'))} | {_pct(sp.get('kitab_page_median'))} | "
-                f"{_pct(sp.get('token_multiset_f1'))} | {ds_s['runaways']} | {ds_s['errors']} |"
+                f"| {lbl} | {display_names.get(m, m)} | {ds_s['samples']} | {_pct(ds_s['cer'])} | "
+                f"{_num(ds_s.get('teds'))} | {mars_cell} | {plain_cell} | "
+                f"{_pct(sp.get('exact_letter_page_median'))} | {_pct(sp.get('token_multiset_f1'))} | "
+                f"{ds_s['runaways']} | {ds_s['errors']} |"
             )
     lines.append("")
 
-    # Track 3: Al-Ghayah-50 Case Study
+    # Track 3: Al-Ghayah-50 Case Study (KITAB CER & Legacy Base CER ONLY — zero Exact-Letter/tashkeel claims!)
     lines.extend(
         [
-            "## Track 3 (Phase 1) — Classical Turath Case Study (`Al-Ghayah-50`, 1 Book, n = 50)",
+            "## Track 3 (Phase 1) — Classical Turath Case Study (`Al-Ghayah-50`, 1 Book)",
             "",
             "> **Scope note:** Single classical work (`freococo/ocr_arabic_books`, CC BY-NC-ND 4.0 — retrieved by",
-            "> pinned row IDs, never redistributed). References come from a digital Shamela edition (~9.5 harakat",
-            "> per 100 letters), so only **KITAB CER** and **Legacy Base CER** are reported here.",
+            "> deterministic stride `range(30, 1991, 40)`, never redistributed; all 50 pages come from a v1",
+            "> development book and count as 1 book-level cluster). References come from a digital Shamela edition",
+            "> (~9.5 harakat / 100 letters), so ONLY **KITAB CER** and **Legacy Base CER** are reported here.",
             "",
-            "| Model | KITAB CER | Legacy Base CER | Exact-Letter CER | Page Median CER | Runaways | Errors |",
+            "| Model | n | KITAB CER | Legacy Base CER | Page Median CER | Runaways | Errors |",
             "|---|---:|---:|---:|---:|---:|---:|",
         ]
     )
     for m in model_order:
-        ds_s = models.get(m, {}).get("datasets", {}).get("al_ghayah_50")
+        ds_s = models[m]["datasets"].get("al_ghayah_50")
         if ds_s is None:
             continue
         lines.append(
-            f"| {display_names.get(m, m)} | {_pct(ds_s['cer'])} | {_pct(ds_s['legacy_base_cer'])} | "
-            f"{_pct(ds_s['exact_letter_cer'])} | {_pct(ds_s['cer_page_median'])} | "
+            f"| {display_names.get(m, m)} | {ds_s['samples']} | {_pct(ds_s['cer'])} | "
+            f"{_pct(ds_s['legacy_base_cer'])} | {_pct(ds_s['cer_page_median'])} | "
             f"{ds_s['runaways']} | {ds_s['errors']} |"
         )
     lines.append("")
 
-    # Sensitivity slices (never_seen & clean_both)
+    # Sensitivity slices (explicitly shows 0-unseen datasets + honest "Unflagged by available screens" label!)
     lines.extend(
         [
-            "## Sensitivity Checks (Never-Seen & Contamination-Clean Subsets)",
+            "## Sensitivity Checks (Never-Seen & Unflagged-by-Available-Screens Subsets)",
+            "",
+            "> Note: `kitab_arabicocr`, `kitab_hindawi`, `kitab_patsocr`, `kitab_historicalbooks`, and `al_ghayah_50`",
+            "> have 0 never-seen items (all previously evaluated or from a v1 development book), so a Printed-5",
+            "> never-seen aggregate is not applicable. `*` denotes datasets with dataset-level upstream provenance",
+            "> disclosures without item-level ID lists (see `CONTAMINATION.md`).",
             "",
             "| Dataset | Slice | " + " | ".join(display_names.get(m, m) for m in model_order) + " |",
             "|---|---|" + "|".join("---:" for _ in model_order) + "|",
         ]
     )
+    contam_ds = (contamination or {}).get("datasets", {})
     for ds_name in lock["datasets"]:
-        for slice_key, slice_label in (("never_seen", "Never-seen (`dev_ids.json`)"), ("clean_both", "Clean for both")):
-            vals = [models.get(m, {}).get("sensitivity", {}).get(ds_name, {}).get(slice_key) for m in model_order]
+        for slice_key, slice_label in (
+            ("never_seen", "Never-seen (`dev_ids.json`)"),
+            ("unflagged_by_available_screens", "Unflagged by avail. screens"),
+        ):
+            vals = [models[m].get("sensitivity", {}).get(ds_name, {}).get(slice_key) for m in model_order]
             if not any(vals):
                 continue
-            n_slice = next(v["samples"] for v in vals if v is not None)
-            row_cells = [f"`{ds_name}`", f"{slice_label} (n={n_slice})"] + [
-                _pct(v["cer"]) if v is not None else "—" for v in vals
-            ]
+            first_v = next(v for v in vals if v is not None)
+            n_slice = first_v["samples"]
+            caveat = (
+                " *"
+                if (
+                    slice_key == "unflagged_by_available_screens"
+                    and contam_ds.get(ds_name, {}).get("has_unresolved_upstream_provenance")
+                )
+                else ""
+            )
+            if n_slice == 0:
+                note = first_v.get("note", "0 items")
+                row_cells = [f"`{ds_name}`", f"{slice_label} (n=0)"] + [
+                    f"*{note}*" if i == 0 else "—" for i in range(len(model_order))
+                ]
+            else:
+                row_cells = [f"`{ds_name}`", f"{slice_label} (n={n_slice}){caveat}"] + [
+                    _pct(v["cer"]) if v is not None else "—" for v in vals
+                ]
             lines.append("| " + " | ".join(row_cells) + " |")
     lines.append("")
 
-    # Paired bootstrap CIs for key comparisons
+    # Paired cluster bootstrap CIs for key comparisons
     if scores.get("comparisons"):
         n_rep = scores.get("bootstrap_replicates", 10000)
         b_seed = scores.get("bootstrap_seed", 0)
@@ -273,8 +412,8 @@ def render_benchmarks_markdown(
             [
                 f"## Paired Cluster Bootstrap 95% CIs ({n_rep:,} Replicates, seed={b_seed})",
                 "",
-                "| Comparison | Scope | Δ CER (A − B) | 95% CI | Winner |",
-                "|---|---|---:|---:|---|",
+                "| Comparison | Scope | Δ CER (A − B) | 95% CI | Two-sided p | Verdict |",
+                "|---|---|---:|---:|---:|---|",
             ]
         )
         for comp in scores["comparisons"].values():
@@ -285,10 +424,10 @@ def render_benchmarks_markdown(
                 if mc is None:
                     continue
                 lo, hi = mc["ci95"]
-                win = a_lbl if mc["winner"] == "A" else (b_lbl if mc["winner"] == "B" else "tie")
+                win = a_lbl if mc["winner"] == "A" else (b_lbl if mc["winner"] == "B" else mc["winner"])
                 lines.append(
                     f"| {a_lbl} vs {b_lbl} | `{gname}` | {100 * mc['diff_a_minus_b']:+.2f} pp | "
-                    f"[{100 * lo:+.2f}, {100 * hi:+.2f}] pp | {win} |"
+                    f"[{100 * lo:+.2f}, {100 * hi:+.2f}] pp | {mc['p_value']:.4f} | {win} |"
                 )
         lines.append("")
 
@@ -314,10 +453,10 @@ def render_benchmarks_markdown(
     if contamination is not None:
         lines.extend(
             [
-                "## Contamination Disclosure",
+                "## Contamination & Exposure Disclosure",
                 "",
                 "See [CONTAMINATION.md](CONTAMINATION.md) for the full 4,272-item screen across all Waraqa training",
-                "sources and symmetric competitor disclosures.",
+                "sources, validation/source pools, development exposure, and symmetric competitor disclosures.",
                 "",
             ]
         )
@@ -333,7 +472,7 @@ def render_pareto_svg(
     cloud_refs_all13: list[dict[str, Any]] = (),
     title: str = "Waraqa Accuracy vs. Complete Local Disk Footprint",
 ) -> str:
-    """Render an honest two-panel Pareto SVG (X = local disk MB log scale, Y = CER %, cloud APIs as dashed lines)."""
+    """Render an honest two-panel Pareto SVG (X = complete local disk MB log scale, cloud APIs as dashed lines)."""
     w, h = 1120, 480
     panels = [
         ("Printed Arabic (KITAB 5 sets, n = 1,750)", points_printed, cloud_refs_printed, 70, 520),
@@ -368,7 +507,6 @@ def render_pareto_svg(
         def y_pos(cer_pct: float, ym: float = y_max) -> float:
             return bot_y - (cer_pct / ym) * (bot_y - top_y)
 
-        # Panel frame & grid
         svg.append(
             f'<rect x="{x0}" y="{top_y}" width="{x1 - x0}" height="{bot_y - top_y}" '
             f'fill="#f9fafb" stroke="#d1d5db" stroke-width="1"/>'
@@ -416,7 +554,6 @@ def render_pareto_svg(
             f'transform="rotate(-90 {x0 - 44} {(top_y + bot_y) / 2})">KITAB Macro CER (%)</text>'
         )
 
-        # Cloud API dashed reference lines
         for c in clouds:
             cy = y_pos(c["cer_pct"])
             color = c.get("color", "#6b7280")
@@ -430,7 +567,6 @@ def render_pareto_svg(
                 f"{html.escape(c['label'])} ({c['cer_pct']:.2f}% · Cloud)</text>"
             )
 
-        # Local model scatter points
         for p in pts:
             px = x_pos(p["disk_mb"], x0, x1)
             py = y_pos(p["cer_pct"])
@@ -452,6 +588,19 @@ def render_pareto_svg(
     return "\n".join(svg) + "\n"
 
 
+def _resolve_verified_disk_mb(model_key: str, model_entry: dict[str, Any], spec: dict[str, Any]) -> float:
+    """Resolve local model footprint strictly from ``provenance.total_model_bytes`` (never arbitrary metadata)."""
+    prov_bytes = model_entry.get("provenance", {}).get("total_model_bytes")
+    if prov_bytes is not None:
+        return float(prov_bytes) / 1e6
+    if "verified_total_bytes" in spec:
+        return float(spec["verified_total_bytes"]) / 1e6
+    raise ValueError(
+        f"Pareto plot requires verified disk bytes for local model {model_key!r} "
+        "(either provenance.total_model_bytes in run_config.json or verified_total_bytes in metadata)"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--scores", type=Path, required=True, help="scores.json from eval/score_suite.py")
@@ -461,6 +610,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--benchmarks-md", type=Path, help="output BENCHMARKS.md path")
     ap.add_argument("--pareto-svg", type=Path, help="output two-panel Pareto SVG path")
     ap.add_argument("--verdict-out", type=Path, help="optional file to write pre-committed verdict sentence")
+    ap.add_argument("--allow-draft", action="store_true", help="allow rendering partial/unverified draft reports")
     args = ap.parse_args(argv)
 
     lock = load_lock(args.lock)
@@ -472,6 +622,9 @@ def main(argv: list[str] | None = None) -> int:
     display_names: dict[str, str] = meta.get("display_names", {})
     waraqa_key = meta.get("waraqa_key")
     nuqta4b_key = meta.get("nuqta4b_key")
+    nuqta4b_footprint_label = meta.get("nuqta4b_footprint_label", "9.75 GB GPU")
+
+    validate_scores_for_publication(scores, model_order, allow_draft=args.allow_draft)
 
     if args.benchmarks_md is not None:
         md = render_benchmarks_markdown(
@@ -481,8 +634,10 @@ def main(argv: list[str] | None = None) -> int:
             display_names=display_names,
             waraqa_key=waraqa_key,
             nuqta4b_key=nuqta4b_key,
+            nuqta4b_footprint_label=nuqta4b_footprint_label,
             contamination=contamination,
             deployment_rows=meta.get("deployment_rows"),
+            allow_draft=args.allow_draft,
         )
         args.benchmarks_md.parent.mkdir(parents=True, exist_ok=True)
         args.benchmarks_md.write_text(md, encoding="utf-8")
@@ -491,7 +646,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.verdict_out is not None:
         if not waraqa_key or not nuqta4b_key:
             raise ValueError("--verdict-out requires waraqa_key and nuqta4b_key in --metadata")
-        verdict = render_precommitted_verdict(scores, waraqa_key=waraqa_key, nuqta4b_key=nuqta4b_key)
+        verdict = render_precommitted_verdict(
+            scores,
+            waraqa_key=waraqa_key,
+            nuqta4b_key=nuqta4b_key,
+            nuqta4b_footprint_label=nuqta4b_footprint_label,
+            allow_draft=args.allow_draft,
+        )
         args.verdict_out.parent.mkdir(parents=True, exist_ok=True)
         args.verdict_out.write_text(verdict + "\n", encoding="utf-8")
         print(f"Saved {args.verdict_out}")
@@ -503,8 +664,10 @@ def main(argv: list[str] | None = None) -> int:
         for mkey, spec in footprints.items():
             if mkey not in scores["models"]:
                 continue
-            ks = scores["models"][mkey]["kitab_summary"]
+            mentry = scores["models"][mkey]
+            ks = mentry["kitab_summary"]
             is_cloud = bool(spec.get("cloud"))
+            disk_mb = None if is_cloud else _resolve_verified_disk_mb(mkey, mentry, spec)
             if "kitab_printed_5" in ks:
                 entry = {
                     "label": spec.get("label", display_names.get(mkey, mkey)),
@@ -516,7 +679,7 @@ def main(argv: list[str] | None = None) -> int:
                 if is_cloud:
                     cloud_printed.append(entry)
                 else:
-                    entry["disk_mb"] = float(spec["disk_mb_printed"])
+                    entry["disk_mb"] = disk_mb
                     pts_printed.append(entry)
             if "kitab_all_13" in ks:
                 entry = {
@@ -529,7 +692,7 @@ def main(argv: list[str] | None = None) -> int:
                 if is_cloud:
                     cloud_all13.append(entry)
                 else:
-                    entry["disk_mb"] = float(spec["disk_mb_all13"])
+                    entry["disk_mb"] = disk_mb
                     pts_all13.append(entry)
 
         svg = render_pareto_svg(
