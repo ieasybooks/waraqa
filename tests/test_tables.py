@@ -26,8 +26,7 @@ def test_line_spilling_past_row_rule_stays_in_its_row():
 
 def test_line_with_no_cell_overlap_stays_in_its_row():
     # Issue #8 page B: the lone digit starts 6px right of its predicted cell,
-    # so it overlaps nothing; nearest-centre used to drop it into the row
-    # below. Row-first matching keeps it with the row it vertically overlaps.
+    # so nearest-centre matching used to put it in the totals row below.
     cells = [
         Cell((400, 658, 600, 734), 0, 0),
         Cell((610, 658, 800, 734), 0, 1),
@@ -81,6 +80,7 @@ def test_rowspan_cell_collects_lines_from_both_rows():
         [("R1", (400, 10, 600, 50)), ("L1", (100, 20, 300, 60)), ("R2", (400, 18, 600, 98))],
         [("١-", (320, 145, 340, 172)), ("word", (100, 100, 300, 180))],
         [("١-", (320, 110, 340, 140)), ("word", (100, 100, 300, 180))],
+        [("١-", (320, 145, 340, 172)), ("word", (100, 100, 300, 180)), ("next", (100, 170, 300, 235))],
         [("first", (10, 0, 90, 40)), ("last", (120, 65, 180, 65))],
     ],
 )
@@ -135,6 +135,17 @@ def test_gaps_use_nearest_edges_before_centers_and_warn_once(caplog):
     assert table.rows == [["year", ""], ["", "price"]]
     assert len(caplog.records) == 1
     assert "2 line(s)" in caplog.text and "price" not in caplog.text and "year" not in caplog.text
+
+
+def test_spill_almost_entirely_in_one_cell_beats_a_sliver_in_another_row():
+    cells = [
+        Cell((0, 0, 80, 60), 0, 0),
+        Cell((100, 0, 200, 125), 0, 1),
+        Cell((0, 70, 100, 130), 1, 0),
+        Cell((100, 118, 200, 190), 1, 1),
+    ]
+    table = grid_table(cells, [(105, 85, 201, 120)], ["digit"])
+    assert table is not None and table.rows == [["digit", ""], ["", ""]]
 
 
 def test_incidental_graze_does_not_pull_text_away_from_its_row():

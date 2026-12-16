@@ -29,7 +29,6 @@ class Rules:
     ends: list[int]
 
     def slot(self, center: float) -> int | None:
-        # A center on any part of the stroke is ambiguous.
         i = bisect_left(self.starts, center)
         if 0 < i < len(self.starts) and self.ends[i - 1] < center < self.starts[i]:
             return self.first + i - 1
@@ -38,14 +37,16 @@ class Rules:
 
 def _axis_rules(
     ink: np.ndarray,
-    origin: int,
-    limits: tuple[float, float],
-    length: float,
+    offset: tuple[int, int],
+    box: Sequence[float],
     slots: Sequence[tuple[int, int, float]],
     lines: Sequence[Sequence[float]],
     axis: int,
-    cross_origin: int,
 ) -> Rules | None:
+    if axis == 0:
+        ink = ink.T
+    origin, cross_origin = offset[axis], offset[1 - axis]
+    length = box[3 - axis] - box[1 - axis]
     first = min(start for start, _, _ in slots)
     count = max(end for _, end, _ in slots) - first
     if count < 2 or count + 1 > ink.shape[0] or length > ink.shape[1]:
@@ -53,15 +54,18 @@ def _axis_rules(
 
     # Long continuous runs exclude lettering and dotted leaders. A partial
     # separator can still be useful beside a merged cell.
-    kernel = np.ones((1, math.ceil(0.6 * length)), np.uint8)
-    strokes = cv2.morphologyEx(ink, cv2.MORPH_OPEN, kernel, borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    run = math.ceil(0.6 * length)
+    kernel = np.ones((1, run), np.uint8)
+    # Opposite anchors preserve the ends of partial rules even for an even kernel.
+    runs = cv2.erode(ink, kernel, anchor=(0, 0), borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    strokes = cv2.dilate(runs, kernel, anchor=(run - 1, 0), borderType=cv2.BORDER_CONSTANT, borderValue=0)
     transitions = np.flatnonzero(np.diff(strokes.any(axis=1), prepend=False, append=False))
     if len(transitions) != 2 * (count + 1):
         return None
     starts = transitions[::2] + origin
     ends = transitions[1::2] + origin
     centers = (starts + ends) / 2
-    if abs(centers[0] - limits[0]) > PAD or abs(centers[-1] - limits[1]) > PAD:
+    if abs(centers[0] - box[axis]) > PAD or abs(centers[-1] - box[axis + 2]) > PAD:
         return None
     if 4 * max(ends - starts) > min(np.diff(centers)):
         return None
@@ -70,9 +74,9 @@ def _axis_rules(
 
     # A spurious stroke can take the place of a missing border and still
     # pass the count check. Test only where the stroke actually runs.
-    for box in lines:
-        lo, hi = box[axis], box[axis + 2]
-        left, right = box[1 - axis], box[3 - axis]
+    for line in lines:
+        lo, hi = line[axis], line[axis + 2]
+        left, right = line[1 - axis], line[3 - axis]
         if lo >= hi or left >= right:
             continue
         inset = (hi - lo) / 4
@@ -100,6 +104,6 @@ def detect_rules(
     if not crop.size or np.ptp(crop) < MIN_CONTRAST:
         return None, None
     _, ink = cv2.threshold(crop, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
-    horizontal = _axis_rules(ink, y, (top, bottom), right - left, rows, lines, 1, x)
-    vertical = _axis_rules(ink.T, x, (left, right), bottom - top, columns, lines, 0, y)
+    horizontal = _axis_rules(ink, (x, y), box, rows, lines, axis=1)
+    vertical = _axis_rules(ink, (x, y), box, columns, lines, axis=0)
     return horizontal, vertical

@@ -17,12 +17,14 @@ import cv2
 import numpy as np
 
 from .._onnx import session
-from .geometry import area, center
+from .geometry import area, center, intersection_area
 from .table_rules import Rules, detect_rules, table_crop
 
 log = logging.getLogger(__name__)
 
 SIZE = 488
+# Bound output for malformed spans without allocating up to a model-provided row ID.
+MAX_IMPLICIT_ROWS = 1024
 MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 STD = np.array([0.229, 0.224, 0.225], np.float32)
 TD = {"<td>", "<td", "<td></td>"}
@@ -139,14 +141,16 @@ def _axis_fit(start: float, end: float, lo: float, hi: float) -> tuple[float, fl
     return min(end, hi) - max(start, lo), -abs(start + end - lo - hi)
 
 
-def _intersection(a: Sequence[float], b: Sequence[float]) -> float:
-    return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
-
-
 class _Grid:
     """Cell starts determine output order. Cells covering a row determine eligibility."""
 
-    def __init__(self, cells: Sequence[Cell]):
+    def __init__(
+        self,
+        cells: Sequence[Cell],
+        lines: Sequence[Sequence[float]],
+        gray: np.ndarray | None,
+        table_box: Sequence[float] | None,
+    ) -> None:
         self.cells = cells
         self.horizontal: Rules | None = None
         self.vertical: Rules | None = None
@@ -154,8 +158,6 @@ class _Grid:
         for k, cell in enumerate(cells):
             self.starts.setdefault(cell.row, []).append(k)
         self.rows = sorted(self.starts)
-        self.columns = min(c.col for c in cells), max(c.col_end for c in cells)
-        self.bottom = max(c.row_end for c in cells)
         self.covering: dict[int, list[int]] = {r: [] for r in self.rows}
         for k, cell in enumerate(cells):
             first = bisect_left(self.rows, cell.row)
@@ -166,16 +168,39 @@ class _Grid:
         self.bounds = {}
         for r, indices in self.starts.items():
             indices.sort(key=lambda k: -cells[k].col)
-            single = [k for k in indices if cells[k].rowspan == 1]
+            single = [k for k in indices if cells[k].rowspan <= 1]
             boxes = [cells[k].box for k in single or indices]
             self.bounds[r] = min(b[1] for b in boxes), max(b[3] for b in boxes)
 
-    def complete(self) -> bool:
+        self.output_rows: Sequence[int] = self.rows
+        bottom = max(c.row_end for c in cells)
+        missing = bottom - self.rows[0] - len(self.rows)
+        if not self._complete(bottom):
+            return
+        # A completely spanned row needs an empty <tr> to keep exporters aligned.
+        if 0 < missing <= MAX_IMPLICIT_ROWS:
+            self.output_rows = range(self.rows[0], bottom)
+        if (
+            gray is None
+            or table_box is None
+            or any(not all(map(math.isfinite, c.box)) or not area(c.box) for c in cells)
+        ):
+            return
+        self.horizontal, self.vertical = detect_rules(
+            gray,
+            table_box,
+            lines,
+            [(c.row, c.row_end, center(c.box)[1]) for c in cells],
+            [(c.col, c.col_end, center(c.box)[0]) for c in cells],
+        )
+
+    def _complete(self, bottom: int) -> bool:
         """Verify a rectangular tiling without expanding arbitrary IDs or spans."""
-        left, right = self.columns
+        left = min(c.col for c in self.cells)
+        right = max(c.col_end for c in self.cells)
         if self.rows[0] < 0 or left < 0 or any(c.rowspan < 1 or c.colspan < 1 for c in self.cells):
             return False
-        for row, stop in zip(self.rows, [*self.rows[1:], self.bottom]):
+        for row, stop in zip(self.rows, [*self.rows[1:], bottom]):
             col = left
             for k in sorted(self.covering[row], key=lambda k: self.cells[k].col):
                 c = self.cells[k]
@@ -186,31 +211,12 @@ class _Grid:
                 return False
         return True
 
-    def output_rows(self) -> Sequence[int]:
-        # An entirely spanned row still needs a <tr> for subsequent cells to
-        # line up in exporters. Bound empty rows even for malformed span data.
-        layout = range(self.rows[0], self.bottom)
-        if 0 < self.bottom - self.rows[0] - len(self.rows) <= 1024 and self.complete():
-            return layout
-        return self.rows
-
-    def use_rulings(self, gray: np.ndarray, box: Sequence[float], lines: Sequence[Sequence[float]]) -> None:
-        if not self.complete() or any(not all(map(math.isfinite, c.box)) or not area(c.box) for c in self.cells):
-            return
-        self.horizontal, self.vertical = detect_rules(
-            gray,
-            box,
-            lines,
-            [(c.row, c.row_end, center(c.box)[1]) for c in self.cells],
-            [(c.col, c.col_end, center(c.box)[0]) for c in self.cells],
-        )
-
     def assign(self, line: Sequence[float]) -> int:
         x0, y0, x1, y1 = line
         cx, cy = center(line)
         row = self.horizontal.slot(cy) if self.horizontal else None
         col = self.vertical.slot(cx) if self.vertical else None
-        candidates = range(len(self.cells))
+        candidates: Sequence[int] = range(len(self.cells))
         if row is not None:
             # In a complete tiling a row with no starts is covered by exactly
             # the same cells as the preceding row.
@@ -237,22 +243,23 @@ class _Grid:
         # A short neighbouring cell can put the bottom of a rowspan outside
         # every row envelope. Don't lose clear local evidence in that case.
         size = area(line)
-        covered = _intersection(line, self.cells[best].box)
+        covered = intersection_area(line, self.cells[best].box)
         if covered >= size:
             return best
+        x0, y0, x1, y1 = line
         full = []
-        dominant = []
         for k in candidates:
-            c = self.cells[k]
-            overlap = _intersection(line, c.box)
-            if overlap == size:
+            left, top, right, bottom = self.cells[k].box
+            if top <= y0 and bottom >= y1 and left <= x0 and right >= x1:
                 full.append(k)
-            if overlap > size / 2:
-                dominant.append(k)
         if len(full) == 1:
             return full[0]
-        if len(dominant) == 1 and (covered == 0 or (self.cells[dominant[0]].rowspan > 1 and covered < size / 10)):
-            return dominant[0]
+        # A small spill can touch the next cell. Only override such a graze
+        # when a single alternative holds most of the line.
+        if covered < size / 10:
+            dominant = [k for k in candidates if intersection_area(line, self.cells[k].box) > size / 2]
+            if len(dominant) == 1:
+                return dominant[0]
         return best
 
 
@@ -271,15 +278,13 @@ def grid_table(
     indices = [i for i, s in enumerate(texts) if s.strip()]
     if not indices:
         return None
-    grid = _Grid(cells)
-    if gray is not None and table_box is not None:
-        grid.use_rulings(gray, table_box, [boxes[i] for i in indices])
+    grid = _Grid(cells, [boxes[i] for i in indices], gray, table_box)
     got: dict[int, list[int]] = {}
     misses = 0
     for i in indices:
         k = grid.assign(boxes[i])
         got.setdefault(k, []).append(i)
-        if not _intersection(boxes[i], cells[k].box):
+        if not intersection_area(boxes[i], cells[k].box):
             misses += 1
             example = boxes[i], cells[k].row, cells[k].col
     if misses:
@@ -290,7 +295,7 @@ def grid_table(
         )
     rows: list[list[str]] = []
     spans: list[list[tuple[int, int]]] = []
-    for r in grid.output_rows():
+    for r in grid.output_rows:
         ks = grid.starts.get(r, [])
         rows.append([_join(got.get(k, []), boxes, texts) for k in ks])
         spans.append([(cells[k].rowspan, cells[k].colspan) for k in ks])

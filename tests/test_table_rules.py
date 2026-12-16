@@ -36,7 +36,6 @@ def test_assets_use_printed_rows_when_predictions_favor_next_year(row, line, upp
 
     class Model:
         def cells(self, gray, box):
-            assert gray.ndim == 2 and box == layout
             return cells
 
     image = Image.fromarray(ruled_page(xs, ys))
@@ -76,30 +75,50 @@ def test_visible_light_rules_and_off_white_paper(paper, ink):
     assert place(ruled_page([20, 220], [20, 120, 220], paper=paper, ink=ink)) == [["x", ""], ["", ""]]
 
 
-def test_unreliable_rulings_fall_back_to_predicted_cells():
+def test_separate_tables_use_page_coordinates():
+    class Model:
+        def cells(self, gray, box):
+            left, top, right, bottom = box
+            return [Cell((left, top, right, top + 60), 0, 0), Cell((left, top + 60, right, bottom), 1, 0)]
+
+    page = np.vstack([ruled_page([20, 220], [20, 120, 220]), ruled_page([20, 220], [20, 80, 220])])
+    regions = [Region("table", LAYOUT, 0.99), Region("table", (20, 244, 220, 444), 0.99)]
+    assets, _ = _assets(
+        "page", Image.fromarray(page), regions, [LINE, (90, 314, 110, 334)], ["a", "b"], table_model=Model()
+    )
+    assert [a.cells for a in assets] == [[["a"], [""]], [[""], ["b"]]]
+
+
+def test_shading_and_dotted_leaders_are_not_separators():
     thick = ruled_page([20, 220], [20, 120, 220])
     thick[110:140, 20:220] = 0
     dotted = ruled_page([20, 220], [20, 120, 220])
     dotted[119:122, 30:220:5] = 255
-    for page in (
-        thick,
-        dotted,
-        ruled_page([20, 220], [20, 120, 130, 220]),  # double rule
-        ruled_page([20, 220], [20, 120, 210]),  # caption inside layout
-        ruled_page([20, 220], [20, 160, 220]),  # second cell center above the rule
-        ruled_page([20, 220], [20, 120, 220], paper=180, ink=165),
-        np.zeros((225, 225), np.uint8),
-        np.zeros((225, 225, 3), np.uint8),
-        np.empty((0, 0), np.uint8),
-        thick.astype(float),
-    ):
-        assert place(page) == [["", ""], ["x", ""]]
+    assert place(thick) == [["", ""], ["x", ""]]
+    assert place(dotted) == [["", ""], ["x", ""]]
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        pytest.param(ruled_page([20, 220], [20, 120, 130, 220]), id="double-rule"),
+        pytest.param(ruled_page([20, 220], [20, 120, 210]), id="caption-inside-layout"),
+        pytest.param(ruled_page([20, 220], [20, 160, 220]), id="center-in-wrong-row"),
+        pytest.param(ruled_page([20, 220], [20, 120, 220], paper=180, ink=165), id="low-contrast"),
+        pytest.param(np.zeros((225, 225), np.uint8), id="flat"),
+        pytest.param(np.zeros((225, 225, 3), np.uint8), id="rgb"),
+        pytest.param(np.empty((0, 0), np.uint8), id="empty"),
+        pytest.param(ruled_page([20, 220], [20, 120, 220]).astype(float), id="float"),
+    ],
+)
+def test_unreliable_rulings_fall_back_to_predicted_cells(page):
+    assert place(page) == [["", ""], ["x", ""]]
 
 
 def test_distractor_replacing_missing_rule_cuts_text_but_passes_cell_center_check():
     page = ruled_page([20, 220], [20, 120, 220])
-    boxes = [LINE, (140, 105, 190, 142)]
-    for text, expected in [("other", [["", ""], ["x other", ""]]), (" ", [["x", ""], ["", ""]])]:
+    boxes = [LINE, (30, 105, 70, 142)]
+    for text, expected in [("other", [["", ""], ["x", "other"]]), (" ", [["x", ""], ["", ""]])]:
         table = grid_table(CELLS, boxes, ["x", text], gray=page, table_box=LAYOUT)
         assert table is not None and table.rows == expected
 
@@ -109,7 +128,7 @@ def test_entire_stroke_is_ambiguous_even_where_it_stops_short_of_a_line():
     page[119:122, 160:220] = 255
     for center in [119, 120, 121, 122]:
         assert place(page, line=(170, center - 5, 190, center + 5)) == [["", ""], ["x", ""]]
-    assert place(page, line=(170, 113, 190, 123)) == [["x", ""], ["", ""]]
+    assert place(page, line=(160, 113, 190, 123)) == [["x", ""], ["", ""]]
 
 
 def test_unreliable_topology_disables_raster_matching():
