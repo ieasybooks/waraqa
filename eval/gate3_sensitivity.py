@@ -180,11 +180,11 @@ def _subset_compare(
     """Compare headline vs diagnostic rows on the IDs the diagnostic run covers, and on the full set if complete."""
     cols = [
         "Dataset",
-        "Pages re-run (done / planned)",
+        "Pages compared (done / planned)",
         "CER headline → diagnostic",
         "Page median",
         "Cap hits",
-        "MARS (re-run pages)",
+        "MARS (compared pages)",
         "Full-set CER / MARS with diagnostic rows",
     ]
     rows = []
@@ -215,9 +215,14 @@ def _subset_compare(
         h = _score(_rows(head, done, refs), ds, lock, teds_jobs)
         d = _score(_rows(diag, done, refs), ds, lock, teds_jobs)
         hcap = sum(1 for i in done if head[i].get("hit_max_tokens"))
-        dcap = sum(1 for i in done if diag[i].get("hit_max_tokens"))
+        dcap = (
+            sum(1 for i in done if diag[i].get("hit_max_tokens"))
+            if any("hit_max_tokens" in diag[i] for i in done)
+            else "unknown"
+        )
         is_misraj = lock["datasets"][ds]["recipe"] == "misraj"
-        mars = f"{h.get('mars', float('nan')):.2f} → {d.get('mars', float('nan')):.2f}" if is_misraj else "—"
+        hm, dm = h.get("mars", float("nan")), d.get("mars", float("nan"))
+        mars = f"{hm:.2f} → {dm:.2f}" if is_misraj and hm == hm and dm == dm else "—"
         full_txt = "— (re-run incomplete)"
         if len(done) + (len(failed) if pair.get("keep_headline_on_failure") else 0) == len(planned):
             all_ids = list(refs)

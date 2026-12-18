@@ -99,11 +99,13 @@ removes reference tables but keeps an engine's table-cell text, which biases pla
 ## Long Tails — Output Caps, Runaways, Refusals & Clipped Sensitivity
 
 > The tables above score every output in full, as the upstream KITAB and Baseer recipes do: no loop
-> trimming and no clipping. One runaway output (text that repeats until the token limit) can add tens
-> of thousands of edits to a set of short lines, so this section shows how much of each score comes from
-> such rows. **Page Median** is the median per-item CER. **Clipped** re-scores with the upstream
-> `nuqta_score` clip rule (each output cut at `2 × reference length + 20` characters). **Answered-only**
-> drops refusal and error rows. **Cap Hits** are rows that stopped at the model's output-token limit.
+> trimming and no clipping. One overlong output (often text that repeats until the token limit) can add
+> tens of thousands of edits to a set of short lines, so this section shows how much of each score comes
+> from such rows. **Runaways** use the upstream `nuqta_score` rule: an output longer than
+> `2 × reference length + 20` characters, whatever its content. **Cap Hits** are rows that stopped at the
+> model's output-token limit; the two counts overlap but differ. **Page Median** is the median per-item
+> CER. **Clipped** re-scores with the upstream clip rule (each output cut at `2 × reference length + 20`
+> characters). **Answered-only** drops refusal and error rows.
 > These are diagnostics; ranking and bolding use the headline numbers only.
 
 | Dataset | Model | n | CER | Page Median | Clipped CER | Answered-only CER | Cap Hits | Runaways | Refusals / Errors | Blank |
@@ -249,7 +251,7 @@ removes reference tables but keeps an engine's table-cell text, which biases pla
 > 612×792 renders, below Qari's card advice of 300+ DPI scans. This diagnostic re-runs all 200 Hindawi pages
 > with Nuqta's 2.4 MP page enlargement, the same rule the enlarged Tesseract variants received.
 
-| Dataset | Pages re-run (done / planned) | CER headline → diagnostic | Page median | Cap hits | MARS (re-run pages) | Full-set CER / MARS with diagnostic rows |
+| Dataset | Pages compared (done / planned) | CER headline → diagnostic | Page median | Cap hits | MARS (compared pages) | Full-set CER / MARS with diagnostic rows |
 |---|---:|---:|---:|---:|---:|---:|
 | `kitab_hindawi` | 200 / 200 | 30.80% → 13.15% | 13.29% → 3.59% | 17 → 4 | — | 30.80% → 13.15% |
 
@@ -258,38 +260,49 @@ removes reference tables but keeps an engine's table-cell text, which biases pla
 ## Sensitivity — Qari-0.4.0 Without the External 2.4 MP Cap
 
 > The headline harness shrinks pages above 2.4 MP for every GPU model (Nuqta's `plain()` rule). For Qari this
-> shrank 202 pages. This diagnostic re-runs exactly those pages at full size (Qari's processor still caps at
-> 16.7 MP), smallest first, on the same 12 GB GPU; if memory runs out, the remaining larger pages are reported
-> as not re-run rather than as errors.
+> shrank 202 pages. This diagnostic re-runs exactly those pages at full size, smallest first, on the same 12 GB GPU.
 
-| Dataset | Pages re-run (done / planned) | CER headline → diagnostic | Page median | Cap hits | MARS (re-run pages) | Full-set CER / MARS with diagnostic rows |
+| Dataset | Pages compared (done / planned) | CER headline → diagnostic | Page median | Cap hits | MARS (compared pages) | Full-set CER / MARS with diagnostic rows |
 |---|---:|---:|---:|---:|---:|---:|
-| `misraj_dococr` | 135 / 145 (+10 failed: at full size the image needs more tokens than Qari's processor allows, so its input is truncated; headline output kept) | 62.04% → 60.35% | 12.86% → 12.16% | 22 → 19 | 35.76 → 36.27 | 59.09% → 58.49% / 35.66 → 35.84 |
+| `misraj_dococr` | 135 / 145 (+10 failed: image-token mismatch in the transformers processor path at full size; headline output kept) | 62.04% → 60.35% | 12.86% → 12.16% | 22 → 19 | 35.76 → 36.27 | 59.09% → 58.49% / 35.66 → 35.84 |
 | `kitab_pdf2md_reviewed` | 57 / 57 | 44.30% → 45.49% | 18.32% → 19.61% | 4 → 3 | 41.17 → 40.54 | 62.71% → 63.83% / 39.61 → 39.04 |
 
 *MARS on the re-run pages uses only those pages' tables; Qari outputs no tables in either run, so TEDS stays 0.*
 
-*Pages that fail at full size inside Qari's processor (the image needs more tokens than its prompt-length limit, so the input is truncated) keep their capped headline output in the full-set column and are excluded from the re-run-page columns.*
+*10 Misraj pages (5.5–26 MP) fail at full size with an image-token count mismatch in the transformers 5.27.1 Qwen3-VL processing path (the input is truncated at about 5,120 tokens; the source of that limit was not traced, and Qari's tokenizer allows 262,144). The effective full-size limit in this setup is therefore about 5.2 MP. Those pages keep their capped headline output in the full-set column and are excluded from the compared-page columns.*
+
+## Sensitivity — Nuqta-4B on Misraj: One Page Under transformers vs Salah's vLLM Output
+
+> Our Nuqta-4B recommended run (transformers, BF16) repeats text until the 8,192-token limit on Misraj page
+> `train-00001-of-00002:325` (19,777 characters); Salah's archived vLLM output for the same page is 2,346
+> characters. This table swaps in his output for that one page only; his full archived file is in the Appendix.
+
+| Dataset | Pages compared (done / planned) | CER headline → diagnostic | Page median | Cap hits | MARS (compared pages) | Full-set CER / MARS with diagnostic rows |
+|---|---:|---:|---:|---:|---:|---:|
+| `misraj_dococr` | 1 / 1 | 746.99% → 24.24% | 746.99% → 24.24% | 1 → unknown | — | 14.99% → 11.59% / 81.78 → 82.07 |
+
+*Headline tables keep our own run. The 50-page acceptance check matched his vLLM outputs closely (see §2 of the pre-registration); this page is outside that subset.*
 
 ## Speed — Controlled Latency Track
 
-> Every local system was re-timed on the same 100 frozen IDs (`kitab_hindawi[:50]`, `misraj_dococr[:50]`) in one idle session on
+> Every local system (except rows marked as Step 2 runs) was re-timed on the same 100 frozen IDs (`kitab_hindawi[:50]`, `misraj_dococr[:50]`) in one idle session on
 > `main-pc` (Intel Core i7-14700F + NVIDIA GeForce RTX 4070 12 GB; 2026-12-18T01:36:44Z →
 > 2026-12-18T05:19:57Z; max 1-min load 8.13,
 > 0 samples with another heavy job running). Each re-timed output
 > was compared with the full benchmark run; identical outputs show the timing run measured the same
-> computation. Times include image decode, preprocessing and inference
-> (batch size 1); they are not batched-server throughput. CPU and GPU rows are different hardware and
-> are not a like-for-like speed race.
+> computation. Times cover each runner's own image handling and inference at batch size 1, with two
+> exceptions: Tesseract rows exclude writing the PNG file the CLI reads, and GGUF rows time only the HTTP
+> request to `llama-server` (resizing and encoding excluded). They are not batched-server throughput. CPU
+> and GPU rows are different hardware and are not a like-for-like speed race.
 
 | System | Hardware | n | Median s/page `kitab_hindawi` | Median s/page `misraj_dococr` | Median s/page (all) | p90 s/page (all) | Outputs identical to full run | Host load at start / max |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| Waraqa v1 FP16 | CPU (i7-14700F), 4 threads | 100 | 1.013 | 1.477 | 1.211 | 1.802 | 100/100 | 0.05 / 8.13 |
-| Waraqa v1 INT8 (appendix) | CPU (i7-14700F), 4 threads | 100 | 0.869 | 1.256 | 1.033 | 1.513 | 100/100 | 0.03 / 7.54 |
+| Waraqa v1 FP16 | CPU (i7-14700F), 4 ONNX intra-op threads | 100 | 1.013 | 1.477 | 1.211 | 1.802 | 100/100 | 0.05 / 8.13 |
+| Waraqa v1 INT8 (appendix) | CPU (i7-14700F), 4 ONNX intra-op threads | 100 | 0.869 | 1.256 | 1.033 | 1.513 | 100/100 | 0.03 / 7.54 |
 | Tesseract 5 (router) | CPU (i7-14700F), 4 threads, CLI per image | 100 | 0.373 | 0.677 | 0.400 | 0.985 | 100/100 | 0.19 / 2.12 |
 | Tesseract 5 (2.4 MP router) ◇ | CPU (i7-14700F), 4 threads, CLI per image | 100 | 0.612 | 0.799 | 0.627 | 1.148 | 100/100 | 1.62 / 2.36 |
-| Nuqta-0.8B-GGUF Q8_0 (as-given) | CPU (i7-14700F), 4 threads, llama.cpp | 100 | 15.897 | 25.918 | 18.053 | 31.994 | n/a (timing run is the benchmark run) | 2.78 / 4.08 |
-| Nuqta-0.8B-GGUF Q8_0 (recommended) | CPU (i7-14700F), 4 threads, llama.cpp | 100 | 34.571 | 38.879 | 35.057 | 43.347 | n/a (timing run is the benchmark run) | 3.86 / 4.10 |
+| Nuqta-0.8B-GGUF Q8_0 (as-given) (Step 2 run) | CPU (i7-14700F), 4 threads, llama.cpp | 100 | 15.897 | 25.918 | 18.053 | 31.994 | n/a (timing run is the benchmark run) | 2.78 / 4.08 |
+| Nuqta-0.8B-GGUF Q8_0 (recommended) (Step 2 run) | CPU (i7-14700F), 4 threads, llama.cpp | 100 | 34.571 | 38.879 | 35.057 | 43.347 | n/a (timing run is the benchmark run) | 3.86 / 4.10 |
 | Nuqta-0.8B (recommended) | GPU (RTX 4070 12 GB), BF16 | 100 | 3.756 | 5.972 | 3.991 | 8.186 | 100/100 | 0.03 / 1.28 |
 | Nuqta-0.8B (as-given) | GPU (RTX 4070 12 GB), BF16 | 100 | 3.883 | 5.852 | 4.442 | 8.220 | 100/100 | 1.06 / 2.29 |
 | Nuqta-4B (recommended) | GPU (RTX 4070 12 GB), BF16 | 100 | 7.555 | 11.641 | 8.144 | 16.202 | 100/100 | 1.03 / 1.66 |
@@ -300,7 +313,7 @@ removes reference tables but keeps an engine's table-cell text, which biases pla
 
 *GPU rows run transformers 5.27.1 in exact BF16 at batch size 1 with the pinned Hub kernels; Nuqta's own published speed figures use batched vLLM serving and are not comparable to these.*
 
-*The Nuqta-0.8B-GGUF rows are the Step 2 CPU timing run on the same 100 IDs (per-row host load logged; the maximum is shown). They were not re-timed in this session and have no separate full run to compare against.*
+*The Nuqta-0.8B-GGUF rows are the Step 2 CPU timing run on the same 100 IDs (per-row host load, logged after each request, so its "at start" value is the load after the first page). They were not re-timed in this session and have no separate full run to compare against.*
 
 *Per-row times stored in the full benchmark runs are not used for speed anywhere: the as-given Nuqta runs and part of the Nuqta-4B recommended run overlapped another heavy job on the host (see EVAL_DEVIATIONS_AND_PREREG.md).*
 
@@ -309,7 +322,7 @@ removes reference tables but keeps an engine's table-cell text, which biases pla
 | Service | Items | Median s/item (as logged) | What the time measures | Est. cost / 1k items | Pricing source |
 |---|---:|---:|---|---:|---|
 | Gemini 3.8 Flash (thinking LOW) | 2262 | 5.303 | wall time per request with 8 requests in flight, including network, queueing, thinking and any retry back-off | $5.71 (intro until 2026-12-31) / $11.42 (standard from 2027-01-01) | [Gemini API pricing](https://aistudio.google.com/docs/pricing), read 2026-12-18; RECITATION rows unbilled per the [billing FAQ](https://aistudio.google.com/docs/billing#am-i-charged-for-failed-requests) |
-| Tahweel v0.2.0 (Google Drive OCR) | 2262 | 0.637 | throughput, not latency: each 40-image chunk's wall time divided by 40, with 8 chunks in flight | $0 (Drive API quota) | Google Drive API (no per-request charge within quota) |
+| Tahweel v0.2.0 (Google Drive OCR) | 2262 | 0.637 | throughput, not latency: each chunk's wall time divided by its image count (chunks of up to 40 images run one after another, 8 concurrent Drive operations inside a chunk) | $0 (Drive API quota) | Google Drive API (no per-request charge within quota) |
 
 *Cloud times depend on the network, the provider's load and the concurrency used, so they are not comparable to the local rows or to each other.*
 
@@ -362,7 +375,10 @@ removes reference tables but keeps an engine's table-cell text, which biases pla
 
 ## Paired Cluster Bootstrap 95% CIs (10,000 Replicates, seed=0)
 
-| Comparison | Scope | Δ CER (A − B) | 95% CI | Two-sided p | Verdict |
+> Pairwise comparisons, **not** Holm-adjusted: the verdict column reads the 95% CI alone. Bolding in
+> the tables above uses the Holm-adjusted all-competitor row tests instead.
+
+| Comparison | Scope | Δ CER (A − B) | 95% CI | Two-sided p | Unadjusted verdict |
 |---|---|---:|---:|---:|---|
 | Waraqa v1 (CPU) vs Nuqta-4B (GPU) | `kitab_printed_5` | -0.38 pp | [-0.67, -0.12] pp | 0.0033 | Waraqa v1 (CPU) |
 | Waraqa v1 (CPU) vs Nuqta-4B (GPU) | `kitab_oos_8` | +13.79 pp | [-3.62, +25.23] pp | 0.1085 | tie |
@@ -542,9 +558,9 @@ symmetric competitor disclosures.
 
 ## Pre-Registration & Dated Deviations (verbatim)
 
-> Echoed verbatim from `runs/eval_v1/EVAL_DEVIATIONS_AND_PREREG.md` (headings demoted one level).
+> Echoed verbatim from `runs/eval_v1/EVAL_DEVIATIONS_AND_PREREG.md` (headings demoted two levels).
 
-## Waraqa Evaluation — Pre-Registration & Dated Deviations Log
+### Waraqa Evaluation — Pre-Registration & Dated Deviations Log
 
 **Date:** 2026-12-17 (updated **before** launching full Big Step 3 GPU/cloud runs)  
 **Pinned Repo Commit:** `03920c57bfd9389d5ac5b9d358204af5ccfe4758` (`eval/reproducible-full-benchmarks`, clean tree)  
@@ -552,7 +568,7 @@ symmetric competitor disclosures.
 
 ---
 
-### 1. Pre-Registered Step 3 Headline Roster (`--headline-models`)
+#### 1. Pre-Registered Step 3 Headline Roster (`--headline-models`)
 
 To ensure every competitor competes fairly with **one** pre-registered headline configuration in Holm-Bonferroni row-winner testing (preventing best-of-many inflation for any model family):
 
@@ -573,7 +589,7 @@ To ensure every competitor competes fairly with **one** pre-registered headline 
 
 ---
 
-### 2. Pinned GPU Weight Manifest, Frozen Hub Kernels & Cross-Engine Acceptance
+#### 2. Pinned GPU Weight Manifest, Frozen Hub Kernels & Cross-Engine Acceptance
 
 1. **Weight SHA-256 manifest (`runs/eval_v1/gpu_weights_sha256.json`):**
    - `eval/competitors.lock.json` pins exact byte sizes for all 7 GPU safetensors files; exact content SHA-256 digests (independently verified against pinned HF revisions `a82bd43a`, `fc8aea83`, `252d592b`, `aa65b4a4`) are pinned in `runs/eval_v1/gpu_weights_sha256.json` and strictly verified by `run_nuqta_gpu.py` and `run_qari_gpu.py` before every load (`weights_manifest_sha256` and `weight_files_verified` are immutable across resumes).
@@ -590,7 +606,7 @@ To ensure every competitor competes fairly with **one** pre-registered headline 
 
 ---
 
-### 3. Dated Deviations & Timing Boundary Disclosures
+#### 3. Dated Deviations & Timing Boundary Disclosures
 
 1. **`Nuqta-0.8B-GGUF` (`llama.cpp b13382`, commit `6d44fea7e`):**
    - **Max image tokens:** Passed `--image-max-tokens 4096` per the pinned official `Nuqta-Arabic-OCR-0.8B-GGUF@65f1372` README (overriding `llama.cpp b13382`'s `2116` default cap so 2.4 MP pages are not shrunk; clarifies lock wording `"no custom cap"`).
@@ -610,26 +626,28 @@ To ensure every competitor competes fairly with **one** pre-registered headline 
 
 ---
 
-### 4. Gate 3 Amendments (dated 2026-12-18, written after all Step 3 runs finished)
+#### 4. Gate 3 Amendments (dated 2026-12-18, written after all Step 3 runs finished)
 
-Everything in this section was decided **after** the Step 3 outputs existed, in response to the Gate 3 dual review (Astra 6.3 Max + Opus 5.5 xhigh, both `APPROVE Step 4`). None of it changes a headline configuration, a headline score or the Holm family above; it adds disclosures, diagnostics and sensitivity runs.
+Runner, wrapper and launcher scripts named in this section (`stage3b_resume.sh`, `gate3_gpu_queue.sh`, `gate3_cpu_latency.sh`, `gate3_followup.sh`, `diag_wrap.py`, `diag_wrap_v1.py`) are kept with the run outputs in `runs/eval_v1/step3_scripts_preview/`, outside this repository. Everything in this section was decided **after** the Step 3 outputs existed, in response to the Gate 3 dual review (Astra 6.3 Max + Opus 5.5 xhigh, both `APPROVE Step 4`). None of it changes a headline configuration, a headline score or the Holm family above; it adds disclosures, diagnostics and sensitivity runs.
 
 1. **Run history.**
-   - `nuqta_4b_as_given` ran in two sessions. Session 1 (2026-12-17 10:05–13:49 UTC) wrote 2,150 rows and stopped with `BrokenPipeError` when the ssh session driving it ended; it stopped exactly on a dataset boundary and 0 truncated lines were repaired. Session 2 (21:02–21:22 UTC, `tools/stage3b_resume.sh`) wrote the last 112 rows (`kitab_pdf2md_reviewed`, `al_ghayah_50`) after the runner's immutable-config check passed. Python version, git-dirty flag and attention implementation are recorded once per run, not attested separately per session. `run_config.json` keeps the session-1 `abort_reason` although `status` is `complete`; it is historical, not a failure. On all 1,754 rows where as-given and recommended feed the model the same image (every row except the 508 the recommended rule enlarges), the as-given output is byte-identical to the recommended run's, for both Nuqta sizes.
+   - `nuqta_4b_as_given` ran in two sessions. Session 1 (2026-12-17 10:05–13:49 UTC) wrote 2,150 rows and stopped with `BrokenPipeError` when the ssh session driving it ended; it stopped exactly on a dataset boundary and 0 truncated lines were repaired. Session 2 (21:02–21:22 UTC, `stage3b_resume.sh`) wrote the last 112 rows (`kitab_pdf2md_reviewed`, `al_ghayah_50`) after the runner's immutable-config check passed. Python version, git-dirty flag and attention implementation are recorded once per run, not attested separately per session. `run_config.json` keeps the session-1 `abort_reason` although `status` is `complete`; it is historical, not a failure. On all 1,754 rows where as-given and recommended feed the model the same image (every row except the 508 the recommended rule enlarges), the as-given output is byte-identical to the recommended run's, for both Nuqta sizes.
    - The Gemini `systemInstruction` (no-chatter line in §1) was added to this file at 07:00:40 UTC, after the Stage 3A GPU runs (03:57) and Tahweel (06:57) had started and before the Gemini run started (07:01:02). It applies to Gemini only.
-2. **Timing.** `sar` load history on `main-pc` shows another heavy job overlapping part of the GPU runs (10-minute samples with 1-min load > 5: Nuqta-0.8B recommended 0/9, Nuqta-4B recommended 3/19 (max 24.5), Nuqta-0.8B as-given 4/9 (max 31.2), Nuqta-4B as-given session 1 21/22 (max 63.2); the resumed rows and Qari 0, max 2.4). Per-row `elapsed_s` from the full runs is therefore **not used for any speed claim**. All speed numbers come from one **controlled latency track**: every local system re-timed on the same 100 frozen IDs (`kitab_hindawi:0..49` + `misraj_dococr:0..49`) back to back on an idle host, with a 15-second load/GPU sidecar, and every timed output checked against the full run (`eval/latency_track.py`). Nuqta-0.8B-GGUF keeps its Step 2 timing run (per-row host load logged, uncontended). Cloud times are reported separately and labelled with what they measure: Gemini = wall time per request with 8 in flight (network, queueing, thinking and retry back-off included); Tahweel = a 40-image chunk's wall time divided by 40 with 8 chunks in flight (throughput, not latency).
+2. **Timing.** `sar` load history on `main-pc` shows another heavy job overlapping part of the GPU runs (10-minute samples with 1-min load > 5: Nuqta-0.8B recommended 0/9, Nuqta-4B recommended 3/19 (max 24.5), Nuqta-0.8B as-given 4/9 (max 31.2), Nuqta-4B as-given session 1 21/22 (max 63.2); the resumed rows and Qari 0, max 2.4). Per-row `elapsed_s` from the full runs is therefore **not used for any speed claim**. All speed numbers come from one **controlled latency track**: every local system re-timed on the same 100 frozen IDs (`kitab_hindawi:0..49` + `misraj_dococr:0..49`) back to back on an idle host, with a 15-second load/GPU sidecar, and every timed output checked against the full run (`eval/latency_track.py`). Nuqta-0.8B-GGUF keeps its Step 2 timing run (per-row host load logged, uncontended). Cloud times are reported separately and labelled with what they measure: Gemini = wall time per request with 8 in flight (network, queueing, thinking and retry back-off included); Tahweel = each chunk's wall time divided by its image count (chunks of up to 40 images run one after another, with 8 concurrent Drive operations inside a chunk), i.e. throughput, not latency.
 3. **Gemini cost correction.** Google does not bill `RECITATION` responses (billing FAQ); the runner charged their 99,050 input tokens. Corrected cost per 1,000 attempted items: **$5.71** at the introductory rate (through 2026-12-31) and **$11.42** at the standard rate (from 2027-01-01), thinking tokens billed as output, rates from the Gemini API pricing page read 2026-12-18.
 4. **Harness asymmetries disclosed (no headline change).**
-   - **Gemini output cap:** `max_output_tokens = 8192` counts thinking tokens. 32 rows stopped at the cap after ~7,860 thinking tokens with ~330 visible tokens left (29 of them leaked reasoning text), and `kitab_synthesizear:136` ended `STOP` with empty output after 7,862 thinking tokens. Nuqta's 8,192 (and Qari's 2,048) are visible-text tokens only; the API default is 65,536. Gemini's default safety settings were left in place; its SAFETY rows carry no safety ratings, have 0 thinking tokens and are spread through the run.
+   - **Gemini output cap:** `max_output_tokens = 8192` counts thinking tokens. 32 rows stopped at the cap: 30 after ~7,860 thinking tokens with ~330 visible tokens left (nearly all of that visible text is leaked reasoning), and 2 (`kitab_patsocr:246`, `misraj_dococr` `train-00001-of-00002:363`) with no thinking after 8,188 visible tokens. `kitab_synthesizear:136` also ended `STOP` with empty output after 7,862 thinking tokens. Nuqta's 8,192 (and Qari's 2,048) are visible-text tokens only; the API default is 65,536. Gemini's default safety settings were left in place; its SAFETY rows carry no safety ratings, have 0 thinking tokens and are spread through the run.
    - **Qari decoding and resolution:** the harness uses greedy decoding in BF16; Qari's card calls `generate(max_new_tokens=2048)`, which inherits the base model's sampling defaults (`do_sample=True`, T = 0.7, top_p = 0.8, top_k = 20), and loads FP16. The external 2.4 MP cap comes from Nuqta's `plain()` rule, not from Qari's documentation; it shrinks 202 Qari pages (145 Misraj, 57 PDF2MD), while Qari's processor accepts up to 16.7 MP and its card asks for 300+ DPI scans. Prompt (`"Free OCR."`) and the 2,048-token ceiling match the card.
    - **Nuqta "recommended":** our runs apply the library-wide `prepare(enlarge_pages=True)` rule. Salah's published KITAB numbers enlarge KITAB Hindawi pages only; the library rule also enlarges 31 KITAB out-of-scope images (4 EvArEST, 10 HistoricalBooks, 3 HistoryAr, 8 KHATT, 6 KHATT-Para). Headline keeps the pre-registered rule.
    - **Tahweel recognizer:** the lock lists a service-account recognizer first; the run used the `drive-oauth` fallback because only an OAuth token was configured on the host. Both call the same Drive OCR.
    - **Table metrics:** Qari outputs no table markup (0 tables) and Tahweel 3 accidental pipe tables, so their TEDS is ~0 by construction and MARS is about half their text score. The report flags them and points to plain-text CER / token F1 for those engines.
-5. **Sensitivity runs added (diagnostic only, `tools/diag_wrap.py`; runner files untouched, overrides recorded in `diag_meta.json`).** Run on `main-pc` after the latency track, same idle-host checks:
+5. **Sensitivity runs added (diagnostic only, `diag_wrap.py`; runner files untouched, overrides recorded in `diag_meta.json`).** Run on `main-pc` after the latency track, same idle-host checks:
    - Nuqta-0.8B / 4B as-given on the 31 enlarged out-of-scope images → KITAB with Salah's published Hindawi-only rule.
    - Qari with Nuqta's 2.4 MP page enlargement on KITAB Hindawi (the rule Tesseract's enlarged variants also got).
    - Qari without the external 2.4 MP cap on the 202 pages it shrank, smallest page first (an out-of-memory stop on the 12 GB GPU is reported as such).
    - Pending the owner's decision (paid / extra GPU time): Gemini re-run of the 33 cap-limited rows at 65,536 tokens; Qari with its card's sampling settings and a fixed seed on all 2,262 items.
-6. **Contamination additions.** `eval/audit_contamination.py --qari-seemorg-dir` screens all items against `seemorg/books-ocr@ca9e2ab0` (49,084 pages, the corpus Qari's card cites) with the same 5-gram / Shingle-50 rules as Waraqa's sources; flags feed a new `unflagged_qari_text` slice and the "available screens" union. Without the new flag the audit reproduces the pre-Gate-3 `contamination_audit.json` exactly. `CONTAMINATION.md` also reports Gemini's `RECITATION` refusals (82/200 KITAB Hindawi) as a memorisation signal: answered pages of those sets may be flattered too.
+6. **Contamination additions.** `eval/audit_contamination.py --qari-seemorg-dir` screens all items against `seemorg/books-ocr@ca9e2ab0` (49,084 pages, the corpus Qari's card cites) with the same 5-gram / Shingle-50 rules as Waraqa's sources; flags feed a new `unflagged_qari_text` slice and the "available screens" union. Without the new flag the audit reproduces every field of the pre-Gate-3 `contamination_audit.json` exactly; it only adds the new Qari fields, which are then empty. `CONTAMINATION.md` also reports Gemini's `RECITATION` refusals (82/200 KITAB Hindawi) as a memorisation signal: answered pages of those sets may be flattered too.
 7. **Reporting rules for Step 4.** Headline scoring stays uncapped and unclipped. `BENCHMARKS.md` adds a long-tail section per dataset and model (page median, upstream `nuqta_score` clip at `2 × reference + 20`, answered-only, output-cap hits, refusals, blank outputs), shows the pre-registered enlarged-Tesseract variants as non-ranked `◇` columns in the main tables, keeps archival Nuqta files and other companions in the Appendix, and takes all speed numbers from the latency track. `eval/score_suite.py` now also treats `IMAGE_SAFETY` and `OTHER` as refusal reasons when the output is empty, matching the Gemini runner (no existing row is affected).
 8. **Verdict wording (after seeing results).** The pre-committed README verdict already printed "statistically tied" for the Printed-5 clause when the paired bootstrap CI includes 0, but its out-of-scope clause always printed "N× lower error". It now uses the same rule: when the Waraqa vs Nuqta-4B out-of-scope CI includes 0 it says the gap is not statistically significant. Numbers and the comparison pair are unchanged.
+9. **Gate 4 notes (2026-12-18).** The first `diag_wrap.py` (SHA-256 `370d41e8…`, kept as `diag_wrap_v1.py`) produced only the Qari enlarged-Hindawi run. Its ID filter also filtered the Nuqta runner's up-front full-stream check, so both Nuqta out-of-scope runs stopped before loading a model. The second version (`81a31b96…`, `diag_wrap.py`) filters only the main loop; it produced both Qari no-cap runs and the repeated Nuqta out-of-scope runs (05:20–05:23 UTC, `gate3_followup.sh`, which logged no load sidecar; `sar`: 1-min load 1.45 at 05:20, 0.03 at 05:30, no other heavy job). In the Qari no-cap run, 10 of the 145 shrunk Misraj pages (5.5–26 MP) fail at full size with an image-token count mismatch in the transformers 5.27.1 Qwen3-VL processing path (input truncated at about 5,120 tokens; the limit's source was not traced); the sensitivity table keeps their capped outputs and says so.
+10. **Gate 4 additions (after seeing results).** README notes now report: the pairwise vs Holm-adjusted significance of the Printed-5 lead; Waraqa's development exposure (and its never-seen SynthesizeAr / ISI-PPT numbers); the official two-decimal KITAB macros; clipped scores for Nuqta-4B, Qari and Gemini; Qari with Hindawi page enlargement; and the Nuqta-4B Misraj engine effect (one page that loops under transformers but not in Salah's vLLM file, shown in a new sensitivity table). The paired-bootstrap table labels its verdict column as unadjusted. No score, configuration or Holm family changed.

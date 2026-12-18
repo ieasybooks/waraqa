@@ -311,7 +311,10 @@ def render_benchmarks_markdown(
     deviations_md: str | None = None,
 ) -> str:
     """Render full ``BENCHMARKS.md`` with strict publication gating, Holm-corrected bolding, and scope discipline."""
-    diag_list = [m for m in (diagnostic_models or []) if m not in model_order]
+    overlap = sorted(set(diagnostic_models or []) & set(model_order))
+    if overlap:
+        raise ValueError(f"models cannot be both headline (model_order) and diagnostic companions: {overlap}")
+    diag_list = list(diagnostic_models or [])
     diag_set = frozenset(diag_list)
     plain_set = frozenset(plain_text_models or [])
     headline_order = list(model_order)
@@ -609,7 +612,10 @@ def render_benchmarks_markdown(
             [
                 f"## Paired Cluster Bootstrap 95% CIs ({n_rep:,} Replicates, seed={b_seed})",
                 "",
-                "| Comparison | Scope | Δ CER (A − B) | 95% CI | Two-sided p | Verdict |",
+                "> Pairwise comparisons, **not** Holm-adjusted: the verdict column reads the 95% CI alone. Bolding in",
+                "> the tables above uses the Holm-adjusted all-competitor row tests instead.",
+                "",
+                "| Comparison | Scope | Δ CER (A − B) | 95% CI | Two-sided p | Unadjusted verdict |",
                 "|---|---|---:|---:|---:|---|",
             ]
         )
@@ -726,12 +732,12 @@ def render_benchmarks_markdown(
             [
                 "## Pre-Registration & Dated Deviations (verbatim)",
                 "",
-                "> Echoed verbatim from `runs/eval_v1/EVAL_DEVIATIONS_AND_PREREG.md` (headings demoted one level).",
+                "> Echoed verbatim from `runs/eval_v1/EVAL_DEVIATIONS_AND_PREREG.md` (headings demoted two levels).",
                 "",
             ]
         )
         for dl in deviations_md.splitlines():
-            lines.append("#" + dl if dl.startswith("#") else dl)
+            lines.append("##" + dl if dl.startswith("#") else dl)
         lines.append("")
 
     return "\n".join(lines)
@@ -753,11 +759,13 @@ def _render_tails_section(models: dict[str, Any], model_order: list[str], displa
         "## Long Tails — Output Caps, Runaways, Refusals & Clipped Sensitivity",
         "",
         "> The tables above score every output in full, as the upstream KITAB and Baseer recipes do: no loop",
-        "> trimming and no clipping. One runaway output (text that repeats until the token limit) can add tens",
-        "> of thousands of edits to a set of short lines, so this section shows how much of each score comes from",
-        "> such rows. **Page Median** is the median per-item CER. **Clipped** re-scores with the upstream",
-        "> `nuqta_score` clip rule (each output cut at `2 × reference length + 20` characters). **Answered-only**",
-        "> drops refusal and error rows. **Cap Hits** are rows that stopped at the model's output-token limit.",
+        "> trimming and no clipping. One overlong output (often text that repeats until the token limit) can add",
+        "> tens of thousands of edits to a set of short lines, so this section shows how much of each score comes",
+        "> from such rows. **Runaways** use the upstream `nuqta_score` rule: an output longer than",
+        "> `2 × reference length + 20` characters, whatever its content. **Cap Hits** are rows that stopped at the",
+        "> model's output-token limit; the two counts overlap but differ. **Page Median** is the median per-item",
+        "> CER. **Clipped** re-scores with the upstream clip rule (each output cut at `2 × reference length + 20`",
+        "> characters). **Answered-only** drops refusal and error rows.",
         "> These are diagnostics; ranking and bolding use the headline numbers only.",
         "",
         "| Dataset | Model | n | CER | Page Median | Clipped CER | Answered-only CER | Cap Hits | Runaways | "
@@ -824,15 +832,17 @@ def _render_latency_section(lat: dict[str, Any]) -> list[str]:
     lines = [
         "## Speed — Controlled Latency Track",
         "",
-        f"> Every local system was re-timed on the same {sub['n_items']} frozen IDs "
+        f"> Every local system (except rows marked as Step 2 runs) was re-timed on the same {sub['n_items']} "
+        "frozen IDs "
         f"({', '.join(f'`{d}[:{n}]`' for d, n in sub['datasets'].items())}) in one idle session on",
         f"> `main-pc` ({ses.get('cpu', 'CPU')} + {ses.get('gpu', 'GPU')}; {ses.get('start_utc', '?')} →",
         f"> {ses.get('end_utc', '?')}; max 1-min load {ses.get('max_load1', '?')},",
         f"> {ses.get('foreign_render_samples', 0)} samples with another heavy job running). Each re-timed output",
         "> was compared with the full benchmark run; identical outputs show the timing run measured the same",
-        "> computation. Times include image decode, preprocessing and inference",
-        "> (batch size 1); they are not batched-server throughput. CPU and GPU rows are different hardware and",
-        "> are not a like-for-like speed race.",
+        "> computation. Times cover each runner's own image handling and inference at batch size 1, with two",
+        "> exceptions: Tesseract rows exclude writing the PNG file the CLI reads, and GGUF rows time only the HTTP",
+        "> request to `llama-server` (resizing and encoding excluded). They are not batched-server throughput. CPU",
+        "> and GPU rows are different hardware and are not a like-for-like speed race.",
         "",
         "| System | Hardware | n | "
         + " | ".join(f"Median s/page `{d}`" for d in ds_cols)
@@ -897,8 +907,12 @@ def render_readme_summary(
     model_order: list[str],
     display_names: dict[str, str],
     latency: dict[str, Any] | None = None,
+    gate_failures: list[str] | None = None,
 ) -> str:
-    """Compact README table generated from ``scores.json`` (+ latency track); bolds only Holm row winners."""
+    """Compact README table generated from ``scores.json`` (+ latency track); bolds only Holm row winners.
+
+    Any publication-gate failure stamps a DRAFT line above the table, as for every other output.
+    """
     models = scores["models"]
     rw = scores.get("row_winners", {})
     w_macro = rw.get("kitab_macro", {})
@@ -943,6 +957,12 @@ def render_readme_summary(
             f"{plain(m, 'misraj_dococr')} | {plain(m, 'kitab_pdf2md_reviewed')} | {cer(m, 'al_ghayah_50')} | "
             f"{speed(m)} |"
         )
+    if gate_failures:
+        lines = [
+            f"> **DRAFT / UNVERIFIED** ({len(gate_failures)} publication check(s) failed; rendered with --allow-draft)",
+            "",
+            *lines,
+        ]
     return "\n".join(lines) + "\n"
 
 
@@ -1157,6 +1177,9 @@ def main(argv: list[str] | None = None) -> int:
     footprints: dict[str, dict[str, Any]] = meta.get("pareto_models", {})
     diagnostic_models: list[str] = meta.get("diagnostic_models", [])
     plain_text_models: list[str] = meta.get("plain_text_models", [])
+    overlap = sorted(set(diagnostic_models) & set(model_order))
+    if overlap:
+        raise ValueError(f"models cannot be both headline (model_order) and diagnostic companions: {overlap}")
 
     # Validate EVERY model across tables, embedded/standalone verdicts, and Pareto SVG before writing any file!
     all_displayed: list[str] = list(model_order) + [m for m in diagnostic_models if m not in model_order]
@@ -1216,6 +1239,7 @@ def main(argv: list[str] | None = None) -> int:
                     model_order=model_order,
                     display_names=display_names,
                     latency=json.loads(args.latency.read_text(encoding="utf-8")) if args.latency else None,
+                    gate_failures=gate_failures,
                 ),
             )
         )

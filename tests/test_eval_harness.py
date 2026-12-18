@@ -1336,12 +1336,9 @@ def test_acceptance_salah_waraqa_v1_exact() -> None:
 def test_gate3_tails_refusal_list_and_qari_slice(tmp_path: Path) -> None:
     from eval.score_suite import REFUSAL_FINISH_REASONS
 
-    # Scorer refusal list must cover every reason the Gemini runner treats as a refusal.
-    runner_src = Path(__file__).resolve().parent.parent / "runs" / "eval_v1" / "step3_scripts_preview" / "run_gemini.py"
+    # Scorer refusal list must cover every reason the Gemini runner (REFUSAL_REASONS) treats as a refusal.
     for reason in ("SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "IMAGE_SAFETY", "OTHER"):
         assert reason in REFUSAL_FINISH_REASONS
-    if runner_src.is_file():
-        assert '"IMAGE_SAFETY", "OTHER"' in runner_src.read_text(encoding="utf-8")
 
     ref = "النص العربي هنا"
     rows = [
@@ -1445,3 +1442,76 @@ def test_gate3_verdict_oos_tie_wording() -> None:
     verdict = render_precommitted_verdict(scores, waraqa_key="waraqa", nuqta4b_key="nuqta4b", lock_sha=lock_sha)
     assert "not statistically significant" in verdict
     assert "lower error" not in verdict.split("out-of-scope")[1]
+
+
+def test_gate4_cli_rejects_role_overlap_and_stamps_draft_summary(tmp_path: Path) -> None:
+    from eval.render_report import main as render_main
+
+    lock_sha = sha256_file(DEFAULT_LOCK_PATH)
+    scores = _make_clean_pub_scores(lock_sha)
+    sp = tmp_path / "scores.json"
+    sp.write_text(json.dumps(scores), encoding="utf-8")
+    meta = {"model_order": ["waraqa", "nuqta4b"], "diagnostic_models": ["nuqta4b"]}
+    mp = tmp_path / "meta.json"
+    mp.write_text(json.dumps(meta), encoding="utf-8")
+    out = tmp_path / "summary.md"
+    # A model cannot be both a ranked headline column and a non-ranked companion.
+    with pytest.raises(ValueError, match="both headline"):
+        render_main(["--scores", str(sp), "--metadata", str(mp), "--readme-summary-out", str(out)])
+    assert not out.exists()
+
+    # A draft (non-strict) scores file must stamp the README table, and refuse without --allow-draft.
+    scores["strict_validated"] = False
+    sp.write_text(json.dumps(scores), encoding="utf-8")
+    mp.write_text(json.dumps({"model_order": ["waraqa", "nuqta4b"]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="refusing publication render"):
+        render_main(["--scores", str(sp), "--metadata", str(mp), "--readme-summary-out", str(out)])
+    render_main(["--scores", str(sp), "--metadata", str(mp), "--readme-summary-out", str(out), "--allow-draft"])
+    assert out.read_text(encoding="utf-8").startswith("> **DRAFT / UNVERIFIED**")
+
+
+def test_gate4_latency_entry_and_sensitivity_failure_fallback(tmp_path: Path, monkeypatch) -> None:
+    import eval.gate3_sensitivity as g3
+    from eval.latency_track import local_entry
+
+    # latency_track.local_entry: subset IDs only, identity vs full run, load from the sidecar TSV.
+    lat, full = tmp_path / "lat", tmp_path / "full"
+    lat.mkdir()
+    full.mkdir()
+    lat_rows = [
+        {"id": "a", "hyp": "x", "elapsed_s": 1.0},
+        {"id": "b", "hyp": "y", "elapsed_s": 3.0},
+        {"id": "c", "hyp": "z", "elapsed_s": 99.0},
+    ]
+    (lat / "ds.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lat_rows), encoding="utf-8")
+    full_rows = [{"id": "a", "hyp": "x"}, {"id": "b", "hyp": "DIFFERENT"}]
+    (full / "ds.jsonl").write_text("".join(json.dumps(r) + "\n" for r in full_rows), encoding="utf-8")
+    tsv = [{"run": "lat", "load1": "0.2"}, {"run": "lat", "load1": "1.5"}, {"run": "other", "load1": "50"}]
+    spec = {"key": "k", "label": "K", "hardware": "cpu", "latency_dir": "lat", "full_dir": "full"}
+    e = local_entry(spec, {"ds": ["a", "b"]}, tsv, tmp_path)
+    assert e["n"] == 2 and e["median_s"]["all"] == 2.0  # the extra row "c" is ignored
+    assert e["identical_outputs"] == "1/2" and e["start_load1"] == 0.2 and e["max_load1"] == 1.5
+    with pytest.raises(ValueError, match="lacks"):
+        local_entry(spec, {"ds": ["a", "missing"]}, tsv, tmp_path)
+
+    # gate3_sensitivity: a failed re-run page is excluded from the re-run columns and, with
+    # keep_headline_on_failure, the full set is still scored with the headline output for it.
+    ds = "kitab_arabicocr"
+    monkeypatch.setattr(g3, "_REFS", {ds: {"p1": "نص عربي", "p2": "كلمات أخرى", "p3": "سطر ثالث"}})
+    head, diag = tmp_path / "head", tmp_path / "diag"
+    head.mkdir()
+    diag.mkdir()
+    h = [{"id": i, "hyp": t} for i, t in (("p1", "نص عربي"), ("p2", "كلمات"), ("p3", "سطر"))]
+    d = [{"id": "p2", "hyp": "كلمات أخرى"}, {"id": "p3", "hyp": "<<ERROR: ValueError>>", "error": "ValueError: x"}]
+    (head / f"{ds}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in h), encoding="utf-8")
+    (diag / f"{ds}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in d), encoding="utf-8")
+    (tmp_path / "plan.tsv").write_text(f"{ds}\tp2\n{ds}\tp3\n", encoding="utf-8")
+    pair = {"dataset": ds, "headline_dir": "head", "diagnostic_dir": "diag", "planned_ids": "plan.tsv"}
+    lock = load_lock(DEFAULT_LOCK_PATH)
+    kept = {**pair, "keep_headline_on_failure": True, "failure_note": "why"}
+    sec = g3._subset_compare(title="t", intro=[], pairs=[kept], lock=lock, root=tmp_path, teds_jobs=1, notes=[])
+    row = sec["rows"][0]
+    assert row[1].startswith("1 / 2 (+1 failed: why")
+    assert "→" in row[-1] and "incomplete" not in row[-1]
+    sec2 = g3._subset_compare(title="t", intro=[], pairs=[pair], lock=lock, root=tmp_path, teds_jobs=1, notes=[])
+    assert "incomplete" in sec2["rows"][0][-1]

@@ -91,10 +91,23 @@ Misraj-DocOCR pages and all 62 reviewed KITAB-PDF pages — plus a 50-page class
 (Al-Ghayah-50), against Nuqta-0.8B and Nuqta-4B, Qari-0.4.0, Gemini 3.8 Flash, Tahweel and Tesseract 5, using the
 unchanged upstream KITAB-Bench and Baseer scorers. Full tables, 95% confidence intervals, long-tail diagnostics,
 the speed method and every deviation from the pre-registered plan are in **[BENCHMARKS.md](BENCHMARKS.md)**;
-training-data overlap screens for each model are in **[CONTAMINATION.md](CONTAMINATION.md)**. A side-by-side
-viewer with real pages and every model's verbatim output is [here](https://y22knepl7dg8ocif1z4kr5mliq20ghqo.pastehtml.dev/).
+training-data overlap screens for Waraqa, Nuqta and Qari are in **[CONTAMINATION.md](CONTAMINATION.md)** (no
+screen is possible for Gemini, Tahweel or Tesseract).
 
 > On full machine-printed Arabic benchmarks (KITAB printed 5 sets, `n = 1,750`), Waraqa (`224.1 MB` complete CPU pipeline) achieves **2.22% CER** — **0.38 pp ahead of** Nuqta-4B (`2.60%`, `9.75 GB GPU`; 95% CI [-0.67, -0.12] pp). On handwriting, medieval manuscripts, antique print, and street signs (KITAB out-of-scope 8 sets, `n = 2,010`), Nuqta-4B scores lower (Nuqta-4B `26.13%` vs Waraqa `39.93%`) but the gap is **not statistically significant**; Δ = `+13.79 pp`, 95% CI [-3.62, +25.23] pp.
+
+The verdict compares Waraqa with Nuqta-4B only, the pair fixed before the runs (paired bootstrap p =
+0.0033). Waraqa has the lowest KITAB Printed-5 error of all seven systems, but with Holm correction
+across the 21 row tests that lead is not significant (adjusted p = 0.056),
+so it is not bolded. The official KITAB macro, which rounds each set's CER to a whole percent before averaging, gives
+2.40% vs
+2.60%. Most of the lead comes from one set: per set,
+Waraqa minus Nuqta-4B is -2.01 (ArabicOCR), -0.89 (Hindawi), -0.30 (SynthesizeAr), +0.51 (PATS-OCR), +0.78 (ISI-PPT) points, and without ArabicOCR (50 items) the average is 2.77% vs 2.75%.
+Waraqa's development checks evaluated every item
+of ArabicOCR, Hindawi and PATS-OCR, plus 100 of 500 SynthesizeAr items (and 9 more with identical references) and 149 of 500 ISI-PPT items, and 50 Hindawi pages come from books sampled into its
+training corpus; see [CONTAMINATION.md](CONTAMINATION.md). On the items it never saw during development, Waraqa scores
+3.59% vs 3.84% for Nuqta-4B on
+SynthesizeAr and 4.28% vs 3.56% on ISI-PPT.
 
 | System | Model size | KITAB Printed-5 CER ↓ | KITAB All-13 CER ↓ | Misraj plain CER ↓ | KITAB-PDF plain CER ↓ | Al-Ghayah CER ↓ | Median s/page ↓ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -107,16 +120,23 @@ viewer with real pages and every model's verbatim output is [here](https://y22kn
 | Tesseract 5 (CPU) | 12.6 MB | 16.74% | — | 25.82% | 24.61% | 6.90% | 0.40 s |
 
 <sub>CER, lower is better. **Bold** marks a statistically significant winner after Holm correction across all
-seven systems; none of the averages above has one. **Plain CER** flattens tables to text for every engine,
+seven systems; no column above has one. **Plain CER** flattens tables to text for every engine,
 because Qari, Tahweel and Tesseract output no table markup (table-structure scores are in BENCHMARKS.md).
-KITAB All-13 is shown only for systems run on all 13 sets. Nuqta-4B's All-13 average includes two outputs that
-repeat until its 8,192-token limit; with the upstream clip rule it is 10.68%, and with Salah's published
-preprocessing (page enlargement on KITAB Hindawi only, which avoids one of the two loops) it is 13.74%.
-Gemini returned empty
-`SAFETY`/`RECITATION` refusals on 218 of 2,262 items, scored as empty outputs; its answered-only and
-clipped scores are in BENCHMARKS.md. **Speed** is the median seconds per page on the same 100 pages, timed in one
-idle session: Waraqa and Tesseract on an Intel i7-14700F with 4 threads, Nuqta and Qari on an RTX 4070 in BF16.
-CPU and GPU times are different hardware; cloud services are timed separately in BENCHMARKS.md.</sub>
+KITAB All-13 is shown only for systems run on all 13 sets. **Long outputs:** every output is scored in full. With
+the upstream clip rule (each output cut at twice the reference length + 20 characters), Nuqta-4B's All-13 falls from
+17.08% to 10.68% (two
+outputs repeat until its 8,192-token limit; with Salah's published preprocessing, page enlargement on KITAB Hindawi
+only, it is 13.74% unclipped), Qari's Printed-5 from 23.44% to 10.67%, and Gemini's
+Printed-5 from 91.87% to 24.00%. Most of Gemini's error comes from a few answers that include its
+reasoning text, plus 218 empty `SAFETY`/`RECITATION` refusals out of 2,262 items. Qari's KITAB Hindawi
+CER also drops from 30.80% to 13.15% when its pages are enlarged the way
+Nuqta's are. **Misraj engine effect:** Salah's archived vLLM outputs for Nuqta-4B score 12.14% Baseer CER on
+Misraj-DocOCR vs 14.99% in our transformers run (Baseer CER, not the plain CER
+in the table); one page loops under
+transformers but not in his file, and swapping in his output for that page alone gives 11.59% Baseer CER. **Speed** is the
+median seconds per page on the same 100 pages, timed in one idle session: Waraqa and Tesseract on an Intel i7-14700F
+(4 ONNX or Tesseract threads), Nuqta and Qari on an RTX 4070 in BF16 with transformers at batch size 1 (not batched
+vLLM serving). CPU and GPU times are different hardware; cloud services are timed separately in BENCHMARKS.md.</sub>
 
 Earlier versions of this README reported 15–30-item samples per set. Following
 [issue 9](https://github.com/ieasybooks/waraqa/issues/9), they were replaced by these full-set results.
