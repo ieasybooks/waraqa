@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from enum import Enum
 
+from .geometry import Box, area
+
 
 class Role(str, Enum):
     BODY = "body"
@@ -27,3 +29,13 @@ class Role(str, Enum):
 
 # Lines that never go into the running text
 OUT_OF_FLOW = {Role.HEADER, Role.PAGE_NUMBER, Role.FIGURE_TEXT, Role.OTHER, Role.TABLE}
+
+
+def preferred_hint(hits: list[tuple[Box, Role]]) -> Role:
+    """Prefer the smallest layout region, keeping detector order for equal areas."""
+    return min(hits, key=lambda hit: area(hit[0]))[1] if hits else Role.BODY
+
+
+def resolve_commentary(role: Role, *, has_matn: bool) -> Role:
+    """A commentary is ordinary prose on a page without separate main text."""
+    return Role.BODY if role == Role.SHARH and not has_matn else role

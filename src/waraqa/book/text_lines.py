@@ -28,6 +28,13 @@ class DBSettings:
     unclip_ratio: float = 1.5
     max_candidates: int = 1000
     min_size: int = 3
+    recovery_threshold: float = 0.45
+
+
+@dataclass
+class PageLines:
+    boxes: list[Box]
+    weak: list[Box]
 
 
 class TextLineDetector:
@@ -55,9 +62,26 @@ class TextLineDetector:
                 boxes.append((x0, y0, x1, y1))
         return boxes
 
+    def detect_page(self, gray: np.ndarray) -> PageLines:
+        """Keep lower-scoring contours for a separate recovery pass on full pages."""
+        floor = self.settings.recovery_threshold
+        if not 0 < floor <= 1:
+            raise ValueError("recovery_threshold must be in (0, 1]")
+        if floor >= self.settings.box_threshold or gray.shape[0] < SMALL:
+            return PageLines(self.detect(gray), [])
+        height, width = gray.shape
+        reliable, weak = [], []
+        for quad, score in _scored_boxes(self._map(gray), width, height, self.settings, floor):
+            group = reliable if score >= self.settings.box_threshold else weak
+            group.append(_axis_box(quad))
+        return PageLines(reliable, weak)
+
+    def _map(self, gray: np.ndarray) -> np.ndarray:
+        return self.session.run(None, {self.input_name: preprocess(gray, self.settings.long_side)})[0][0, 0]
+
     def _detect(self, gray: np.ndarray) -> list[Box]:
         height, width = gray.shape
-        prob = self.session.run(None, {self.input_name: preprocess(gray, self.settings.long_side)})[0][0, 0]
+        prob = self._map(gray)
         return [_axis_box(q) for q in boxes_from_map(prob, width, height, self.settings)]
 
 
@@ -74,21 +98,26 @@ def preprocess(gray: np.ndarray, long_side: int) -> np.ndarray:
 
 
 def boxes_from_map(prob: np.ndarray, width: int, height: int, settings: DBSettings = DBSettings()) -> list[np.ndarray]:
+    return [quad for quad, _ in _scored_boxes(prob, width, height, settings, settings.box_threshold)]
+
+
+def _scored_boxes(prob: np.ndarray, width: int, height: int, settings: DBSettings, floor: float):
     mask = (prob > settings.threshold).astype(np.uint8) * 255
     contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
     sx, sy = width / prob.shape[1], height / prob.shape[0]
-    out = []
     for contour in contours[: settings.max_candidates]:
         points, short_side = _mini_box(contour)
-        if short_side < settings.min_size or _mean_score(prob, points) < settings.box_threshold:
+        if short_side < settings.min_size:
+            continue
+        score = _mean_score(prob, points)
+        if score < floor:
             continue
         points, short_side = _mini_box(_unclip(points, settings.unclip_ratio).reshape(-1, 1, 2))
         if short_side < settings.min_size + 2:
             continue
         points[:, 0] = np.clip(np.round(points[:, 0] * sx), 0, width)
         points[:, 1] = np.clip(np.round(points[:, 1] * sy), 0, height)
-        out.append(points.astype(np.int32))
-    return out
+        yield points.astype(np.int32), score
 
 
 def _axis_box(quad: np.ndarray) -> Box:

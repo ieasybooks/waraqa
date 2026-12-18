@@ -5,7 +5,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from .geometry import Box
+from .geometry import Box, center, intersection_area
 
 
 def line_crop(gray: np.ndarray, b: Box, neighbors: list[Box] | None = None) -> np.ndarray:
@@ -44,3 +44,16 @@ def line_crop(gray: np.ndarray, b: Box, neighbors: list[Box] | None = None) -> n
         paper = int(np.percentile(crop, 90))
         crop = cv2.copyMakeBorder(crop, pad_t, pad_b, pad_l, pad_r, cv2.BORDER_CONSTANT, value=paper)
     return crop
+
+
+def midpoint_strip(
+    gray: np.ndarray, box: Box, above: Box, below: Box, excluded: list[Box]
+) -> tuple[np.ndarray, int, int] | None:
+    """An unpadded row and its vertical extent for checking competing detections."""
+    y = center(box)[1]
+    top, bottom = (round((y + center(other)[1]) / 2) for other in (above, below))
+    left, right = round(box[0]), round(box[2])
+    if any(intersection_area((left, top, right, bottom), region) for region in excluded):
+        return None
+    crop = gray[top:bottom, left:right]
+    return (crop, top, bottom) if crop.size else None

@@ -13,6 +13,18 @@ def center(b: Sequence[float]) -> tuple[float, float]:
     return (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
 
 
+def box_width(box: Box) -> float:
+    return box[2] - box[0]
+
+
+def box_height(box: Box) -> float:
+    return box[3] - box[1]
+
+
+def horizontal_overlap(a: Box, b: Box) -> float:
+    return min(a[2], b[2]) - max(a[0], b[0])
+
+
 def contains_center(outer: Sequence[float], inner: Sequence[float]) -> bool:
     cx, cy = center(inner)
     return outer[0] <= cx <= outer[2] and outer[1] <= cy <= outer[3]

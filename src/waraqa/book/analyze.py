@@ -19,6 +19,7 @@ from PIL import Image
 from ..alphabet import ARABIC_WORD_RE, strip_diacritics
 from ..ocr import Recognition, Waraqa, flatten_alpha, to_luma_image
 from . import decimals, rules
+from .book_rules import edge_rows
 from .couplets import CoupletModel
 from .dense import retry_dense_lines
 from .english import EnglishReader, looks_english, maybe_english
@@ -27,11 +28,12 @@ from .geometry import Box, area, contains_center, iou, line_height
 from .layout_detector import LayoutDetector, Region
 from .line_crop import line_crop
 from .page import AnalysisFrame, Asset, AssetPlacement, Line, Page, Source
-from .roles import Role
+from .recovery import recover_lines
+from .roles import Role, preferred_hint, resolve_commentary
 from .table_marks import local_marks, read_dashes
 from .table_structure import reconcile_cells
 from .tables import TableMark, TableModel, grid_table, table_cells
-from .text_lines import TextLineDetector
+from .text_lines import PageLines, TextLineDetector
 
 ASSET_LABELS = {"picture", "table", "formula", "ornament"}
 ASSET_MIN_SCORE = 0.5
@@ -81,6 +83,7 @@ BARE_NUMBER = re.compile(rf"^[\s\-–—]*{DIGITS}[\s\-–—]*$")
 class PageOptions:
     dense_lines: bool = False
     max_image_side: int | None = None
+    recover_lines: bool = False
 
     def __post_init__(self) -> None:
         limit = self.max_image_side
@@ -134,12 +137,24 @@ def analyze_page(
     scaled = limit is not None and max(gray.size) > limit
     if scaled:
         gray.thumbnail((limit, limit))
-    gray, boxes, angle = _auto_orient(models, gray)
-    det = detect(models, gray, boxes=boxes)
+    gray, rows, angle = _auto_orient(models, gray, options.recover_lines)
+    det = detect(models, gray, boxes=rows.boxes)
     result = build_page(name, gray, det, models.couplets, source, models.tables, crop_assets=not scaled)
-    if options.dense_lines:
+    if options.dense_lines or options.recover_lines:
         excluded = [r.box for r in det.regions if r.score >= ASSET_MIN_SCORE and r.label in ASSET_LABELS | {"code"}]
-        retry_dense_lines(result.page, models.reader, np.asarray(gray), det.boxes, det.primary, excluded)
+        pixels = np.asarray(gray)
+        boxes = det.boxes
+        if options.dense_lines:
+            # A recovered line can shift the median height used to protect
+            # headers in unrelated columns. Preserve the initial edges.
+            top, bottom, _ = edge_rows(result.page)
+        if options.recover_lines:
+            # Layout filters only discard assets. Their raw bounds still veto retries.
+            labels = [(r.box, REGION_ROLE.get(r.label, Role.OTHER)) for r in det.regions if r.label not in ASSET_LABELS]
+            additions = recover_lines(result.page, models.reader, pixels, boxes, rows.weak, excluded, labels)
+            boxes = boxes + additions
+        if options.dense_lines:
+            retry_dense_lines(result.page, models.reader, pixels, boxes, det.primary, excluded, top | bottom)
     result.page.rotation = angle
     _restore_image(result, image)
     return result
@@ -183,10 +198,17 @@ def _restore_image(result: AnalyzedPage, image: Image.Image) -> None:
     result.crops = {a.file: original.crop(asset_crop_box(a.box, original.size)) for a in page.assets}
 
 
-def _auto_orient(models: Models, gray: Image.Image) -> tuple[Image.Image, list[Box], int]:
+def _auto_orient(models: Models, gray: Image.Image, recover: bool) -> tuple[Image.Image, PageLines, int]:
     """Detect 90°/270° sideways pages when initial line detection finds vertical/missing lines."""
+
+    def find(pixels: np.ndarray) -> PageLines:
+        if recover:
+            return models.lines.detect_page(pixels)
+        return PageLines(models.lines.detect(pixels), [])
+
     pixels = np.asarray(gray)
-    boxes = models.lines.detect(pixels)
+    detected = find(pixels)
+    boxes = detected.boxes
     ratios = [(b[2] - b[0]) / max(1.0, b[3] - b[1]) for b in boxes]
     tall_vertical = any((b[3] - b[1]) >= 120 and (b[2] - b[0]) / max(1.0, b[3] - b[1]) < 0.25 for b in boxes)
     suspicious = (
@@ -195,7 +217,7 @@ def _auto_orient(models: Models, gray: Image.Image) -> tuple[Image.Image, list[B
         or (len(boxes) <= 2 and float((pixels < 200).mean()) > 0.015)
     )
     if not suspicious:
-        return gray, boxes, 0
+        return gray, detected, 0
 
     def _probe(img: Image.Image, bxs: list[Box]) -> float:
         horiz = [b for b in bxs if (b[2] - b[0]) / max(1.0, b[3] - b[1]) >= 1.2]
@@ -208,16 +230,17 @@ def _auto_orient(models: Models, gray: Image.Image) -> tuple[Image.Image, list[B
         return float(sum(len(r.text.strip()) * r.confidence for r in reads))
 
     base_score = _probe(gray, boxes)
-    best_gray, best_boxes, best_angle, best_score = gray, boxes, 0, base_score
+    best_gray, best_rows, best_angle, best_score = gray, detected, 0, base_score
     for angle, xform in ((90, Image.Transpose.ROTATE_90), (270, Image.Transpose.ROTATE_270)):
         rot = gray.transpose(xform)
-        rb = models.lines.detect(np.asarray(rot))
+        rotated = find(np.asarray(rot))
+        rb = rotated.boxes
         if not any((b[2] - b[0]) / max(1.0, b[3] - b[1]) >= 1.2 for b in rb):
             continue
         sc = _probe(rot, rb)
         if sc >= 6.0 and sc > best_score and (base_score == 0.0 or sc > 1.5 * base_score):
-            best_gray, best_boxes, best_angle, best_score = rot, rb, angle, sc
-    return best_gray, best_boxes, best_angle
+            best_gray, best_rows, best_angle, best_score = rot, rotated, angle, sc
+    return best_gray, best_rows, best_angle
 
 
 def _filtered_regions(det: Detections, gray: np.ndarray) -> tuple[list[Region], set[int]]:
@@ -356,8 +379,8 @@ def structure(
     for a, b in pairs:
         roles[a] = roles[b] = Role.POETRY
         starts.add(a)
-    if Role.MATN not in roles:
-        roles = [Role.BODY if r == Role.SHARH else r for r in roles]
+    has_matn = Role.MATN in roles
+    roles = [resolve_commentary(r, has_matn=has_matn) for r in roles]
     order_asset_boxes = {
         Role.TABLE: [r.box for r in regions if r.label == "table" and r.score >= ASSET_MIN_SCORE],
         Role.FIGURE_TEXT: [r.box for r in regions if r.label == "picture" and r.score >= ASSET_MIN_SCORE],
@@ -474,13 +497,11 @@ def _table_readings(
 
 def _hint(box: Box, regions: list[Region]) -> Role:
     hits = [
-        r
+        (r.box, REGION_ROLE.get(r.label, Role.OTHER))
         for r in regions
         if contains_center(r.box, box) and not (r.label in ("picture", "table") and r.score < ASSET_MIN_SCORE)
     ]
-    if not hits:
-        return Role.BODY
-    return REGION_ROLE.get(min(hits, key=lambda r: area(r.box)).label, Role.OTHER)
+    return preferred_hint(hits)
 
 
 def _drop_watermarks(roles: list[Role], boxes: list[Box], gray: np.ndarray) -> list[Role]:

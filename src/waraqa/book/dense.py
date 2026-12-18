@@ -6,27 +6,15 @@ import numpy as np
 
 from ..alphabet import ARABIC_LETTER_RE
 from ..ocr import Recognition, Waraqa
-from .book_rules import edge_rows
-from .geometry import Box, center, intersection_area
+from .geometry import Box, box_height, box_width, center, horizontal_overlap, intersection_area
+from .line_crop import midpoint_strip
 from .page import Page
 from .prose import PROSE_ROLES, is_prose, preserves_numbers
 
 
-def _width(box: Box) -> float:
-    return box[2] - box[0]
-
-
-def _height(box: Box) -> float:
-    return box[3] - box[1]
-
-
-def _overlap(a: Box, b: Box) -> float:
-    return min(a[2], b[2]) - max(a[0], b[0])
-
-
 def _neighbors(index: int, boxes: list[Box]) -> tuple[Box, Box] | None:
     box = boxes[index]
-    height, width = _height(box), _width(box)
+    height, width = box_height(box), box_width(box)
     if height <= 0 or width < 4 * height:
         return None
     _, y = center(box)
@@ -39,10 +27,10 @@ def _neighbors(index: int, boxes: list[Box]) -> tuple[Box, Box] | None:
         gap = center(other)[1] - y
         if abs(gap) > 1.6 * height:
             continue
-        overlap = _overlap(box, other)
+        overlap = horizontal_overlap(box, other)
         if overlap <= 0:
             continue
-        h, w = _height(other), _width(other)
+        h, w = box_height(other), box_width(other)
         if abs(gap) < 0.38 * min(height, h) and overlap >= 0.5 * min(width, w):
             return None
         if overlap >= 0.55 * max(width, w) and 0.43 * height <= h <= 2.3 * height and w >= 3 * h:
@@ -53,26 +41,12 @@ def _neighbors(index: int, boxes: list[Box]) -> tuple[Box, Box] | None:
     (up, top), (down, bottom) = min(above), min(below)
     if min(up, down) < 0.38 * height or max(up, down) > 1.6 * min(up, down) or up + down > 2.35 * height:
         return None
-    if _overlap(top, bottom) < 0.45 * max(_width(top), _width(bottom)):
+    if horizontal_overlap(top, bottom) < 0.45 * max(box_width(top), box_width(bottom)):
         return None
     for side, distance in ((above, up), (below, down)):
         if sum(d < distance + 0.38 * height for d, _ in side) > 1:
             return None
     return top, bottom
-
-
-def _midpoint_crop(gray: np.ndarray, index: int, boxes: list[Box], excluded: list[Box]) -> np.ndarray | None:
-    box = boxes[index]
-    neighbors = _neighbors(index, boxes)
-    if not neighbors:
-        return None
-    y = center(box)[1]
-    top, bottom = (round((y + center(other)[1]) / 2) for other in neighbors)
-    left, right = round(box[0]), round(box[2])
-    if any(intersection_area((left, top, right, bottom), region) for region in excluded):
-        return None
-    crop = gray[top:bottom, left:right]
-    return crop if crop.size else None
 
 
 def _better(old: Recognition, new: Recognition) -> bool:
@@ -92,13 +66,12 @@ def retry_dense_lines(
     boxes: list[Box],
     primary: list[Recognition],
     excluded: list[Box],
+    edges: set[int],
 ) -> None:
     """Change only the paired logical and visual readings, after English fallback and layout."""
-    top, bottom, _ = edge_rows(page)
-    edges = top | bottom
     protected = {i for pair in page.entries for i in pair}
     attempts = {}
-    # Table marks can extend the detections beyond the original reader batch.
+    # Table marks and recovered rows can follow the original reader batch.
     for i, (line, box) in enumerate(zip(page.lines, boxes, strict=True)):
         if i >= len(primary):
             break
@@ -117,9 +90,12 @@ def retry_dense_lines(
             or any(intersection_area(box, region) for region in excluded)
         ):
             continue
-        crop = _midpoint_crop(gray, i, boxes, excluded)
+        neighbors = _neighbors(i, boxes)
+        if not neighbors:
+            continue
+        crop = midpoint_strip(gray, box, *neighbors, excluded)
         if crop is not None:
-            attempts[i] = crop
+            attempts[i] = crop[0]
     if attempts:
         candidates = reader.recognize(list(attempts.values()), crop=False, split=False)
         for i, candidate in zip(attempts, candidates, strict=True):

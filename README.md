@@ -69,6 +69,12 @@ For densely printed Arabic prose, try `waraqa book.pdf --dense-lines` or `waraqa
 
 The gains measured so far were on vocalized hadith editions. This adds recognition work and can still introduce errors, including in individual words on an improved line. Compare a few pages of the edition before processing a book.
 
+For missing lines, try `waraqa book.pdf --recover-lines`. It can restore one or two weak detections between regularly spaced Arabic rows of the same role (body, matn or sharh). If the detector missed a row entirely, it can also read one strip in a gap close to twice the usual spacing. This needs supporting rows in the same column and ink across the strip. Recovery checks for competing detections, conflicting regions and print showing through the paper. The clearest gains so far were on vocalized hadith editions.
+
+Check the result against the scan. Recovery cannot split merged rows and can misread them as one line. It can miss rows near paragraph breaks, margin notes or block edges. Short references and entry numbers are allowed in substantial Arabic prose. Check the digits, especially in footnotes. OCR can miss a marker, and dark show-through can still look like text.
+
+Use `--recover-lines --dense-lines` together when nearby lines also read poorly. The dense retry can use the recovered neighbors to correct the spacing of those crops. Recovery alone leaves existing readings and paragraph starts in place. An inferred row uses the strip as its saved box. For weak detections the saved contours may overlap adjacent lines in PDF selection. Book-wide rules see the resulting text.
+
 Use `waraqa --page scan.png --max-image-side 2200` to analyze large scans at a common maximum size. PDF rendering also limits the long side to 2,200 pixels and applies a separate DPI limit. Waraqa makes a grayscale thumbnail before orientation, detection and recognition. The detector also resizes internally, so changing the input scale can change which rows it finds. Shrinking can save time on large crops but can also erase dots and vowels, change reading order or lose whole lines. Check a few pages, especially for tall scans or two-page spreads.
 
 Waraqa still decodes the original image in full. Saved dimensions, boxes and asset crops use the original resolution after orientation. Line boxes are rounded on the analysis grid before enlargement, so a tight limit can shift their edges by several original pixels. Only resized pages use page JSON version 2, which records the analysis grid. Older readers cannot reload these pages. Use `page.layout_page()` for the same geometry used by the renderer when checking whether a line belongs to an asset. Rounding in the original image can change decisions at an edge. Smaller images, PDFs and single-line inputs keep their usual analysis resolution. In mixed books, changed text can affect running headers on other pages.
@@ -90,7 +96,7 @@ for page in result.pages:
     print(page.page_number, page.parts()["footnotes"])
 ```
 
-In Python pass `options=PageOptions(dense_lines=True)` to `convert` after importing `PageOptions` from `waraqa.book`. To limit page image analysis, pass `max_image_side=2200` when constructing `PageOptions`. The cap is off by default.
+In Python pass `options=PageOptions(dense_lines=True)` to `convert` after importing `PageOptions` from `waraqa.book`. Pass `recover_lines=True` to `PageOptions` to recover missing rows. To limit page image analysis, pass `max_image_side=2200` when constructing `PageOptions`. The cap is off by default.
 
 ---
 

@@ -34,6 +34,9 @@ def main(argv: list[str] | None = None) -> int:
         "--dense-lines", action="store_true", help="books: retry uncertain Arabic text in tightly spaced rows"
     )
     parser.add_argument(
+        "--recover-lines", action="store_true", help="books: look for missed Arabic rows in regular gaps"
+    )
+    parser.add_argument(
         "--max-image-side",
         type=int,
         metavar="PIXELS",
@@ -124,7 +127,9 @@ def _book(args: argparse.Namespace) -> int:
         out,
         pages=pages,
         title=args.title,
-        options=PageOptions(dense_lines=args.dense_lines, max_image_side=args.max_image_side),
+        options=PageOptions(
+            dense_lines=args.dense_lines, max_image_side=args.max_image_side, recover_lines=args.recover_lines
+        ),
         model_paths=model_paths,
         workers=max(1, args.workers),
         page_breaks=args.page_breaks,

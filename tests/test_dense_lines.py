@@ -163,7 +163,9 @@ def test_does_not_replace_a_protected_or_reassigned_line(protection):
         page.lines[1].box = (20, 91, 300, 141)
     reader = SimpleNamespace(recognize=lambda *a, **k: [RETRY])
     strong = Recognition("يقول الكاتب", "بتاكلا لوقي", 0.98)
-    retry_dense_lines(page, reader, np.full((240, 360), 255, dtype=np.uint8), ROWS, [strong, PRIMARY, strong], [])
+    retry_dense_lines(
+        page, reader, np.full((240, 360), 255, dtype=np.uint8), ROWS, [strong, PRIMARY, strong], [], set()
+    )
     assert page.lines[1].text == PRIMARY.text
 
 
@@ -238,7 +240,7 @@ def test_table_mark_appended_after_primary_reads_stays_intact():
     strong = Recognition("يقول الكاتب", "بتاكلا لوقي", 0.98)
     reader = SimpleNamespace(recognize=lambda *a, **k: [RETRY])
     retry_dense_lines(
-        page, reader, np.full((240, 360), 255, dtype=np.uint8), [*ROWS, mark.box], [strong, PRIMARY, strong], []
+        page, reader, np.full((240, 360), 255, dtype=np.uint8), [*ROWS, mark.box], [strong, PRIMARY, strong], [], set()
     )
     assert page.lines[1].text == RETRY.text
     assert page.lines[-1].text == "-" and page.lines[-1].role == Role.TABLE
