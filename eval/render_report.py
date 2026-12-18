@@ -309,6 +309,7 @@ def render_benchmarks_markdown(
     latency: dict[str, Any] | None = None,
     sensitivity_runs: dict[str, Any] | None = None,
     deviations_md: str | None = None,
+    bundle_url: str | None = None,
 ) -> str:
     """Render full ``BENCHMARKS.md`` with strict publication gating, Holm-corrected bolding, and scope discipline."""
     overlap = sorted(set(diagnostic_models or []) & set(model_order))
@@ -362,6 +363,16 @@ def render_benchmarks_markdown(
             "All numbers below are generated automatically by `eval/score_suite.py` using vendored, unchanged",
             "KITAB-Bench (`eval/vendor/kitab_official.py`) and Misraj-DocOCR / Baseer (`eval/vendor/nuqta_score.py`)",
             "scorers against pinned Hugging Face revisions in `eval/datasets.lock.json`.",
+            *(
+                [
+                    "",
+                    "Per-item outputs (reference text removed), every `run_config.json`, all score files and the",
+                    f"byte-identical as-run scripts are in the [release asset]({bundle_url}); the competitor",
+                    "runners are in [`eval/competitors/`](eval/competitors/).",
+                ]
+                if bundle_url
+                else []
+            ),
             "",
             "- **Bolding rule:** Only Holm-Bonferroni-adjusted (`alpha = 0.05`) all-competitor row winners across the",
             f"  full powered hypothesis family with `>= 20` independent resampling clusters and {n_rep:,}-replicate",
@@ -1227,6 +1238,7 @@ def main(argv: list[str] | None = None) -> int:
                 json.loads(args.sensitivity_runs.read_text(encoding="utf-8")) if args.sensitivity_runs else None
             ),
             deviations_md=args.deviations_md.read_text(encoding="utf-8") if args.deviations_md else None,
+            bundle_url=meta.get("bundle_url"),
         )
         prepared.append((args.benchmarks_md, md))
 

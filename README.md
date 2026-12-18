@@ -92,7 +92,9 @@ Misraj-DocOCR pages and all 62 reviewed KITAB-PDF pages — plus a 50-page class
 unchanged upstream KITAB-Bench and Baseer scorers. Full tables, 95% confidence intervals, long-tail diagnostics,
 the speed method and every deviation from the pre-registered plan are in **[BENCHMARKS.md](BENCHMARKS.md)**;
 training-data overlap screens for Waraqa, Nuqta and Qari are in **[CONTAMINATION.md](CONTAMINATION.md)** (no
-screen is possible for Gemini, Tahweel or Tesseract).
+screen is possible for Gemini, Tahweel or Tesseract). The competitor runners are in
+[`eval/competitors/`](eval/competitors/), and per-item outputs, run configs and score files are in the
+[benchmarks release](https://github.com/ieasybooks/waraqa/releases/tag/benchmarks-2026-12-18). A side-by-side viewer with real pages and verbatim outputs from six of the seven systems is [here](https://9pnhlfpc845l957oi543doi5fdb94plx.pastehtml.dev/).
 
 > On full machine-printed Arabic benchmarks (KITAB printed 5 sets, `n = 1,750`), Waraqa (`224.1 MB` complete CPU pipeline) achieves **2.22% CER** — **0.38 pp ahead of** Nuqta-4B (`2.60%`, `9.75 GB GPU`; 95% CI [-0.67, -0.12] pp). On handwriting, medieval manuscripts, antique print, and street signs (KITAB out-of-scope 8 sets, `n = 2,010`), Nuqta-4B scores lower (Nuqta-4B `26.13%` vs Waraqa `39.93%`) but the gap is **not statistically significant**; Δ = `+13.79 pp`, 95% CI [-3.62, +25.23] pp.
 
@@ -128,7 +130,8 @@ the upstream clip rule (each output cut at twice the reference length + 20 chara
 outputs repeat until its 8,192-token limit; with Salah's published preprocessing, page enlargement on KITAB Hindawi
 only, it is 13.74% unclipped), Qari's Printed-5 from 23.44% to 10.67%, and Gemini's
 Printed-5 from 91.87% to 24.00%. Most of Gemini's error comes from a few answers that include its
-reasoning text, plus 218 empty `SAFETY`/`RECITATION` refusals out of 2,262 items. Qari's KITAB Hindawi
+reasoning text, plus 218 empty `SAFETY`/`RECITATION` refusals out of 2,262 items; its 8,192-token limit also
+counts thinking, and re-running its 33 cut-off rows with the API default of 65,536 tokens gives 59.70% unclipped. Qari's KITAB Hindawi
 CER also drops from 30.80% to 13.15% when its pages are enlarged the way
 Nuqta's are. **Misraj engine effect:** Salah's archived vLLM outputs for Nuqta-4B score 12.14% Baseer CER on
 Misraj-DocOCR vs 14.99% in our transformers run (Baseer CER, not the plain CER

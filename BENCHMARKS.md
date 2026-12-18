@@ -4,6 +4,10 @@ All numbers below are generated automatically by `eval/score_suite.py` using ven
 KITAB-Bench (`eval/vendor/kitab_official.py`) and Misraj-DocOCR / Baseer (`eval/vendor/nuqta_score.py`)
 scorers against pinned Hugging Face revisions in `eval/datasets.lock.json`.
 
+Per-item outputs (reference text removed), every `run_config.json`, all score files and the
+byte-identical as-run scripts are in the [release asset](https://github.com/ieasybooks/waraqa/releases/tag/benchmarks-2026-12-18); the competitor
+runners are in [`eval/competitors/`](eval/competitors/).
+
 - **Bolding rule:** Only Holm-Bonferroni-adjusted (`alpha = 0.05`) all-competitor row winners across the
   full powered hypothesis family with `>= 20` independent resampling clusters and 10,000-replicate
   paired cluster bootstrap 95% CIs (seed=0) excluding 0 are bolded.
@@ -282,6 +286,23 @@ removes reference tables but keeps an engine's table-cell text, which biases pla
 | `misraj_dococr` | 1 / 1 | 746.99% → 24.24% | 746.99% → 24.24% | 1 → unknown | — | 14.99% → 11.59% / 81.78 → 82.07 |
 
 *Headline tables keep our own run. The 50-page acceptance check matched his vLLM outputs closely (see §2 of the pre-registration); this page is outside that subset.*
+
+## Sensitivity — Gemini 3.8 Flash With a 65,536-Token Output Limit on Its Cut-Off Rows
+
+> Gemini's output limit counts its thinking tokens. The headline runs used 8,192 for every model; it stopped
+> 32 Gemini rows (30 of them mid-thought) and left one more empty after 7,862 thinking tokens. These 33 requests
+> were re-sent unchanged except for a 65,536-token limit (the API default; cost $0.88). Refusals in the re-run are
+> scored as empty outputs, exactly as in the headline run.
+
+| Dataset | Pages compared (done / planned) | CER headline → diagnostic | Page median | Cap hits | MARS (compared pages) | Full-set CER / MARS with diagnostic rows |
+|---|---:|---:|---:|---:|---:|---:|
+| `kitab_isippt` | 1 / 1 | 16440.00% → 60.00% | 16440.00% → 60.00% | 1 → 0 | — | 206.97% → 202.89% |
+| `kitab_patsocr` | 6 / 6 | 4706.53% → 10.89% | 949.71% → 4.77% | 6 → 0 | — | 79.39% → 20.82% |
+| `kitab_synthesizear` | 25 / 25 | 2129.27% → 6.47% | 2041.46% → 0.00% | 24 → 0 | — | 123.21% → 25.02% |
+| `misraj_dococr` | 1 / 1 | 531.43% → 4.63% | 531.43% → 4.63% | 1 → 0 | — | 14.72% → 12.37% / 78.53 → 78.91 |
+| **Macro over 5 sets** (unrounded) |  |  |  |  |  | 91.87% → 59.70% |
+
+*Headline tables keep the pre-registered 8,192-token limit for every model. Nuqta's 8,192 and Qari's 2,048 count visible text only.*
 
 ## Speed — Controlled Latency Track
 
@@ -628,7 +649,7 @@ To ensure every competitor competes fairly with **one** pre-registered headline 
 
 #### 4. Gate 3 Amendments (dated 2026-12-18, written after all Step 3 runs finished)
 
-Runner, wrapper and launcher scripts named in this section (`stage3b_resume.sh`, `gate3_gpu_queue.sh`, `gate3_cpu_latency.sh`, `gate3_followup.sh`, `diag_wrap.py`, `diag_wrap_v1.py`) are kept with the run outputs in `runs/eval_v1/step3_scripts_preview/`, outside this repository. Everything in this section was decided **after** the Step 3 outputs existed, in response to the Gate 3 dual review (Astra 6.3 Max + Opus 5.5 xhigh, both `APPROVE Step 4`). None of it changes a headline configuration, a headline score or the Holm family above; it adds disclosures, diagnostics and sensitivity runs.
+Runner, wrapper and launcher scripts named in this section (`stage3b_resume.sh`, `gate3_gpu_queue.sh`, `gate3_cpu_latency.sh`, `gate3_followup.sh`, `diag_wrap.py`, `diag_wrap_v1.py`) are published in `eval/competitors/` (machine paths made configurable) and kept byte-identical with the run outputs in `runs/eval_v1/step3_scripts_preview/` (release asset). Everything in this section was decided **after** the Step 3 outputs existed, in response to the Gate 3 dual review (Astra 6.3 Max + Opus 5.5 xhigh, both `APPROVE Step 4`). None of it changes a headline configuration, a headline score or the Holm family above; it adds disclosures, diagnostics and sensitivity runs.
 
 1. **Run history.**
    - `nuqta_4b_as_given` ran in two sessions. Session 1 (2026-12-17 10:05–13:49 UTC) wrote 2,150 rows and stopped with `BrokenPipeError` when the ssh session driving it ended; it stopped exactly on a dataset boundary and 0 truncated lines were repaired. Session 2 (21:02–21:22 UTC, `stage3b_resume.sh`) wrote the last 112 rows (`kitab_pdf2md_reviewed`, `al_ghayah_50`) after the runner's immutable-config check passed. Python version, git-dirty flag and attention implementation are recorded once per run, not attested separately per session. `run_config.json` keeps the session-1 `abort_reason` although `status` is `complete`; it is historical, not a failure. On all 1,754 rows where as-given and recommended feed the model the same image (every row except the 508 the recommended rule enlarges), the as-given output is byte-identical to the recommended run's, for both Nuqta sizes.
@@ -651,3 +672,4 @@ Runner, wrapper and launcher scripts named in this section (`stage3b_resume.sh`,
 8. **Verdict wording (after seeing results).** The pre-committed README verdict already printed "statistically tied" for the Printed-5 clause when the paired bootstrap CI includes 0, but its out-of-scope clause always printed "N× lower error". It now uses the same rule: when the Waraqa vs Nuqta-4B out-of-scope CI includes 0 it says the gap is not statistically significant. Numbers and the comparison pair are unchanged.
 9. **Gate 4 notes (2026-12-18).** The first `diag_wrap.py` (SHA-256 `370d41e8…`, kept as `diag_wrap_v1.py`) produced only the Qari enlarged-Hindawi run. Its ID filter also filtered the Nuqta runner's up-front full-stream check, so both Nuqta out-of-scope runs stopped before loading a model. The second version (`81a31b96…`, `diag_wrap.py`) filters only the main loop; it produced both Qari no-cap runs and the repeated Nuqta out-of-scope runs (05:20–05:23 UTC, `gate3_followup.sh`, which logged no load sidecar; `sar`: 1-min load 1.45 at 05:20, 0.03 at 05:30, no other heavy job). In the Qari no-cap run, 10 of the 145 shrunk Misraj pages (5.5–26 MP) fail at full size with an image-token count mismatch in the transformers 5.27.1 Qwen3-VL processing path (input truncated at about 5,120 tokens; the limit's source was not traced); the sensitivity table keeps their capped outputs and says so.
 10. **Gate 4 additions (after seeing results).** README notes now report: the pairwise vs Holm-adjusted significance of the Printed-5 lead; Waraqa's development exposure (and its never-seen SynthesizeAr / ISI-PPT numbers); the official two-decimal KITAB macros; clipped scores for Nuqta-4B, Qari and Gemini; Qari with Hindawi page enlargement; and the Nuqta-4B Misraj engine effect (one page that loops under transformers but not in Salah's vLLM file, shown in a new sensitivity table). The paired-bootstrap table labels its verdict column as unadjusted. No score, configuration or Holm family changed.
+11. **Owner-approved extra checks and publication (2026-12-18).** (a) **Gemini:** the 33 rows cut off by the 8,192-token limit (the 32 cap hits plus `kitab_synthesizear:136`) were re-sent with `maxOutputTokens = 65536` (the API default) and nothing else changed, reusing the frozen runner's own request code (`step4/gemini_rerun_rows.py`, cost $0.88 at the introductory rate). None hit the new limit; one returned a `SAFETY` refusal, scored as empty like every headline refusal. (b) **Qari:** all 2,262 headline items were re-run with its card's sampling settings, i.e. the base model's `generation_config.json` (temperature 0.7, top_p 0.8, top_k 20, repetition penalty 1.0), seeding torch before each `generate()` from SHA-256 of seed, dataset and item ID (`diag_wrap_v3.py`, `gate4_qari_sampling.sh`). Both are sensitivity tables only; headline numbers keep the pre-registered settings. (c) **Publication:** the rebuilt side-by-side page is published at a new URL (the old page is left untouched); the competitor runners are published in `eval/competitors/` with only machine-path lines changed (as-run and published SHA-256s in its `MANIFEST.md`); per-item outputs with reference text removed, every run config, all score files and the byte-identical as-run scripts go into the `benchmarks-2026-12-18` release asset.

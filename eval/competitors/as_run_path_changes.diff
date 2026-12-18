@@ -1,0 +1,255 @@
+diff -ru -x MANIFEST.md -x as_run_path_changes.diff -x README.md -x __pycache__ as_run/diag_wrap_v1.py published/diag_wrap_v1.py
+--- as_run/diag_wrap_v1.py	2026-12-18 07:18:41.782959359 +0000
++++ published/diag_wrap_v1.py	2026-12-18 07:19:09.711666398 +0000
+@@ -22,11 +22,12 @@
+ import importlib
+ import io
+ import json
++import os
+ import sys
+ from datetime import datetime, timezone
+ from pathlib import Path
+ 
+-TOOLS = Path("<EVAL_ROOT>/tools")
++TOOLS = Path(os.environ["WARAQA_EVAL_ROOT"]) / "tools"
+ 
+ 
+ def _sha256(path: Path) -> str:
+diff -ru -x MANIFEST.md -x as_run_path_changes.diff -x README.md -x __pycache__ as_run/diag_wrap_v2.py published/diag_wrap_v2.py
+--- as_run/diag_wrap_v2.py	2026-12-18 07:18:41.782989719 +0000
++++ published/diag_wrap_v2.py	2026-12-18 07:19:09.711923675 +0000
+@@ -22,11 +22,12 @@
+ import importlib
+ import io
+ import json
++import os
+ import sys
+ from datetime import datetime, timezone
+ from pathlib import Path
+ 
+-TOOLS = Path("<EVAL_ROOT>/tools")
++TOOLS = Path(os.environ["WARAQA_EVAL_ROOT"]) / "tools"
+ 
+ 
+ def _sha256(path: Path) -> str:
+diff -ru -x MANIFEST.md -x as_run_path_changes.diff -x README.md -x __pycache__ as_run/diag_wrap_v3.py published/diag_wrap_v3.py
+--- as_run/diag_wrap_v3.py	2026-12-18 07:18:41.787904193 +0000
++++ published/diag_wrap_v3.py	2026-12-18 07:19:09.712156878 +0000
+@@ -26,11 +26,12 @@
+ import importlib
+ import io
+ import json
++import os
+ import sys
+ from datetime import datetime, timezone
+ from pathlib import Path
+ 
+-TOOLS = Path("<EVAL_ROOT>/tools")
++TOOLS = Path(os.environ["WARAQA_EVAL_ROOT"]) / "tools"
+ 
+ 
+ def _sha256(path: Path) -> str:
+diff -ru -x MANIFEST.md -x as_run_path_changes.diff -x README.md -x __pycache__ as_run/gate3_cpu_latency.sh published/gate3_cpu_latency.sh
+--- as_run/gate3_cpu_latency.sh	2026-12-18 07:18:41.783083400 +0000
++++ published/gate3_cpu_latency.sh	2026-12-18 07:19:09.712320007 +0000
+@@ -4,7 +4,7 @@
+ # Waraqa uses --limit 50; the Tesseract runner has no --limit, so it runs the two full sets
+ # (~600 items, a few minutes) and only the first 50 IDs per set are used for latency.
+ set -u
+-BASE=<EVAL_ROOT>
++BASE="${WARAQA_EVAL_ROOT:?set WARAQA_EVAL_ROOT to the evaluation working directory}"
+ T="$BASE/tools"
+ cd "$BASE" || exit 1
+ export HF_HOME="$BASE/hf_cache" HF_HUB_OFFLINE=1
+diff -ru -x MANIFEST.md -x as_run_path_changes.diff -x README.md -x __pycache__ as_run/gate3_followup.sh published/gate3_followup.sh
+--- as_run/gate3_followup.sh	2026-12-18 07:18:41.783110040 +0000
++++ published/gate3_followup.sh	2026-12-18 07:19:09.712465172 +0000
+@@ -1,7 +1,7 @@
+ #!/usr/bin/env bash
+ # Re-run the two Nuqta OOS sensitivity jobs (wrapper fix) after the CPU latency queue finishes.
+ set -u
+-BASE=<EVAL_ROOT>
++BASE="${WARAQA_EVAL_ROOT:?set WARAQA_EVAL_ROOT to the evaluation working directory}"
+ T="$BASE/tools"
+ cd "$BASE" || exit 1
+ export HF_HOME="$BASE/hf_cache" HF_HUB_OFFLINE=1
+diff -ru -x MANIFEST.md -x as_run_path_changes.diff -x README.md -x __pycache__ as_run/gate3_gpu_queue.sh published/gate3_gpu_queue.sh
+--- as_run/gate3_gpu_queue.sh	2026-12-18 07:18:41.783053940 +0000
++++ published/gate3_gpu_queue.sh	2026-12-18 07:19:09.712589536 +0000
+@@ -7,7 +7,7 @@
+ #     Qari with Nuqta's 2.4 MP page enlargement on kitab_hindawi,
+ #     Qari without the external 2.4 MP cap on the 202 pages that cap shrank (smallest first).
+ set -u
+-BASE=<EVAL_ROOT>
++BASE="${WARAQA_EVAL_ROOT:?set WARAQA_EVAL_ROOT to the evaluation working directory}"
+ T="$BASE/tools"
+ cd "$BASE" || exit 1
+ export HF_HOME="$BASE/hf_cache" HF_HUB_OFFLINE=1
+diff -ru -x MANIFEST.md -x as_run_path_changes.diff -x README.md -x __pycache__ as_run/gate4_qari_sampling.sh published/gate4_qari_sampling.sh
+--- as_run/gate4_qari_sampling.sh	2026-12-18 07:18:41.789431763 +0000
++++ published/gate4_qari_sampling.sh	2026-12-18 07:19:09.712733355 +0000
+@@ -2,7 +2,7 @@
+ # Gate 4 extra check: Qari-0.4.0 on all 2,262 headline items with its model card's sampling settings
+ # (base generation_config.json; per-item seeds), via tools/diag_wrap.py --generation-config.
+ set -u
+-BASE=<EVAL_ROOT>
++BASE="${WARAQA_EVAL_ROOT:?set WARAQA_EVAL_ROOT to the evaluation working directory}"
+ T="$BASE/tools"
+ cd "$BASE" || exit 1
+ export HF_HOME="$BASE/hf_cache" HF_HUB_OFFLINE=1
+diff -ru -x MANIFEST.md -x as_run_path_changes.diff -x README.md -x __pycache__ as_run/import_nuqta_archival.py published/import_nuqta_archival.py
+--- as_run/import_nuqta_archival.py	2026-12-18 07:18:41.782928480 +0000
++++ published/import_nuqta_archival.py	2026-12-18 07:19:09.712923547 +0000
+@@ -11,6 +11,7 @@
+ 
+ import argparse
+ import json
++import os
+ import sys
+ import urllib.request
+ from datetime import datetime, timezone
+@@ -19,8 +20,8 @@
+ 
+ REPO_ROOT = Path(__file__).resolve().parent.parent
+ WARAQA_REPO_CANDIDATES = [
+-    Path("<REPO>"),
+-    Path("<EVAL_ROOT>/waraqa"),
++    Path(__file__).resolve().parents[2],
++    Path(os.environ.get("WARAQA_EVAL_ROOT", "/nonexistent")) / "waraqa",
+ ]
+ for cand in WARAQA_REPO_CANDIDATES:
+     if (cand / "eval" / "run_waraqa.py").is_file():
+diff -ru -x MANIFEST.md -x as_run_path_changes.diff -x README.md -x __pycache__ as_run/pilot_bf16_vram.py published/pilot_bf16_vram.py
+--- as_run/pilot_bf16_vram.py	2026-12-18 07:18:41.784601043 +0000
++++ published/pilot_bf16_vram.py	2026-12-18 07:19:09.713496816 +0000
+@@ -28,8 +28,8 @@
+ import pyarrow.parquet as pq
+ from huggingface_hub import hf_hub_download
+ 
+-TOOLS_DIR = Path("<EVAL_ROOT>/tools")
+-WARAQA_REPO = Path("<EVAL_ROOT>/waraqa")
++TOOLS_DIR = Path(os.environ["WARAQA_EVAL_ROOT"]) / "tools"
++WARAQA_REPO = Path(os.environ.get("WARAQA_EVAL_ROOT", "/nonexistent")) / "waraqa"
+ if str(TOOLS_DIR) not in sys.path:
+     sys.path.insert(0, str(TOOLS_DIR))
+ 
+diff -ru -x MANIFEST.md -x as_run_path_changes.diff -x README.md -x __pycache__ as_run/run_gemini.py published/run_gemini.py
+--- as_run/run_gemini.py	2026-12-18 07:18:41.782835109 +0000
++++ published/run_gemini.py	2026-12-18 07:19:09.713732453 +0000
+@@ -39,7 +39,7 @@
+ 
+ from PIL import Image
+ 
+-WARAQA_REPO = Path("<REPO>")
++WARAQA_REPO = Path(__file__).resolve().parents[2]
+ if str(WARAQA_REPO) not in sys.path:
+     sys.path.insert(0, str(WARAQA_REPO))
+ 
+diff -ru -x MANIFEST.md -x as_run_path_changes.diff -x README.md -x __pycache__ as_run/run_nuqta_gguf_cpu.py published/run_nuqta_gguf_cpu.py
+--- as_run/run_nuqta_gguf_cpu.py	2026-12-18 07:18:41.784565146 +0000
++++ published/run_nuqta_gguf_cpu.py	2026-12-18 07:19:09.713989194 +0000
+@@ -24,8 +24,8 @@
+ from pathlib import Path
+ from typing import Any
+ 
+-TOOLS_DIR = Path("<EVAL_ROOT>/tools")
+-WARAQA_REPO = Path("<EVAL_ROOT>/waraqa")
++TOOLS_DIR = Path(os.environ["WARAQA_EVAL_ROOT"]) / "tools"
++WARAQA_REPO = Path(os.environ.get("WARAQA_EVAL_ROOT", "/nonexistent")) / "waraqa"
+ LLAMA_BIN_DIR = TOOLS_DIR / "llama_b13382" / "llama-b13382"
+ for p in (str(WARAQA_REPO), str(TOOLS_DIR)):
+     if p not in sys.path:
+diff -ru -x MANIFEST.md -x as_run_path_changes.diff -x README.md -x __pycache__ as_run/run_nuqta_gpu.py published/run_nuqta_gpu.py
+--- as_run/run_nuqta_gpu.py	2026-12-18 07:18:41.782741537 +0000
++++ published/run_nuqta_gpu.py	2026-12-18 07:19:09.714240573 +0000
+@@ -37,8 +37,8 @@
+ from PIL import Image
+ from transformers import AutoModelForImageTextToText, AutoProcessor
+ 
+-TOOLS_DIR = Path("<EVAL_ROOT>/tools")
+-WARAQA_REPO = Path("<EVAL_ROOT>/waraqa")
++TOOLS_DIR = Path(os.environ["WARAQA_EVAL_ROOT"]) / "tools"
++WARAQA_REPO = Path(os.environ.get("WARAQA_EVAL_ROOT", "/nonexistent")) / "waraqa"
+ WEIGHTS_MANIFEST_PATH = TOOLS_DIR / "gpu_weights_sha256.json"
+ for p in (str(WARAQA_REPO), str(TOOLS_DIR)):
+     if p not in sys.path:
+diff -ru -x MANIFEST.md -x as_run_path_changes.diff -x README.md -x __pycache__ as_run/run_qari_gpu.py published/run_qari_gpu.py
+--- as_run/run_qari_gpu.py	2026-12-18 07:18:41.782796310 +0000
++++ published/run_qari_gpu.py	2026-12-18 07:19:09.714521681 +0000
+@@ -36,8 +36,8 @@
+ from PIL import Image
+ from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
+ 
+-TOOLS_DIR = Path("<EVAL_ROOT>/tools")
+-WARAQA_REPO = Path("<EVAL_ROOT>/waraqa")
++TOOLS_DIR = Path(os.environ["WARAQA_EVAL_ROOT"]) / "tools"
++WARAQA_REPO = Path(os.environ.get("WARAQA_EVAL_ROOT", "/nonexistent")) / "waraqa"
+ WEIGHTS_MANIFEST_PATH = TOOLS_DIR / "gpu_weights_sha256.json"
+ for p in (str(WARAQA_REPO), str(TOOLS_DIR)):
+     if p not in sys.path:
+diff -ru -x MANIFEST.md -x as_run_path_changes.diff -x README.md -x __pycache__ as_run/run_tahweel.py published/run_tahweel.py
+--- as_run/run_tahweel.py	2026-12-18 07:18:41.782893038 +0000
++++ published/run_tahweel.py	2026-12-18 07:19:09.714759326 +0000
+@@ -32,7 +32,7 @@
+ 
+ from PIL import Image
+ 
+-WARAQA_REPO = Path("<REPO>")
++WARAQA_REPO = Path(__file__).resolve().parents[2]
+ if str(WARAQA_REPO) not in sys.path:
+     sys.path.insert(0, str(WARAQA_REPO))
+ 
+diff -ru -x MANIFEST.md -x as_run_path_changes.diff -x README.md -x __pycache__ as_run/run_tesseract.py published/run_tesseract.py
+--- as_run/run_tesseract.py	2026-12-18 07:18:41.784515006 +0000
++++ published/run_tesseract.py	2026-12-18 07:19:09.715079733 +0000
+@@ -15,6 +15,7 @@
+ 
+ import argparse
+ import json
++import os
+ import platform
+ import shutil
+ import statistics
+@@ -26,8 +27,8 @@
+ from pathlib import Path
+ from typing import Any
+ 
+-TOOLS_DIR = Path("<EVAL_ROOT>/tools")
+-WARAQA_REPO = Path("<EVAL_ROOT>/waraqa")
++TOOLS_DIR = Path(os.environ["WARAQA_EVAL_ROOT"]) / "tools"
++WARAQA_REPO = Path(os.environ.get("WARAQA_EVAL_ROOT", "/nonexistent")) / "waraqa"
+ TESSDATA_DIR = TOOLS_DIR / "tessdata"
+ for p in (str(WARAQA_REPO), str(TOOLS_DIR)):
+     if p not in sys.path:
+diff -ru -x MANIFEST.md -x as_run_path_changes.diff -x README.md -x __pycache__ as_run/stage3b_resume.sh published/stage3b_resume.sh
+--- as_run/stage3b_resume.sh	2026-12-18 07:18:41.783019607 +0000
++++ published/stage3b_resume.sh	2026-12-18 07:19:09.715266142 +0000
+@@ -4,7 +4,7 @@
+ # so the per-row timings are not contended. Output goes to log files only (the first run died
+ # with BrokenPipeError when its controlling session went away).
+ set -u
+-BASE=<EVAL_ROOT>
++BASE="${WARAQA_EVAL_ROOT:?set WARAQA_EVAL_ROOT to the evaluation working directory}"
+ cd "$BASE" || exit 1
+ export HF_HOME="$BASE/hf_cache" HF_HUB_OFFLINE=1
+ PY="$BASE/venv_gpu/bin/python"
+diff -ru -x MANIFEST.md -x as_run_path_changes.diff -x README.md -x __pycache__ as_run/stress_8192_nuqta4b.py published/stress_8192_nuqta4b.py
+--- as_run/stress_8192_nuqta4b.py	2026-12-18 07:18:41.784638435 +0000
++++ published/stress_8192_nuqta4b.py	2026-12-18 07:19:09.715432673 +0000
+@@ -8,6 +8,7 @@
+ from __future__ import annotations
+ 
+ import json
++import os
+ import subprocess
+ import sys
+ import time
+@@ -16,7 +17,7 @@
+ import torch
+ from transformers import AutoModelForImageTextToText, AutoProcessor
+ 
+-BASE = Path("<EVAL_ROOT>")
++BASE = Path(os.environ["WARAQA_EVAL_ROOT"])
+ for p in (str(BASE / "waraqa"), str(BASE / "tools")):
+     if p not in sys.path:
+         sys.path.insert(0, p)

@@ -1515,3 +1515,41 @@ def test_gate4_latency_entry_and_sensitivity_failure_fallback(tmp_path: Path, mo
     assert "→" in row[-1] and "incomplete" not in row[-1]
     sec2 = g3._subset_compare(title="t", intro=[], pairs=[pair], lock=lock, root=tmp_path, teds_jobs=1, notes=[])
     assert "incomplete" in sec2["rows"][0][-1]
+
+
+def test_gate4_sensitivity_refusals_as_outputs_and_macro(tmp_path: Path, monkeypatch) -> None:
+    import eval.gate3_sensitivity as g3
+
+    ds = "kitab_arabicocr"
+    monkeypatch.setattr(g3, "_REFS", {ds: {"p1": "نص عربي", "p2": "كلمات أخرى"}})
+    head, diag = tmp_path / "head", tmp_path / "diag"
+    head.mkdir()
+    diag.mkdir()
+    h = [{"id": "p1", "hyp": "نص عربي"}, {"id": "p2", "hyp": "خطأ طويل جدا جدا جدا"}]
+    d = [{"id": "p2", "hyp": "", "error": "refusal:SAFETY", "finish_reason": "SAFETY"}]
+    (head / f"{ds}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in h), encoding="utf-8")
+    (diag / f"{ds}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in d), encoding="utf-8")
+    (tmp_path / "plan.tsv").write_text(f"{ds}\tp2\n", encoding="utf-8")
+    pair = {
+        "dataset": ds,
+        "headline_dir": "head",
+        "diagnostic_dir": "diag",
+        "planned_ids": "plan.tsv",
+        "refusals_are_outputs": True,
+    }
+    lock = load_lock(DEFAULT_LOCK_PATH)
+    sec = g3._subset_compare(
+        title="t",
+        intro=[],
+        pairs=[pair],
+        lock=lock,
+        root=tmp_path,
+        teds_jobs=1,
+        notes=[],
+        macro_sets=[ds],
+        macro_headline_dir="head",
+    )
+    # The refusal is compared as an empty output (1 / 1, no "failed"), and the macro row matches the full set.
+    assert sec["rows"][0][1] == "1 / 1"
+    assert sec["rows"][-1][0].startswith("**Macro over 1 sets**")
+    assert sec["rows"][-1][-1] == sec["rows"][0][-1]

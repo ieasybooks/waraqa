@@ -176,8 +176,16 @@ def _subset_compare(
     root: Path,
     teds_jobs: int,
     notes: list[str],
+    macro_sets: list[str] | None = None,
+    macro_headline_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Compare headline vs diagnostic rows on the IDs the diagnostic run covers, and on the full set if complete."""
+    """Compare headline vs diagnostic rows on the IDs the diagnostic run covers, and on the full set if complete.
+
+    Pair options: ``refusals_are_outputs`` scores diagnostic error rows (e.g. cloud refusals) as empty outputs, as the
+    headline scoring does, instead of treating them as failed re-runs. With ``macro_sets`` the section also reports
+    the unrounded macro CER over those sets, using the full-set rows of the pairs and the headline run elsewhere.
+    """
+    full_cer: dict[str, tuple[float, float]] = {}
     cols = [
         "Dataset",
         "Pages compared (done / planned)",
@@ -203,7 +211,7 @@ def _subset_compare(
                         planned.append(pid)
         else:
             planned = list(refs)
-        failed = [i for i in planned if i in diag and diag[i].get("error")]
+        failed = [] if pair.get("refusals_are_outputs") else [i for i in planned if i in diag and diag[i].get("error")]
         done = [i for i in refs if i in diag and i in planned and i not in failed]
         fail_txt = ""
         if failed:
@@ -230,6 +238,7 @@ def _subset_compare(
             fh = _score(_rows(head, all_ids, refs), ds, lock, teds_jobs)
             fd = _score(_rows(merged, all_ids, refs), ds, lock, teds_jobs)
             full_txt = f"{_pct(fh['cer'])} → {_pct(fd['cer'])}"
+            full_cer[ds] = (fh["cer"], fd["cer"])
             if is_misraj:
                 full_txt += f" / {fh['mars']:.2f} → {fd['mars']:.2f}"
         rows.append(
@@ -243,6 +252,19 @@ def _subset_compare(
                 full_txt,
             ]
         )
+    if macro_sets:
+        hs, ds_ = [], []
+        for ms in macro_sets:
+            if ms in full_cer:
+                hv, dv = full_cer[ms]
+            else:
+                refs = _refs(ms, lock)
+                head = _read(root / macro_headline_dir / f"{ms}.jsonl")
+                hv = dv = _score(_rows(head, list(refs), refs), ms, lock, teds_jobs)["cer"]
+            hs.append(hv)
+            ds_.append(dv)
+        macro = f"{_pct(sum(hs) / len(hs))} → {_pct(sum(ds_) / len(ds_))}"
+        rows.append([f"**Macro over {len(macro_sets)} sets** (unrounded)", "", "", "", "", "", macro])
     return {"title": title, "intro": intro, "columns": cols, "rows": rows, "notes": notes}
 
 
@@ -269,6 +291,8 @@ def main(argv: list[str] | None = None) -> int:
                 root=args.root,
                 teds_jobs=args.teds_jobs,
                 notes=comp.get("notes", []),
+                macro_sets=comp.get("macro_sets"),
+                macro_headline_dir=comp.get("macro_headline_dir"),
             )
         )
     args.out.parent.mkdir(parents=True, exist_ok=True)
