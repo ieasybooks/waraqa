@@ -61,7 +61,7 @@ because common short Arabic words match generic training text by chance.*
   - Dev panel & checkpoint selection: 60 Misraj pages + 20 KHATT items; checkpoint selection used KITAB & Misraj scores.
 - **Qari-OCR-0.4.0:** Qari-OCR-0.4.0 training data includes ~45,000 Seemorg examples; Seemorg-20 is therefore demoted to a disclosed legacy diagnostic.
   - Text screen against `seemorg/books-ocr@ca9e2ab0` (49,084 pages, 1,187,613 units/documents; reviewed HTML and raw OCR text scanned separately) with the same 5-gram and >= 50% Shingle-50 rules as Waraqa's active sources (short-substring rule not applied). Flags are counted in the "Qari Seemorg Text" column and removed by the `unflagged_qari_text` slice in `scores.json`.
-- **Recitation-filter refusals (Gemini 3.8 Flash):** the API returned an empty `RECITATION` refusal (its output matched text found on the web or in training data) on `al_ghayah_50` 1/50, `kitab_hindawi` 82/200, `misraj_dococr` 3/400. These pages are scored as empty outputs. A correct transcription of a book that is online also matches web text, so a refusal shows the page's text is online, not that the model memorised it; still, the model may have seen these books, so cloud-model scores on these sets are not clean-test evidence.
+- **Recitation-filter refusals (Gemini 3.8 Flash):** the API stopped with finish reason `RECITATION` and returned no text on `al_ghayah_50` 1/50, `kitab_hindawi` 82/200, `misraj_dococr` 3/400. These pages are scored as empty outputs. The flag alone shows neither that the model memorised these pages nor that their text is online; still, the model may have seen these books, so cloud-model scores on these sets are not clean-test evidence.
 
 ### Per-Dataset Upstream Notes
 

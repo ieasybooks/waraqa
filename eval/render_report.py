@@ -291,8 +291,14 @@ def render_precommitted_verdict(
 DEFAULT_DEV_IDS_PATH = REPO_ROOT / "eval" / "dev_ids.json"
 
 
-def _load_dev_ids_summary(path: Path = DEFAULT_DEV_IDS_PATH) -> dict[str, Any] | None:
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+def _load_dev_ids_summary(scores: dict[str, Any], path: Path = DEFAULT_DEV_IDS_PATH) -> dict[str, Any] | None:
+    """The development-exposure IDs the scores were computed with, or None if scores.json records none."""
+    want = scores.get("dev_ids_sha256")
+    if not want:
+        return None
+    if not path.is_file() or sha256_file(path) != str(want).lower():
+        raise ValueError(f"{path} does not match the dev_ids_sha256 recorded in scores.json ({want})")
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 _SMALL_NUMBER_WORDS = {
@@ -423,7 +429,18 @@ def render_verdict_notes(
     n4_comp = _find_macro_comparison(scores, waraqa_key, nuqta4b_key, "kitab_oos_8")
     loops = {d: n4["datasets"][d].get("tails", {}).get("hit_max_tokens", 0) for d in oos if d in n4["datasets"]}
     loops = {d: k for d, k in loops.items() if k}
-    if n4_comp and n4_comp.get("winner") == "tie" and loops and all(d in n4["datasets"] for d in oos):
+    clip_lowers_loop_sets = all(
+        n4["datasets"][d].get("tails", {}).get("clipped_2x", {}).get("cer", n4["datasets"][d]["cer"])
+        < n4["datasets"][d]["cer"]
+        for d in loops
+    )
+    if (
+        n4_comp
+        and n4_comp.get("winner") == "tie"
+        and loops
+        and clip_lowers_loop_sets
+        and all(d in n4["datasets"] for d in oos)
+    ):
         n_loops = sum(loops.values())
         n_items = sum(n4["datasets"][d]["samples"] for d in oos)
         clipped = sum(n4["datasets"][d]["tails"]["clipped_2x"]["cer"] for d in oos) / len(oos)
@@ -581,7 +598,7 @@ def render_benchmarks_markdown(
                 nuqta4b_key=nuqta4b_key,
                 display_names=display_names,
                 contamination=contamination,
-                dev_ids=_load_dev_ids_summary(),
+                dev_ids=_load_dev_ids_summary(scores),
             )
             if notes:
                 lines.extend([notes, ""])
@@ -1387,10 +1404,19 @@ def main(argv: list[str] | None = None) -> int:
 
     # Validate EVERY model across tables, embedded/standalone verdicts, and Pareto SVG before writing any file!
     all_displayed: list[str] = list(model_order) + [m for m in diagnostic_models if m not in model_order]
-    if args.verdict_out is not None or (args.benchmarks_md is not None and waraqa_key and nuqta4b_key):
+    if (
+        args.verdict_out is not None
+        or args.verdict_notes_out is not None
+        or (args.benchmarks_md is not None and waraqa_key and nuqta4b_key)
+    ):
         for vk in (waraqa_key, nuqta4b_key):
             if vk and vk not in all_displayed:
                 all_displayed.append(vk)
+    if args.verdict_notes_out is not None:
+        # The notes name any headline model that is clearly ahead out of scope.
+        for hk in scores.get("row_winners", {}).get("headline_models") or []:
+            if hk not in all_displayed:
+                all_displayed.append(hk)
     if args.pareto_svg is not None:
         for pk in footprints:
             if pk not in all_displayed:
@@ -1474,8 +1500,10 @@ def main(argv: list[str] | None = None) -> int:
             nuqta4b_key=nuqta4b_key,
             display_names=display_names,
             contamination=contamination,
-            dev_ids=_load_dev_ids_summary(),
+            dev_ids=_load_dev_ids_summary(scores),
         )
+        if gate_failures and notes and not notes.startswith("**[DRAFT / UNVERIFIED]**"):
+            notes = f"**[DRAFT / UNVERIFIED]** {notes}"
         prepared.append((args.verdict_notes_out, notes + "\n"))
 
     if args.pareto_svg is not None:

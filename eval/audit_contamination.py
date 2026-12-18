@@ -914,13 +914,12 @@ def _recitation_lines(recitation: dict[str, Any] | None) -> list[str]:
         f"`{ds}` {c.get('RECITATION', 0)}/{c['items']}" for ds, c in sorted(rows.items()) if c.get("RECITATION", 0)
     ]
     return [
-        f"- **Recitation-filter refusals ({recitation['model']}):** the API returned an empty `RECITATION` "
-        "refusal (its output matched text found on the web or in training data) on "
+        f"- **Recitation-filter refusals ({recitation['model']}):** the API stopped with finish reason "
+        "`RECITATION` and returned no text on "
         + ", ".join(parts)
-        + ". These pages are scored as empty outputs. A correct transcription of a book that is online also "
-        "matches web text, so a refusal shows the page's text is online, not that the model memorised it; "
-        "still, the model may have seen these books, so cloud-model scores on these sets are not clean-test "
-        "evidence.",
+        + ". These pages are scored as empty outputs. The flag alone shows neither that the model memorised "
+        "these pages nor that their text is online; still, the model may have seen these books, so cloud-model "
+        "scores on these sets are not clean-test evidence.",
     ]
 
 

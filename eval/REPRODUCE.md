@@ -70,6 +70,12 @@ R=runs/eval_v1
 The rebuilt files hold the same numbers as the published ones. `scores.json` also records the absolute path
 of `eval/cluster_maps.json`, so that one field shows your own path.
 
+Strict scoring checks every row against its run's `run_config.json` and `diag_meta.json`: the runner, model,
+decoding settings and fed image size must match, so outputs copied in from another system or setting fail. A
+sensitivity run made by wrapping a headline runner (`diag_wrap_v*.py`) writes the same row fields as the
+headline run unless it changes the image size, so the scorer cannot tell those rows apart. The bundle's
+`SHA256SUMS` file is what ties each published output file to its run.
+
 `bash runs/eval_v1/step4/run_appendix_scoring.sh` re-scores the appendix tables. Its archival step needs Salah's
 original Misraj files, because the copies in the release have reference text removed and fail the scorer's
 SHA-256 check; re-import the originals with

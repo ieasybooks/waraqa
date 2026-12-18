@@ -130,6 +130,29 @@ REQUIRED_ROW_IDENTITY_BY_FAMILY: dict[str, tuple[str, ...]] = {
 # The page segmentation mode run_tesseract.py uses for each route.
 TESSERACT_ROUTE_PSM: dict[str, int] = {"page": 3, "line-split": 6, "psm6": 6, "psm7": 7}
 
+# The model family each pinned competitor key belongs to (keys of eval/competitors.lock.json). Fresh Waraqa
+# runs have no competitor key.
+COMPETITOR_FAMILY: dict[str, str] = {
+    "nuqta-0.8b": "nuqta",
+    "nuqta-4b": "nuqta",
+    "nuqta-0.8b-gguf-cpu": "nuqta-gguf",
+    "qari-0.4.0": "qari",
+    "tesseract-5": "tesseract",
+    "tahweel": "tahweel",
+    "gemini": "gemini",
+}
+
+# Image policies of the competitor runners, as in eval/competitors/nuqta_upstream/preprocess.py: "native" feeds
+# the image as it is, "cap" is plain() (shrink to 2.4 MP when larger) and "enlarge" is prepare(enlarge_pages=True)
+# (also grow page-shaped images to 2.4 MP). Rows record the fed size as prep_width/prep_height.
+NUQTA_TRAIN_PIXELS = 2_400_000
+NUQTA_PAGE_MIN_SHORT_SIDE = 450
+NUQTA_PAGE_MAX_ASPECT = 2.0
+NUQTA_VARIANT_IMAGE_POLICY: dict[str, str] = {"recommended": "enlarge", "as-given": "cap"}
+QARI_VARIANT_IMAGE_POLICY: dict[str, str] = {"native_cap_2.4mp": "cap"}
+# diag_wrap_v*.py --prep replaces plain() only, so it changes "cap" runs and leaves prepare() runs alone.
+DIAG_PREP_OVERRIDE_POLICY: dict[str, str | None] = {"unchanged": None, "identity": "native", "enlarge": "enlarge"}
+
 PINNED_VENDOR_SHA256: dict[str, str] = {
     "kitab_official.py": "0b8b3bc815b3484a90fdb62538e44ec6ba2bd8d6084919afbb3fadb8545de05d",
     "nuqta_score.py": "ff7199d05b58e63c6f39cae69ba059cca14d981180f2606274265f16d9b9338e",
@@ -390,23 +413,79 @@ def tashkeel_and_confusion_metrics(refs: list[str], hyps: list[str]) -> dict[str
 
 
 # --------------------------------------------------------------------------- row loading & strict validation
-def _check_tesseract_row(rec: dict[str, Any], run_config: dict[str, Any], *, context: str) -> None:
-    """Check a Tesseract row's PSM and image enlargement against the run's recorded settings.
+def _check_tesseract_row(rec: dict[str, Any], *, context: str) -> None:
+    """Check a Tesseract row's PSM against its route.
 
     The route itself is checked against the run's mode and the image geometry by the caller.
     """
     route, psm = rec.get("route"), rec.get("psm")
     if psm != TESSERACT_ROUTE_PSM.get(str(route)):
         raise ValueError(f"{context} psm={psm!r} does not match route={route!r}")
+
+
+def expected_prep_size(width: int, height: int, policy: str) -> tuple[int, int]:
+    """The image size a competitor runner feeds its model under ``policy`` (see ``NUQTA_TRAIN_PIXELS``)."""
+    area = width * height
+
+    def scaled() -> tuple[int, int]:
+        k = (NUQTA_TRAIN_PIXELS / area) ** 0.5
+        return (max(32, int(width * k)), max(32, int(height * k)))
+
+    if policy == "native":
+        return (width, height)
+    if policy == "cap":
+        return scaled() if area > NUQTA_TRAIN_PIXELS else (width, height)
+    if policy == "enlarge":
+        is_page = (
+            max(width, height) / max(min(width, height), 1) <= NUQTA_PAGE_MAX_ASPECT
+            and min(width, height) >= NUQTA_PAGE_MIN_SHORT_SIDE
+        )
+        grow = is_page and area < NUQTA_TRAIN_PIXELS
+        return scaled() if grow or area > NUQTA_TRAIN_PIXELS else (width, height)
+    raise ValueError(f"unknown image policy {policy!r}")
+
+
+def run_image_policy(
+    family: str | None, run_config: dict[str, Any], diag_meta: dict[str, Any] | None, *, context: str
+) -> str | None:
+    """The image policy a fresh competitor run used, from run_config.json and any diag_meta.json sidecar."""
+    if family == "tesseract":
+        return "enlarge" if run_config.get("enlarge_24mp") else "native"
+    if family in ("nuqta", "nuqta-gguf"):
+        table = NUQTA_VARIANT_IMAGE_POLICY
+    elif family == "qari":
+        table = QARI_VARIANT_IMAGE_POLICY
+    else:
+        return None
+    variant = run_config.get("variant")
+    if variant not in table:
+        raise ValueError(f"{context}: unknown {family} variant {variant!r} (known: {sorted(table)})")
+    base = table[variant]
+    override = (diag_meta or {}).get("prep_override", "unchanged")
+    if override not in DIAG_PREP_OVERRIDE_POLICY:
+        raise ValueError(f"{context}: unknown diag_meta.json prep_override {override!r}")
+    return (DIAG_PREP_OVERRIDE_POLICY[override] or base) if base == "cap" else base
+
+
+def _check_prep_size(rec: dict[str, Any], family: str, policy: str, *, context: str) -> None:
+    """Check that a row's recorded model-input size is what the run's image policy gives for its image."""
     w, h = rec.get("width"), rec.get("height")
     prep = (rec.get("prep_width"), rec.get("prep_height"))
-    if run_config.get("enlarge_24mp"):
-        if not all(isinstance(v, int) and not isinstance(v, bool) for v in prep):
-            raise ValueError(f"{context} lacks integer prep_width/prep_height, which enlarged runs record")
-    elif prep != (None, None) and prep != (w, h):
-        # Runs from before prep_* was recorded have neither field; later native runs record the original size.
+    if prep == (None, None):
+        # Native Tesseract runs from before prep_* was recorded have neither field.
+        if family == "tesseract" and policy == "native":
+            return
+        which = "enlarged Tesseract run" if family == "tesseract" else f"{family!r} run"
+        raise ValueError(f"{context} lacks prep_width/prep_height, which every {which} records")
+    if rec.get("error") and prep == (0, 0):
+        return  # the image failed to load, so nothing was fed
+    if not all(isinstance(v, int) and not isinstance(v, bool) for v in (w, h, *prep)):
+        raise ValueError(f"{context} has non-integer image sizes ({w!r}x{h!r} -> {prep[0]!r}x{prep[1]!r})")
+    want = expected_prep_size(w, h, policy)
+    if prep != want:
         raise ValueError(
-            f"{context} was enlarged to {prep[0]}x{prep[1]} from {w}x{h}, but run_config.json has enlarge_24mp off"
+            f"{context} fed a {prep[0]}x{prep[1]} image from {w}x{h}, but the run's {policy!r} image policy "
+            f"gives {want[0]}x{want[1]} (run_config.json and any diag_meta.json)"
         )
 
 
@@ -495,11 +574,26 @@ def load_prediction_rows(
     cfg_force_mode = run_config.get("force_mode") if run_config else None
     cfg_git_sha = run_config.get("git_sha") if run_config else None
     cfg_waraqa_ver = run_config.get("waraqa_version") if run_config else None
-    family = (
-        run_config.get("model_family")
-        if strict and run_config and run_config.get("provenance_kind") == "fresh_run"
-        else None
-    )
+    family: str | None = None
+    image_policy: str | None = None
+    if strict and run_config and run_config.get("provenance_kind") == "fresh_run":
+        cfg_ctx = f"{path.parent}/run_config.json"
+        family = run_config.get("model_family")
+        comp_key = run_config.get("competitor_key")
+        known = sorted({*COMPETITOR_FAMILY.values(), "waraqa"})
+        if family not in known:
+            raise ValueError(f"{cfg_ctx}: a fresh_run must declare model_family, one of {known} (got {family!r})")
+        if comp_key is not None and comp_key not in COMPETITOR_FAMILY:
+            raise ValueError(f"{cfg_ctx}: unknown competitor_key {comp_key!r} (known: {sorted(COMPETITOR_FAMILY)})")
+        expected_family = COMPETITOR_FAMILY[comp_key] if comp_key is not None else "waraqa"
+        if family != expected_family:
+            raise ValueError(
+                f"{cfg_ctx}: model_family {family!r} does not match competitor_key {comp_key!r} "
+                f"(expected {expected_family!r})"
+            )
+        diag_path = path.parent / "diag_meta.json"
+        diag_meta = json.loads(diag_path.read_text(encoding="utf-8")) if diag_path.is_file() else None
+        image_policy = run_image_policy(family, run_config, diag_meta, context=cfg_ctx)
     required_row_keys = REQUIRED_ROW_IDENTITY_BY_FAMILY.get(str(family), ())
 
     rows: list[dict[str, Any]] = []
@@ -574,8 +668,11 @@ def load_prediction_rows(
                     raise ValueError(
                         f"{path} ({dataset_name}): row {sid!r} lacks {row_key!r}, which every {family!r} run records"
                     )
+            row_ctx = f"{path} ({dataset_name}): row {sid!r}"
             if family == "tesseract" and rec.get("route") != "error":
-                _check_tesseract_row(rec, run_config, context=f"{path} ({dataset_name}): row {sid!r}")
+                _check_tesseract_row(rec, context=row_ctx)
+            if image_policy is not None and not (family == "tesseract" and rec.get("route") == "error"):
+                _check_prep_size(rec, str(family), image_policy, context=row_ctx)
         if canonical_img_hashes and (is_fresh_waraqa or rec.get("image_sha256")):
             row_isha = _norm_sha256(rec.get("image_sha256"), field="image_sha256", context=f"{path} ({sid})")
             if row_isha != canonical_img_hashes[sid].lower():
@@ -1999,11 +2096,15 @@ def main(argv: list[str] | None = None) -> int:
     unknown_hl = [lbl for lbl in headline_labels if lbl not in scored]
     if unknown_hl:
         raise ValueError(f"--headline-models contains unknown model labels: {unknown_hl} (available: {labels})")
-    diagnostic_hl = [lbl for lbl in headline_labels if scored[lbl].get("provenance", {}).get("diagnostic_override")]
+    diagnostic_hl = [
+        lbl
+        for lbl in headline_labels
+        if scored[lbl].get("provenance", {}).get("diagnostic_override") or scored[lbl].get("diagnostic_hyp_field")
+    ]
     if diagnostic_hl:
         raise ValueError(
             f"--headline-models contains diagnostic runs, which never rank: {diagnostic_hl} "
-            "(diagnostic_override in run_config.json, or a diag_meta.json sidecar)"
+            "(diagnostic_override in run_config.json, a diag_meta.json sidecar, or a field other than 'hyp')"
         )
     excluded_from_headline = [lbl for lbl in labels if lbl not in headline_labels]
     row_winners: dict[str, Any] = {

@@ -48,6 +48,7 @@ from eval.score_suite import (
     _chrf_per_page_stats,
     apply_holm_bonferroni,
     check_declared_inventory,
+    expected_prep_size,
     load_contamination_slices,
     load_prediction_rows,
     normalize_exact_letter,
@@ -1038,6 +1039,7 @@ def test_strict_provenance_schema_fresh_and_archival_and_pareto_cli(tmp_path: Pa
     ]
     fresh_cfg = {
         "provenance_kind": "fresh_run",
+        "model_family": "waraqa",
         "reader_sha256": valid_rsha,
         "waraqa_version": "0.1.2",
         "git_sha": "g" * 40,
@@ -1098,12 +1100,29 @@ def test_strict_provenance_schema_fresh_and_archival_and_pareto_cli(tmp_path: Pa
         "runner_sha256": "b2b6",
     }
     comp_rows = [
-        {"id": sid, "dataset": "kitab_historicalbooks", "image_sha256": hb_imgs[sid], "hyp": "نص", **comp_ident}
+        {
+            "id": sid,
+            "dataset": "kitab_historicalbooks",
+            "image_sha256": hb_imgs[sid],
+            "hyp": "نص",
+            "width": hb_sizes[sid][0],
+            "height": hb_sizes[sid][1],
+            "prep_width": expected_prep_size(*hb_sizes[sid], "enlarge")[0],
+            "prep_height": expected_prep_size(*hb_sizes[sid], "enlarge")[1],
+            **comp_ident,
+        }
         for sid in hb_refs
     ]
     comp_jsonl = tmp_path / "comp.jsonl"
     comp_jsonl.write_text("\n".join(json.dumps(r) for r in comp_rows) + "\n", encoding="utf-8")
-    comp_cfg = {"provenance_kind": "fresh_run", "model_family": "nuqta", "status": "complete", "lock_sha256": lock_sha}
+    comp_cfg = {
+        "provenance_kind": "fresh_run",
+        "model_family": "nuqta",
+        "competitor_key": "nuqta-4b",
+        "variant": "recommended",
+        "status": "complete",
+        "lock_sha256": lock_sha,
+    }
     comp_loaded, comp_errs, _ = load_prediction_rows(
         comp_jsonl, dataset_name="kitab_historicalbooks", lock=lock, strict=True, run_config=comp_cfg
     )
@@ -1121,6 +1140,7 @@ def test_strict_provenance_schema_fresh_and_archival_and_pareto_cli(tmp_path: Pa
         json.dumps(
             {
                 "provenance_kind": "fresh_run",
+                "model_family": "waraqa",
                 "variant": "fp16",
                 "reader_sha256": upper_int8,
                 "waraqa_version": "0.1.2",
@@ -1245,6 +1265,13 @@ def test_strict_provenance_schema_fresh_and_archival_and_pareto_cli(tmp_path: Pa
             ]
         )
     assert not out_md.exists() and not out_svg.exists()
+    # The standalone notes name the same models, so they get the same publication checks.
+    out_notes = tmp_path / "notes.md"
+    with pytest.raises(ValueError, match="refusing publication render"):
+        render_main(
+            ["--scores", str(scores_path), "--metadata", str(meta_embed), "--verdict-notes-out", str(out_notes)]
+        )
+    assert not out_notes.exists()
     rc = render_main(
         [
             "--scores",
@@ -1690,14 +1717,17 @@ def test_strict_scoring_requires_each_runners_identity_fields(tmp_path: Path) ->
         },
     }
     p = tmp_path / "preds.jsonl"
+    base = {"id": "a:0", "ref": "نص", "hyp": "نص", "width": 100, "height": 40, "prep_width": 100, "prep_height": 40}
     for family, ident in rows.items():
-        cfg = {"provenance_kind": "fresh_run", "model_family": family}
-        p.write_text(json.dumps({"id": "a:0", "ref": "نص", "hyp": "نص", **ident}) + "\n", encoding="utf-8")
+        cfg = {"provenance_kind": "fresh_run", "model_family": family, "competitor_key": ident["competitor_key"]}
+        if "variant" in ident:
+            cfg["variant"] = ident["variant"]
+        p.write_text(json.dumps(base | ident) + "\n", encoding="utf-8")
         assert load_prediction_rows(p, strict=True, run_config=cfg)[0][0]["hyp"] == "نص"
         for key in ident:
             # A row written by another runner (e.g. a Tesseract file dropped into a Nuqta folder) lacks these.
             partial = {k: v for k, v in ident.items() if k != key}
-            p.write_text(json.dumps({"id": "a:0", "ref": "نص", "hyp": "نص", **partial}) + "\n", encoding="utf-8")
+            p.write_text(json.dumps(base | partial) + "\n", encoding="utf-8")
             with pytest.raises(ValueError, match=f"lacks '{key}', which every '{family}' run records"):
                 load_prediction_rows(p, strict=True, run_config=cfg)
             load_prediction_rows(p, strict=False, run_config=cfg)
@@ -1706,15 +1736,21 @@ def test_strict_scoring_requires_each_runners_identity_fields(tmp_path: Path) ->
         # The new identity fields must also agree with run_config.json when it records them.
         for key in ("base_commit_sha", "model_id", "tahweel_binary_sha256", "cli_config_sha256"):
             if key in ident:
-                p.write_text(json.dumps({"id": "a:0", "ref": "نص", "hyp": "نص", **ident}) + "\n", encoding="utf-8")
+                p.write_text(json.dumps(base | ident) + "\n", encoding="utf-8")
                 with pytest.raises(ValueError, match=f"{key} mismatch"):
                     load_prediction_rows(p, strict=True, run_config=cfg | {key: "other"})
 
 
-def test_strict_scoring_checks_tesseract_psm_and_enlargement(tmp_path: Path) -> None:
-    native = {"provenance_kind": "fresh_run", "model_family": "tesseract", "force_mode": "psm6"}
+def test_strict_scoring_checks_tesseract_psm_and_image_size(tmp_path: Path) -> None:
+    native = {
+        "provenance_kind": "fresh_run",
+        "model_family": "tesseract",
+        "competitor_key": "tesseract-5",
+        "force_mode": "psm6",
+    }
     enlarged = native | {"enlarge_24mp": True}
-    row = {"id": "a:0", "ref": "نص", "hyp": "نص", "route": "psm6", "psm": 6, "width": 100, "height": 40}
+    # A 612x792 PDF page render; the 2.4 MP page enlargement makes it 1361x1762.
+    row = {"id": "a:0", "ref": "نص", "hyp": "نص", "route": "psm6", "psm": 6, "width": 612, "height": 792}
     p = tmp_path / "preds.jsonl"
 
     def load(rec: dict, cfg: dict) -> None:
@@ -1722,20 +1758,108 @@ def test_strict_scoring_checks_tesseract_psm_and_enlargement(tmp_path: Path) -> 
         load_prediction_rows(p, strict=True, run_config=cfg)
 
     load(row, native)  # rows from before prep_* was recorded
-    load(row | {"prep_width": 100, "prep_height": 40}, native)  # later native rows record the original size
-    load(row | {"prep_width": 400, "prep_height": 160}, enlarged)
+    load(row | {"prep_width": 612, "prep_height": 792}, native)  # later native rows record the original size
+    load(row | {"prep_width": 1361, "prep_height": 1762}, enlarged)
     load({"id": "a:0", "ref": "نص", "hyp": "<<ERROR: bad image>>", "route": "error", "psm": None}, enlarged)
 
-    with pytest.raises(
-        ValueError, match="was enlarged to 400x160 from 100x40, but run_config.json has enlarge_24mp off"
-    ):
-        load(row | {"prep_width": 400, "prep_height": 160}, native)
-    with pytest.raises(ValueError, match="lacks integer prep_width/prep_height"):
+    with pytest.raises(ValueError, match="fed a 1361x1762 image from 612x792, but the run's 'native' image policy"):
+        load(row | {"prep_width": 1361, "prep_height": 1762}, native)
+    # Native outputs (e.g. from the timing run) dropped into the enlarged run's folder.
+    with pytest.raises(ValueError, match="'enlarge' image policy gives 1361x1762"):
+        load(row | {"prep_width": 612, "prep_height": 792}, enlarged)
+    with pytest.raises(ValueError, match="lacks prep_width/prep_height, which every enlarged Tesseract run records"):
         load(row, enlarged)
     with pytest.raises(ValueError, match="psm=7 does not match route='psm6'"):
         load(row | {"psm": 7}, native)
     with pytest.raises(ValueError, match="lacks 'route'"):
         load({k: v for k, v in row.items() if k != "route"}, native)
+
+
+def test_expected_prep_size_matches_the_runners_image_code() -> None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eval" / "competitors"))
+    try:
+        from nuqta_upstream import preprocess as nuqta_prep
+    finally:
+        sys.path.pop(0)
+    from PIL import Image
+
+    sizes = [(612, 792), (100, 40), (2000, 1100), (449, 800), (1500, 1600), (1600, 1500), (3000, 4000), (5000, 300)]
+    sizes += [(4000, 900), (1395, 1723), (1430, 2017), (40, 3000)]
+    for w, h in sizes:
+        im = Image.new("RGB", (w, h))
+        assert expected_prep_size(w, h, "native") == (w, h)
+        assert expected_prep_size(w, h, "cap") == nuqta_prep.plain(im).size, (w, h)
+        assert expected_prep_size(w, h, "enlarge") == nuqta_prep.prepare(im, enlarge_pages=True).size, (w, h)
+
+
+def test_strict_scoring_checks_model_family_and_image_policy(tmp_path: Path) -> None:
+    qari = {
+        "provenance_kind": "fresh_run",
+        "model_family": "qari",
+        "competitor_key": "qari-0.4.0",
+        "variant": "native_cap_2.4mp",
+    }
+    ident = {
+        "competitor_key": "qari-0.4.0",
+        "variant": "native_cap_2.4mp",
+        "model_commit_sha": "aa65b4a4",
+        "base_commit_sha": "252d592b",
+        "decoding_sha256": "00da",
+        "runner_sha256": "8596",
+    }
+    row = {"id": "a:0", "ref": "نص", "hyp": "نص", "width": 612, "height": 792, **ident}
+    native_row = row | {"prep_width": 612, "prep_height": 792}
+    enlarged_row = row | {"prep_width": 1361, "prep_height": 1762}
+    run = tmp_path / "run"
+    run.mkdir()
+    p = run / "preds.jsonl"
+
+    def load(rec: dict, cfg: dict) -> None:
+        p.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+        load_prediction_rows(p, strict=True, run_config=cfg)
+
+    load(native_row, qari)
+    # A failed image load feeds nothing.
+    load(row | {"width": 0, "height": 0, "prep_width": 0, "prep_height": 0, "hyp": "", "error": "bad image"}, qari)
+    # Outputs of the enlarged-page sensitivity run copied into the headline folder.
+    with pytest.raises(ValueError, match="fed a 1361x1762 image from 612x792, but the run's 'cap' image policy"):
+        load(enlarged_row, qari)
+    with pytest.raises(ValueError, match="lacks prep_width/prep_height, which every 'qari' run records"):
+        load(row, qari)
+
+    # In the sensitivity run's own folder, its diag_meta.json sidecar records the override.
+    (run / "diag_meta.json").write_text(json.dumps({"prep_override": "enlarge"}), encoding="utf-8")
+    load(enlarged_row, qari)
+    with pytest.raises(ValueError, match="'enlarge' image policy gives 1361x1762"):
+        load(native_row, qari)
+    (run / "diag_meta.json").write_text(json.dumps({"prep_override": "stretch"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="unknown diag_meta.json prep_override 'stretch'"):
+        load(native_row, qari)
+    (run / "diag_meta.json").unlink()
+
+    # Nuqta's recommended variant enlarges pages; as-given only caps them.
+    nuqta = {"provenance_kind": "fresh_run", "model_family": "nuqta", "competitor_key": "nuqta-4b"}
+    n_ident = {"competitor_key": "nuqta-4b", "model_commit_sha": "fc8aea83", "decoding_sha256": "d586"}
+    n_row = {"id": "a:0", "ref": "نص", "hyp": "نص", "width": 612, "height": 792, "runner_sha256": "b2b6", **n_ident}
+    load(
+        n_row | {"variant": "recommended", "prep_width": 1361, "prep_height": 1762}, nuqta | {"variant": "recommended"}
+    )
+    load(n_row | {"variant": "as-given", "prep_width": 612, "prep_height": 792}, nuqta | {"variant": "as-given"})
+    with pytest.raises(ValueError, match="unknown nuqta variant 'beam'"):
+        load(n_row | {"variant": "beam", "prep_width": 612, "prep_height": 792}, nuqta | {"variant": "beam"})
+
+    # A fresh run must say which runner made it, consistently with its competitor key.
+    with pytest.raises(ValueError, match="a fresh_run must declare model_family"):
+        load(native_row, {k: v for k, v in qari.items() if k != "model_family"})
+    with pytest.raises(ValueError, match="model_family 'nuqta' does not match competitor_key 'qari-0.4.0'"):
+        load(native_row, qari | {"model_family": "nuqta"})
+    with pytest.raises(ValueError, match="unknown competitor_key 'qari-9'"):
+        load(native_row, qari | {"competitor_key": "qari-9"})
+    # Archival imports and drafts are not held to it.
+    load(row, qari | {"provenance_kind": "verified_archival"})
+    load(row, {k: v for k, v in qari.items() if k != "model_family"} | {"provenance_kind": "verified_archival"})
+    p.write_text(json.dumps(enlarged_row) + "\n", encoding="utf-8")
+    load_prediction_rows(p, strict=False, run_config=qari)
 
 
 def _notes_scores() -> dict:
@@ -1807,12 +1931,31 @@ def test_verdict_notes_give_the_holm_result_and_who_leads_out_of_scope() -> None
     assert "two of its 2,000 outputs (one on KHATT-Para and one on HistoryAr) repeat until its token limit" in oos_txt
     assert oos_txt.endswith("its out-of-scope average is 22.50%.")
 
+    # The wide interval is only put down to the token-limit outputs when clipping them lowers those sets.
+    no_clip = _notes_scores()
+    for d in ("kitab_historyar", "kitab_khattparagraph"):
+        ds = no_clip["models"]["n4"]["datasets"][d]
+        ds["tails"]["clipped_2x"]["cer"] = ds["cer"]
+    no_clip_notes = render_verdict_notes(no_clip, waraqa_key="w", nuqta4b_key="n4", display_names=names)
+    assert "interval is wide" not in no_clip_notes and "clearly behind Nuqta-0.8B" in no_clip_notes
+
     # Draft inputs without the comparisons render no notes; a result that no longer fits the text fails loudly.
     draft = {"models": scores["models"]}
     assert render_verdict_notes(draft, waraqa_key="w", nuqta4b_key="n4", display_names=names) == ""
     scores["row_winners"]["kitab_macro"]["kitab_printed_5"]["best"] = "n4"
     with pytest.raises(ValueError, match="lowest Printed-5 CER"):
         render_verdict_notes(scores, waraqa_key="w", nuqta4b_key="n4", display_names=names)
+
+
+def test_verdict_notes_use_only_the_dev_ids_that_were_scored(tmp_path: Path) -> None:
+    from eval.render_report import _load_dev_ids_summary
+
+    dev = tmp_path / "dev_ids.json"
+    dev.write_text(json.dumps({"kitab_hindawi": ["a:0"]}), encoding="utf-8")
+    assert _load_dev_ids_summary({}, dev) is None
+    assert _load_dev_ids_summary({"dev_ids_sha256": sha256_file(dev).upper()}, dev) == {"kitab_hindawi": ["a:0"]}
+    with pytest.raises(ValueError, match="does not match the dev_ids_sha256 recorded in scores.json"):
+        _load_dev_ids_summary({"dev_ids_sha256": "0" * 64}, dev)
 
 
 def test_strict_scoring_requires_the_declared_dataset_files(tmp_path: Path) -> None:
