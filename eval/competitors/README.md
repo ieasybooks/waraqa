@@ -10,7 +10,8 @@ and of the published copy. Runs of `run_nuqta_gpu.py`, `run_qari_gpu.py`, `run_g
 the Gate 3 `run_tesseract.py` runs record it in `run_config.json` only; the GGUF and Step 2 Tesseract runs
 record only the repository commit (`git_sha`). Sensitivity runs also record the hash of the wrapper or
 script that made them in `diag_meta.json`. The byte-identical as-run copies, the per-item outputs and every
-score file are in the `benchmarks-2026-12-18` release asset.
+score file are in `waraqa-benchmarks-2026-12-18.tar.gz`, attached to the
+[`v0.1.2` release](https://github.com/ieasybooks/waraqa/releases/tag/v0.1.2).
 
 Two groups of early runs used earlier script versions that are not included:
 

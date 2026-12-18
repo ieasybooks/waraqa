@@ -35,13 +35,14 @@ to the Hugging Face cache (`HF_HOME`, by default `~/.cache/huggingface`).
 
 ## 2. Get the published outputs
 
-The release holds every output (reference text removed), run record, score file and the scripts that built the
-report. Unpack it as `runs/eval_v1`; copy it there rather than linking it, because the README script finds the
+The benchmark bundle is attached to the [`v0.1.2` release](https://github.com/ieasybooks/waraqa/releases/tag/v0.1.2).
+It holds every output (reference text removed), run record, score file and the scripts that built the report.
+Unpack it as `runs/eval_v1`; copy it there rather than linking it, because the README script finds the
 repository from its own path.
 
 ```bash
 mkdir -p runs && cd runs
-gh release download benchmarks-2026-12-18 --repo ieasybooks/waraqa
+gh release download v0.1.2 --repo ieasybooks/waraqa --pattern 'waraqa-benchmarks-2026-12-18.*'
 tar xzf waraqa-benchmarks-2026-12-18.tar.gz
 (cd waraqa-benchmarks-2026-12-18 && sha256sum -c --quiet ../waraqa-benchmarks-2026-12-18.SHA256SUMS)
 mv waraqa-benchmarks-2026-12-18 eval_v1
