@@ -113,6 +113,37 @@ file hashes before scoring. No scanned books or external transcriptions are need
    values mean fewer edits. Group `improved` and `worse` use base text.
    Inspect the readings and sign counts before interpreting either score.
 
+## Test a proposed deletion rule
+
+After fetching the resources, run a paired comparison in Python. Replace
+the identity function below with a function that returns a subset of the
+detected boxes in their original order.
+
+```python
+from pathlib import Path
+
+from eval.marks.benchmark import compare_suppression
+from eval.marks.render import render
+from eval.tables.resources import FONT_SHA, checked, models_at
+
+root = Path("../resources")
+models = models_at(root)
+font = Path(checked(root / "Amiri-Regular.ttf", FONT_SHA))
+for sample in render(font, "annotated", 42, 2.6):
+    pair = compare_suppression(models, sample, lambda boxes: boxes)
+    for side in ("before", "after"):
+        view = pair[side]
+        print(side, view["confirmed"], view["rows"]["counts"], view["ordered"]["base_edits"])
+    print(pair["lost_separate"], pair["lost_recognized"])
+```
+
+Each twin gets one detector pass. If the rule drops boxes, recognition
+and layout run again with the retained boxes. Neither side uses the
+oracle. `lost_separate` lists the indices of signs that lost their own
+detection. `lost_recognized` lists those that lost an exact standalone
+reading, even if the box survived. Inspect both lists on the vocalized
+and plain twins. Deleting a real sign can lower the body-only edit count.
+
 ## Interpreting a threshold change
 
 On the pinned models, the vocalized 26 px Amiri Regular stress page at

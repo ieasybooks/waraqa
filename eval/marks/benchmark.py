@@ -69,6 +69,36 @@ def _coverage(models, sample, boxes):
 def evaluate(models, sample, crops=None):
     gray = sample.image()
     boxes = [tuple(map(int, box)) for box in models.lines.detect(gray)]
+    return _evaluate(models, sample, gray, boxes, crops, run_oracle=True)
+
+
+def compare_suppression(models, sample, suppress):
+    """Test a box deletion rule on a single detector pass, including downstream OCR."""
+    gray = sample.image()
+    boxes = [tuple(map(int, box)) for box in models.lines.detect(gray)]
+    # A change to box order can affect recognition batches and layout on its own.
+    remaining = iter(boxes)
+    kept = []
+    for requested in suppress(boxes.copy()):
+        target = tuple(requested)
+        match = next((box for box in remaining if box == target), None)
+        if match is None:
+            raise ValueError("Suppression must return an ordered subset of the detections")
+        kept.append(match)
+    before = _evaluate(models, sample, gray, boxes, None, run_oracle=False)
+    after = before if kept == boxes else _evaluate(models, sample, gray, kept, None, run_oracle=False)
+    signs = zip(before["annotations"]["rows"], after["annotations"]["rows"], strict=True)
+    lost = [i for i, (a, b) in enumerate(signs) if a["separate_boxes"] and not b["separate_boxes"]]
+    recognized = set(before["ordered"]["recognized_annotations"])
+    return dict(
+        before=before,
+        after=after,
+        lost_separate=lost,
+        lost_recognized=sorted(recognized.difference(after["ordered"]["recognized_annotations"])),
+    )
+
+
+def _evaluate(models, sample, gray, boxes, crops, *, run_oracle):
     rows, signs = _coverage(models, sample, boxes)
     truth = normalize_label(" ".join(r.text for r in sample.rows))
     reads, lines, before = _read(models, gray, boxes, truth, signs, range(len(boxes)))
@@ -102,8 +132,7 @@ def evaluate(models, sample, crops=None):
                 text=lines[i].text,
             )
         )
-    oracle = None
-    if omit:
+    if omit and run_oracle:
         # With different neighbors the original crops, readings and even roles can change.
         kept = [i for i in range(len(boxes)) if i not in omit]
         remaining = [boxes[i] for i in kept]
@@ -124,6 +153,8 @@ def evaluate(models, sample, crops=None):
             strict_delta=after["strict_edits"] - before["strict_edits"] if intact else None,
             **after,
         )
+    else:
+        oracle = None
     gaps = [b.top - a.top - len(a.pixels) for a, b in zip(sample.rows, sample.rows[1:])]
     return dict(
         row_gaps=gaps,

@@ -307,10 +307,17 @@ def test_a_body_box_covering_a_raised_letter_cannot_replace_its_own_reading():
     sample.notes[72:76, 160:165] = 255
     sample.signs.append(render.Mask("ح", 70, sample.notes[70:80] > 0))
     body, sign = (30, 70, 210, 110), (150, 70, 170, 79)
-    models, _ = _models([body, sign], ["كلمة", "ح"], [])
-    both = benchmark.evaluate(models, sample)
-    models, _ = _models([body], ["كلمة"], [])
-    lost = benchmark.evaluate(models, sample)
+    boxes = [body, sign]
+    models, calls = _models(boxes, ["كلمة", "ح"], ["كلمة"])
+
+    def suppress(found):
+        found.pop()
+        return found
+
+    result = benchmark.compare_suppression(models, sample, suppress)
+    assert boxes == [body, sign] and list(map(len, calls)) == [2, 1]
+    assert result["lost_separate"] == result["lost_recognized"] == [0]
+    both, lost = result["before"], result["after"]
     assert both["annotations"]["counts"]["intact"] == 0
     assert lost["annotations"]["counts"]["intact"] == 1
     assert lost["ordered"]["base_edits"] < both["ordered"]["base_edits"]
@@ -319,6 +326,42 @@ def test_a_body_box_covering_a_raised_letter_cannot_replace_its_own_reading():
     assert lost["annotations"]["counts"]["separate"] == 0
     assert both["ordered"]["recognized_annotations"] == [0]
     assert lost["ordered"]["recognized_annotations"] == []
+
+
+def test_suppression_compares_actual_readings_without_an_oracle_pass():
+    sample = _sample()
+    sample.notes[62:66, 160:165] = 255
+    sample.signs.append(render.Mask("١", 60, sample.notes[60:70] > 0))
+    boxes = [(80, 60, 90, 70), (160, 60, 170, 70), (30, 80, 210, 100)]
+    models, calls = _models(boxes, ["ه", "١", "كلمة"], ["ب", "كلمة"])
+    result = benchmark.compare_suppression(models, sample, lambda found: found[1:])
+    assert list(map(len, calls)) == [3, 2]
+    assert result["before"]["confirmed"] == 1 and result["after"]["confirmed"] == 0
+    assert result["lost_separate"] == [] and result["lost_recognized"] == [0]
+
+
+def test_identity_rule_reuses_one_detector_pass_and_one_read():
+    models, calls = _models([(30, 80, 210, 100)], ["كلمة"], [])
+    passes = iter([[(30, 80, 210, 100)]])
+    models.lines.detect = lambda image: next(passes)
+    result = benchmark.compare_suppression(models, _sample(), lambda found: found)
+    assert len(calls) == 1 and result["before"] == result["after"]
+    assert result["lost_separate"] == result["lost_recognized"] == []
+
+
+def test_removing_every_box_reports_missing_body_rows():
+    models, _ = _models([(30, 80, 210, 100)], ["كلمة"], [])
+    result = benchmark.compare_suppression(models, _sample(), lambda found: [])
+    assert result["after"]["rows"]["counts"]["missed"] == 1
+    assert result["after"]["ordered"]["text"] == ""
+
+
+@pytest.mark.parametrize("rule", [lambda b: b[::-1], lambda b: b + b[:1], lambda b: [(0, 0, 1, 1)]])
+def test_suppression_cannot_reorder_duplicate_or_invent_boxes(rule):
+    models, calls = _models([(80, 60, 90, 70), (160, 60, 170, 70)], [], [])
+    with pytest.raises(ValueError, match="ordered subset"):
+        benchmark.compare_suppression(models, _sample(), rule)
+    assert not calls
 
 
 @pytest.mark.parametrize("first,after,direction", [(["س", "نص"], ["كلمة"], -1), (["", "كلمة"], ["نص"], 1)])
