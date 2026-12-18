@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .._onnx import session
+from .._onnx import Device, session
 from .geometry import area, contains_center, line_height
 from .layout_detector import Region
 from .rules import Layout
@@ -56,8 +56,8 @@ N_PAIRWISE = 10
 
 
 class CoupletModel:
-    def __init__(self, model_path: str | Path, threads: int | None = None):
-        self.session = session(model_path, threads)
+    def __init__(self, model_path: str | Path, threads: int | None = None, *, device: Device = "cpu"):
+        self.session = session(model_path, threads, device=device)
 
     def pairs(self, boxes, texts, width, height, regions: Sequence[Region], rules: Layout) -> list[tuple[int, int]]:
         """-> [(right half, left half)]"""

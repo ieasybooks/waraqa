@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 import pyclipper
 
-from .._onnx import session
+from .._onnx import Device, session
 from .geometry import Box
 
 MEAN = np.array([0.485, 0.456, 0.406], np.float32)
@@ -33,8 +33,15 @@ class DBSettings:
 class TextLineDetector:
     """Finds every text line on a page and returns its axis-aligned box in page pixels."""
 
-    def __init__(self, model_path: str | Path, settings: DBSettings = DBSettings(), threads: int | None = None):
-        self.session = session(model_path, threads)
+    def __init__(
+        self,
+        model_path: str | Path,
+        settings: DBSettings = DBSettings(),
+        threads: int | None = None,
+        *,
+        device: Device = "cpu",
+    ):
+        self.session = session(model_path, threads, device=device)
         self.input_name = self.session.get_inputs()[0].name
         self.settings = settings
 

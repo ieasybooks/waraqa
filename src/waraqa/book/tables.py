@@ -17,7 +17,7 @@ from statistics import median
 import cv2
 import numpy as np
 
-from .._onnx import session
+from .._onnx import Device, session
 from .geometry import Box, area, center, intersection_area
 from .table_rules import Rules, detect_rules, table_crop
 
@@ -55,8 +55,8 @@ class Table:
 
 
 class TableModel:
-    def __init__(self, model_path: str | Path, threads: int | None = None) -> None:
-        self.session = session(model_path, threads)
+    def __init__(self, model_path: str | Path, threads: int | None = None, *, device: Device = "cpu") -> None:
+        self.session = session(model_path, threads, device=device)
         chars = self.session.get_modelmeta().custom_metadata_map["character"].splitlines()
         if "<td></td>" not in chars:
             chars.append("<td></td>")

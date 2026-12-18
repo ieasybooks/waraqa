@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from ._onnx import DEVICES, check_device
 from .book.export import DEFAULT_PAGE_SEPARATOR
 from .ocr import DEFAULT_VERSION, Waraqa
 
@@ -52,6 +53,7 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_PAGE_SEPARATOR,
         help="books: per-page separator template for book.txt (supports {page} and {printed_page}; empty disables)",
     )
+    parser.add_argument("--device", choices=DEVICES, default="cpu", help="inference device (default: cpu)")
     parser.add_argument("--no-crop", action="store_true", help="lines: do not auto-crop margins")
     parser.add_argument("--no-split", action="store_true", help="lines: read as one line without splitting")
     parser.add_argument("--no-english", action="store_true", help="books: disable secondary English reader")
@@ -59,6 +61,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     is_book = args.page or any(Path(p).suffix.lower() == ".pdf" for p in args.inputs)
+    try:
+        if is_book:
+            from .book.convert import check_book_device
+
+            check_book_device(args.device, args.workers)
+        else:
+            check_device(args.device)
+    except (ValueError, RuntimeError) as error:
+        parser.error(str(error))
     if is_book:
         return _book(args)
     ocr = _load_line_reader(args)
@@ -70,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _load_line_reader(args: argparse.Namespace) -> Waraqa:
     if not args.model and not args.model_dir:
-        return Waraqa.from_hub(args.version)
+        return Waraqa.from_hub(args.version, device=args.device)
     lines_path: Path | None = None
     if args.model_dir:
         for candidate in (args.model_dir / "book" / "lines.onnx", args.model_dir / "lines.onnx"):
@@ -78,13 +89,13 @@ def _load_line_reader(args: argparse.Namespace) -> Waraqa:
                 lines_path = candidate
                 break
     if args.model:
-        return Waraqa(args.model, lines=lines_path)
+        return Waraqa(args.model, lines=lines_path, device=args.device)
     for candidate in (
         args.model_dir / "models" / f"{args.version}.onnx",
         args.model_dir / f"{args.version}.onnx",
     ):
         if candidate.exists():
-            return Waraqa(candidate, lines=lines_path)
+            return Waraqa(candidate, lines=lines_path, device=args.device)
     raise FileNotFoundError(f"reader model '{args.version}.onnx' not found in {args.model_dir}")
 
 
@@ -113,6 +124,7 @@ def _book(args: argparse.Namespace) -> int:
         pages=pages,
         title=args.title,
         model_paths=model_paths,
+        device=args.device,
         workers=max(1, args.workers),
         page_breaks=args.page_breaks,
         page_separator=args.page_separator,

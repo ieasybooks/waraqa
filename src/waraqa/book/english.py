@@ -14,7 +14,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .._onnx import session
+from .._onnx import Device, session
 from ..ocr import normalize_contrast
 
 ARABIC_LETTER = "[ء-يپچژکگیٱ]"
@@ -46,8 +46,8 @@ def maybe_english(visual: str, confidence: float) -> bool:
 
 
 class EnglishReader:
-    def __init__(self, model_path: str | Path, threads: int | None = None):
-        self.session = session(model_path, threads)
+    def __init__(self, model_path: str | Path, threads: int | None = None, *, device: Device = "cpu"):
+        self.session = session(model_path, threads, device=device)
         self.input_name = self.session.get_inputs()[0].name
         meta = self.session.get_modelmeta().custom_metadata_map
         self.characters = ["", *json.loads(meta["characters"]), " "]

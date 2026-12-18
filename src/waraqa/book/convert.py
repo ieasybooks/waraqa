@@ -13,8 +13,10 @@ import stat
 import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 
+from .._onnx import Device, check_device
 from ..ocr import AUX_HUB_REPO, DEFAULT_VERSION, HUB_REPO, Waraqa, hub_config
 from ._paths import (
     _anchor_path,
@@ -155,15 +157,28 @@ def resolve_model_paths(
     )
 
 
-def load_models_from_paths(paths: ModelPaths, threads: int | None = None) -> Models:
+def check_book_device(device: Device, workers: int) -> None:
+    if device == "cuda" and workers > 1:
+        raise ValueError("CUDA book conversion requires --workers 1 (workers=1 in Python).")
+    check_device(device)
+
+
+def load_models_from_paths(paths: ModelPaths, threads: int | None = None, *, device: Device = "cpu") -> Models:
     """Instantiate ONNX Runtime sessions from already-resolved model file paths."""
+
+    def table_model() -> TableModel | None:
+        if not paths.tables:
+            return None
+        load = partial(TableModel, paths.tables, threads=threads, device=device)
+        return _optional(load) if device == "cpu" else load()
+
     return Models(
-        reader=Waraqa(paths.reader, threads=threads),
-        lines=TextLineDetector(paths.lines, threads=threads),
-        layout=LayoutDetector(paths.layout, threads=threads),
-        couplets=CoupletModel(paths.couplets, threads=threads),
-        english=EnglishReader(paths.english, threads=threads) if paths.english else None,
-        tables=_optional(lambda: TableModel(paths.tables, threads=threads)) if paths.tables else None,
+        reader=Waraqa(paths.reader, threads=threads, device=device),
+        lines=TextLineDetector(paths.lines, threads=threads, device=device),
+        layout=LayoutDetector(paths.layout, threads=threads, device=device),
+        couplets=CoupletModel(paths.couplets, threads=threads, device=device),
+        english=EnglishReader(paths.english, threads=threads, device=device) if paths.english else None,
+        tables=table_model(),
     )
 
 
@@ -176,8 +191,11 @@ def load_models(
     layout_path: str | Path | None = None,
     english: bool = True,
     threads: int | None = None,
+    *,
+    device: Device = "cpu",
 ) -> Models:
     """Load ONNX models from ``model_dir`` / explicit overrides, falling back to Hugging Face Hub."""
+    check_device(device)
     paths = resolve_model_paths(
         version=version,
         repo_id=repo_id,
@@ -187,7 +205,7 @@ def load_models(
         layout_path=layout_path,
         english=english,
     )
-    return load_models_from_paths(paths, threads=threads)
+    return load_models_from_paths(paths, threads=threads, device=device)
 
 
 def _optional(load: Callable):
@@ -688,10 +706,16 @@ def convert(
     models: Models | None = None,
     model_paths: ModelPaths | None = None,
     workers: int = 1,
+    device: Device | None = None,
     page_breaks: bool = False,
     page_separator: str = DEFAULT_PAGE_SEPARATOR,
     progress: Callable[[int, Page], None] | None = None,
 ) -> Result:
+    if models is not None and device is not None:
+        raise ValueError("Preloaded models already have a device. Omit device when passing models.")
+    if device is None:
+        device = "cpu"
+    check_book_device(device, workers)
     raw_list = [inputs] if isinstance(inputs, (str, Path)) else list(inputs)
     if not raw_list:
         raise ValueError("at least one input path is required")
@@ -767,7 +791,9 @@ def convert(
                             completed += 1
                 analyzed = [p for p in ordered if p is not None]
             else:
-                models = models or (load_models_from_paths(model_paths) if model_paths else load_models())
+                models = models or (
+                    load_models_from_paths(model_paths, device=device) if model_paths else load_models(device=device)
+                )
                 analyzed = []
                 k = 0
                 for p in supplied_paths:

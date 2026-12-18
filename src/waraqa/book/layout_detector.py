@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .._onnx import session
+from .._onnx import Device, session
 from .geometry import Box
 
 # Standard Docling Heron 17 layout classes (in order) + 3 classical Arabic turath classes.
@@ -53,8 +53,10 @@ class Region:
 
 
 class LayoutDetector:
-    def __init__(self, model_path: str | Path, *, threshold: float = 0.3, threads: int | None = None):
-        self.session = session(model_path, threads)
+    def __init__(
+        self, model_path: str | Path, *, threshold: float = 0.3, threads: int | None = None, device: Device = "cpu"
+    ):
+        self.session = session(model_path, threads, device=device)
         meta = self.session.get_modelmeta().custom_metadata_map
         self.labels: list[str] = json.loads(meta["labels"])
         self.size = int(meta.get("input_size", 640))
