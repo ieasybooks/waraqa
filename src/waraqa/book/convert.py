@@ -33,7 +33,7 @@ from ._paths import (
     _validate_dir_ancestors,
     _validate_safe_component,
 )
-from .analyze import ASSET_LABELS, Models, _safe_asset_stem, analyze_page
+from .analyze import ASSET_LABELS, DEFAULT_OPTIONS, Models, PageOptions, _safe_asset_stem, analyze_page
 from .book_rules import fix_book
 from .couplets import CoupletModel
 from .english import EnglishReader
@@ -655,6 +655,7 @@ def _stage_analyzed_page(
 
 def _worker_run_chunk(
     args: tuple[str, str | None, str | None, str | None, list[int] | None, str, list[int], int],
+    options: PageOptions = DEFAULT_OPTIONS,
 ) -> list[tuple[int, dict, str | None, dict[str, str]]]:
     path_str, canonical_pdf, snap_str, pdf_sha, page_nums, stage_str, indices, total = args
     assert _WORKER_MODELS is not None
@@ -671,7 +672,7 @@ def _worker_run_chunk(
     )
     for idx, item in zip(indices, it):
         page_id = _page_id(idx, total)
-        result = analyze_page(_WORKER_MODELS, page_id, item.image, item.source)
+        result = analyze_page(_WORKER_MODELS, page_id, item.image, item.source, options=options)
         result.page.source_name = item.name
         result.page.image_path = item.image_path if item.source is None else None
         scan_rel, gen_assets = _stage_analyzed_page(stage, page_id, item.image, item.source, result.crops)
@@ -687,6 +688,7 @@ def convert(
     title: str | None = None,
     models: Models | None = None,
     model_paths: ModelPaths | None = None,
+    options: PageOptions = DEFAULT_OPTIONS,
     workers: int = 1,
     page_breaks: bool = False,
     page_separator: str = DEFAULT_PAGE_SEPARATOR,
@@ -753,6 +755,7 @@ def convert(
                                     idxs,
                                     total,
                                 ),
+                                options,
                             )
                         )
                     for fut in concurrent.futures.as_completed(futs):
@@ -783,7 +786,7 @@ def convert(
                     )
                     for item in it:
                         page_id = _page_id(k, total)
-                        result = analyze_page(models, page_id, item.image, item.source)
+                        result = analyze_page(models, page_id, item.image, item.source, options=options)
                         result.page.source_name = item.name
                         result.page.image_path = item.image_path if item.source is None else None
                         scan_rel, gen_assets = _stage_analyzed_page(

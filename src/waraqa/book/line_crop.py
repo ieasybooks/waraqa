@@ -1,4 +1,4 @@
-"""Crop one detected line with the same margins for primary and retry reads."""
+"""Standard crop for detected lines with training-matched margins."""
 
 from __future__ import annotations
 

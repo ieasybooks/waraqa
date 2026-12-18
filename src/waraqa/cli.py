@@ -30,6 +30,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-o", "--out", type=Path, help="output folder for books (default: next to the first input)")
     parser.add_argument("--pages", help="PDF pages to convert, e.g. 1-20,25 (default: all)")
     parser.add_argument("--page", action="store_true", help="treat images as whole pages, not single lines")
+    parser.add_argument(
+        "--dense-lines", action="store_true", help="books: retry uncertain Arabic text in tightly spaced rows"
+    )
     parser.add_argument("--title", help="book title in the EPUB/DOCX (default: file name)")
     parser.add_argument(
         "--version",
@@ -89,6 +92,7 @@ def _load_line_reader(args: argparse.Namespace) -> Waraqa:
 
 
 def _book(args: argparse.Namespace) -> int:
+    from .book import PageOptions
     from .book.convert import convert, resolve_model_paths
     from .book.source import parse_page_range
 
@@ -112,6 +116,7 @@ def _book(args: argparse.Namespace) -> int:
         out,
         pages=pages,
         title=args.title,
+        options=PageOptions(dense_lines=args.dense_lines),
         model_paths=model_paths,
         workers=max(1, args.workers),
         page_breaks=args.page_breaks,

@@ -20,6 +20,7 @@ from ..alphabet import ARABIC_WORD_RE, strip_diacritics
 from ..ocr import Recognition, Waraqa, flatten_alpha, to_luma_image
 from . import decimals, rules
 from .couplets import CoupletModel
+from .dense import retry_dense_lines
 from .english import EnglishReader, looks_english, maybe_english
 from .footnotes import apply_separator_rule
 from .geometry import Box, area, contains_center, iou, line_height
@@ -76,6 +77,14 @@ PAGE_OF = re.compile(
 BARE_NUMBER = re.compile(rf"^[\s\-–—]*{DIGITS}[\s\-–—]*$")
 
 
+@dataclass(frozen=True)
+class PageOptions:
+    dense_lines: bool = False
+
+
+DEFAULT_OPTIONS = PageOptions()
+
+
 @dataclass
 class Models:
     reader: Waraqa
@@ -100,14 +109,25 @@ class Detections:
     english: set[int]
     regions: list[Region]
     marks: dict[int, TableMark] = field(default_factory=dict)  # keyed by page line index
+    primary: list[Recognition] = field(default_factory=list)
 
 
-def analyze_page(models: Models, name: str, image: Image.Image, source: Source | None = None) -> AnalyzedPage:
+def analyze_page(
+    models: Models,
+    name: str,
+    image: Image.Image,
+    source: Source | None = None,
+    *,
+    options: PageOptions = DEFAULT_OPTIONS,
+) -> AnalyzedPage:
     image = flatten_alpha(image)
     gray = to_luma_image(image)
     gray, boxes, angle = _auto_orient(models, gray)
     det = detect(models, gray, boxes=boxes)
     result = build_page(name, gray, det, models.couplets, source, models.tables)
+    if options.dense_lines:
+        excluded = [r.box for r in det.regions if r.score >= ASSET_MIN_SCORE and r.label in ASSET_LABELS | {"code"}]
+        retry_dense_lines(result.page, models.reader, np.asarray(gray), det.boxes, det.primary, excluded)
     result.page.rotation = angle
     is_grayscale = image.mode in ("1", "L", "I", "F") or image.mode.startswith("I;16")
     if not is_grayscale:
@@ -196,9 +216,10 @@ def detect(models: Models, gray: Image.Image, boxes: list[Box] | None = None) ->
     crops = [line_crop(pixels, b, neighbors=boxes) for b in boxes]
     reads = models.reader.recognize(crops, crop=False, split=False) if crops else []
     det = _read(models, boxes, regions, crops, reads)
-    if not any(r.label == "table" and r.score >= ASSET_MIN_SCORE for r in regions):
-        return det
-    return _table_readings(models.reader, pixels, det, crops, reads)
+    if any(r.label == "table" and r.score >= ASSET_MIN_SCORE for r in regions):
+        det = _table_readings(models.reader, pixels, det, crops, reads)
+    det.primary = reads
+    return det
 
 
 def build_page(

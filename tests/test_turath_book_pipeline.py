@@ -1001,7 +1001,7 @@ def test_convert_unique_page_ids_and_xml_safe_assets_for_special_filenames(tmp_p
 
     counter = {"n": 0}
 
-    def fake_analyze(models, name, image, source=None):
+    def fake_analyze(models, name, image, source=None, **kwargs):
         counter["n"] += 1
         idx = counter["n"]
         stem = _safe_asset_stem(name)
@@ -1120,7 +1120,7 @@ def test_convert_to_benchmark_pages_matches_exported_dataset_names_without_renam
         (truth_dir / f"{stem}.txt").write_text(truth_text + "\n", encoding="utf-8")
         image_paths.append(img_path)
 
-    def fake_analyze(models, name, image, source=None):
+    def fake_analyze(models, name, image, source=None, **kwargs):
         pixel = image.getpixel((0, 0))
         idx = round((240 - pixel) / 20)
         text = samples[idx][1]
@@ -10658,7 +10658,7 @@ def test_uniform_sha256_ownership_protects_untracked_and_modified_artifacts(tmp_
 
     conv = importlib.import_module("waraqa.book.convert")
 
-    def fake_analyze(models, name, image, source=None):
+    def fake_analyze(models, name, image, source=None, **kwargs):
         stem = _safe_asset_stem(name)
         crop_name = f"{stem}_00_picture.png"
         pg = Page(
@@ -10766,7 +10766,7 @@ def test_convert_and_build_outputs_reject_input_collisions_symlinks_fifos_and_un
 
     conv = importlib.import_module("waraqa.book.convert")
 
-    def fake_analyze(models, name, image, source=None):
+    def fake_analyze(models, name, image, source=None, **kwargs):
         pg = Page(
             name, image.width, image.height, [Line((5, 5, 80, 25), "ok", "ok", Role.BODY)], [0], [], [], source=source
         )
@@ -10927,7 +10927,7 @@ def test_cached_rebuild_preserves_caller_assets_reads_offline_and_rejects_modifi
         doc.save(mixed_pdf)
     orig_pdf_bytes = mixed_pdf.read_bytes()
 
-    def fake_analyze(models, name, image, source=None):
+    def fake_analyze(models, name, image, source=None, **kwargs):
         stem = _safe_asset_stem(name)
         crop_name = f"{stem}_00_picture.png"
         pg = Page(
@@ -11051,7 +11051,7 @@ def test_convert_extensionless_symlink_input_and_single_snapshot_worker_chunk(tm
     pdf_alias = tmp_path / "volume.pdf"
     pdf_alias.symlink_to(blob)
 
-    def fake_analyze(models, name, image, source=None):
+    def fake_analyze(models, name, image, source=None, **kwargs):
         pg = Page(
             name,
             image.width,
@@ -11117,7 +11117,7 @@ def test_convert_dotdot_symlink_referenced_asset_manifest_edits_digital_verify_a
 
     conv = importlib.import_module("waraqa.book.convert")
 
-    def fake_analyze(models, name, image, source=None):
+    def fake_analyze(models, name, image, source=None, **kwargs):
         stem = _safe_asset_stem(name)
         crop_name = f"{stem}_00_picture.png"
         pg = Page(

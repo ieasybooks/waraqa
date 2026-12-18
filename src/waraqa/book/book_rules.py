@@ -166,7 +166,7 @@ def mark_running_headers(pages: Sequence[Page], min_pages: int = 3) -> int:
     clusters: list[_Cluster] = []
     away: list[str] = []
     for k, p in enumerate(pages):
-        top, bottom, h = _edge_rows(p)
+        top, bottom, h = edge_rows(p)
         in_entry = {i for e in p.entries for i in e}
         for i, line in enumerate(p.lines):
             key = rasm_skeleton(line.text)
@@ -210,7 +210,7 @@ def mark_section_numbers(pages: Sequence[Page]) -> int:
     found: list[tuple[int, Line]] = []
     for p in pages:
         in_entry = {i for e in p.entries for i in e}
-        _, bottom, _ = _edge_rows(p)
+        _, bottom, _ = edge_rows(p)
         heights = sorted(x.box[3] - x.box[1] for x in p.lines if x.role in (Role.BODY, Role.SHARH)) or [1]
         h = heights[len(heights) // 2]
         for i, line in enumerate(p.lines):
@@ -233,7 +233,8 @@ def mark_section_numbers(pages: Sequence[Page]) -> int:
     return len(found)
 
 
-def _edge_rows(p: Page) -> tuple[set[int], set[int], float]:
+def edge_rows(p: Page) -> tuple[set[int], set[int], float]:
+    """Top and bottom line identities in each column, and the typical line height."""
     if not p.lines:
         return set(), set(), 1.0
     heights = sorted(x.box[3] - x.box[1] for x in p.lines)
