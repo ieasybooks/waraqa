@@ -70,6 +70,8 @@ For different systems see the [ONNX Runtime CUDA requirements](https://onnxrunti
 CUDA book conversion rejects `--workers` values above 1. Each worker would allocate another set of models
 and GPU work buffers. Explicit CUDA requests fail if a loaded model cannot initialize the CUDA provider.
 ONNX Runtime can still place individual operators on the CPU, particularly for `v1-int8`. Prefer `v1` for CUDA.
+For books with varying line widths, Waraqa asks CUDA to grow each memory arena by the requested
+amount. This limits excess allocation during growth but does not cap GPU memory usage.
 Check output on your own scans, since floating-point differences can affect the decoded text.
 
 ---

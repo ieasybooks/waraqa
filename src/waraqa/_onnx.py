@@ -36,7 +36,12 @@ def session(model_path: str | Path, threads: int | None = None, *, device: Devic
     if hasattr(ort, "preload_dlls"):
         ort.preload_dlls(directory="")
     # Avoid TF32 rounding and exhaustive convolution searches for varying line widths.
-    cuda = {"use_tf32": 0, "cudnn_conv_algo_search": "HEURISTIC"}
+    cuda = {
+        "use_tf32": 0,
+        "cudnn_conv_algo_search": "HEURISTIC",
+        # Variable-width lines can otherwise grow each model's arena in powers of two.
+        "arena_extend_strategy": "kSameAsRequested",
+    }
     result = ort.InferenceSession(str(model_path), options, providers=[(CUDA, cuda), CPU], enable_fallback=False)
     # Some runtime versions accept the provider list but open a CPU session on driver/library failure.
     if result.get_providers()[:1] != [CUDA]:

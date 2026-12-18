@@ -19,6 +19,7 @@ def runtime(monkeypatch):
 
     class Session:
         def __init__(self, path, options, providers, **kwargs):
+            self.provider_options = dict(p for p in providers if isinstance(p, tuple))
             self.providers = [p if isinstance(p, str) else p[0] for p in providers]
             self.fallback = True
             self.threads = options.intra_op_num_threads
@@ -49,6 +50,7 @@ def test_book_cpu_is_default_even_on_gpu_machine(runtime):
     assert models.english is None
     assert set(runtime) == {"r", "l", "layout", "c", "table"}
     assert all(s.providers == [CPU] and s.threads == 3 for s in runtime.values())
+    assert all(not s.provider_options for s in runtime.values())
 
 
 def test_hub_line_reader_uses_cuda_for_its_finder(runtime, monkeypatch):
@@ -84,6 +86,11 @@ def test_all_book_models_use_cuda(runtime, model_dir):
     assert set(runtime) == {"v1", "lines", "layout", "couplets", "english", "tables"}
     for model in runtime.values():
         assert model.providers[0] == CUDA
+        assert model.provider_options[CUDA] == {
+            "use_tf32": 0,
+            "cudnn_conv_algo_search": "HEURISTIC",
+            "arena_extend_strategy": "kSameAsRequested",
+        }
         assert not model.fallback
         assert model.threads == 2
 
