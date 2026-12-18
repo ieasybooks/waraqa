@@ -1,6 +1,6 @@
 # Printed book evaluation
 
-This opt-in CPU benchmark compares revisions on central text excerpts of historical printings and on full-page controls, using fixed public model files and identical pixels. It uses each revision’s default page analysis settings. A change behind a disabled option needs a separate run with that option enabled. It needs no training and CI runs only small, local tests.
+This opt-in CPU benchmark compares revisions and line options on central text excerpts of historical printings and on full-page controls, using fixed public model files and identical pixels. It uses each revision’s default page analysis settings unless you request line options. It needs no training and CI runs only small, local tests.
 
 ## Reproduce
 
@@ -14,6 +14,14 @@ python -m eval.books score ../books --models ../models --jitter --out ../before.
 # Use the same evaluator and prepared directory with the next revision on PYTHONPATH.
 python -m eval.books score ../books --models ../models --jitter --against ../before.json --out ../after.json
 ```
+
+On revisions supporting line retries, pass any combination of `--dense-lines`, `--recover-lines` and `--deskew-lines` to `score`. To isolate their effect, keep the same OCR checkout for both runs and enable them only on the second one.
+
+```sh
+python -m eval.books score ../books --models ../models --jitter --dense-lines --recover-lines --against ../before.json --out ../retries.json
+```
+
+The options apply to every view of the current run. Reports record the two selections in `line_options` and `baseline_line_options`. Earlier reports used the defaults. The evaluator still requires matching model hashes, input pixels and preprocessing. An unsupported option fails before model loading.
 
 Run from a fixed evaluator checkout. To compare another checkout, prefix each score command with `PYTHONPATH=/absolute/path/to/that/checkout/src` and start a new Python process. Both runs need the same report protocol and a compatible Waraqa page API. Keep the same machine, model files and prepared suite for both commands. Check the two printed OCR source hashes to confirm which revisions ran.
 

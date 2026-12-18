@@ -20,7 +20,7 @@ from PIL import Image
 
 import waraqa
 from eval.tables.resources import DIGESTS, models_at
-from waraqa import ocr
+from waraqa import book, ocr
 from waraqa.book.analyze import analyze_page
 
 from .metrics import measure, summarize
@@ -29,6 +29,7 @@ from .samples import digest, samples
 PAD = 3
 TURN = 0.1
 READER_SETTINGS = ("FLATTEN", "UNEVEN", "FAINT")
+LINE_OPTIONS = ("dense_lines", "recover_lines", "deskew_lines")
 
 
 def _revision():
@@ -163,14 +164,14 @@ def _rescore(case, image, jitter, old):
     return summaries
 
 
-def _run(models, case, image, jitter, old):
+def _run(models, case, image, jitter, old, analyze_kwargs):
     views = {}
     for key, view, undo in _views(image, jitter):
         pixels = hashlib.sha256(view.tobytes()).hexdigest()
         # Prior OCR calls can change process-wide OpenCV settings after preflight.
         if old and pixels != old[key]["pixels"]:
             raise ValueError(f"Baseline pixels differ for {case['id']} ({key})")
-        page = analyze_page(models, case["id"], view.copy()).page
+        page = analyze_page(models, case["id"], view.copy(), **analyze_kwargs).page
         if (page.width, page.height) != (view.size[::-1] if page.rotation else view.size):
             raise ValueError(f"Unknown prediction frame for {case['id']}")
         lines = [dict(text=line.text, role=str(line.role), box=list(line.box)) for line in page.lines]
@@ -191,7 +192,17 @@ def _run(models, case, image, jitter, old):
     return dict(_metadata(case), **original, jitter=views)
 
 
-def evaluate(directory, model_dir, *, jitter=False, baseline=None):
+def evaluate(directory, model_dir, *, jitter=False, baseline=None, line_options=()):
+    # The default call must still work on revisions that predate PageOptions.
+    enabled = sorted(set(line_options))
+    analyze_kwargs = {}
+    if enabled:
+        if not set(enabled).issubset(LINE_OPTIONS):
+            raise ValueError(f"Unknown line options: {enabled}")
+        try:
+            analyze_kwargs["options"] = book.PageOptions(**dict.fromkeys(enabled, True))
+        except (AttributeError, TypeError) as exc:
+            raise ValueError(f"This Waraqa revision does not support the requested line options: {enabled}") from exc
     settings = _settings(jitter)
     previous = _baseline(baseline, settings)
     environment = dict(
@@ -221,9 +232,13 @@ def evaluate(directory, model_dir, *, jitter=False, baseline=None):
     if baseline and baseline["revision"].get("evaluator_sha256") != revision["evaluator_sha256"]:
         warnings.warn("Benchmark evaluator differs from the baseline. Both runs use the current scorer.", stacklevel=2)
     models = models_at(model_dir)
-    records = [_run(models, case, image, jitter, previous.get(case["id"])) for case, image in inputs]
+    records = [_run(models, case, image, jitter, previous.get(case["id"]), analyze_kwargs) for case, image in inputs]
     report = {
         "settings": settings,
+        # These are the interventions being compared. The pixel, model and
+        # preprocessing settings above must still match across the two runs.
+        "line_options": enabled,
+        "baseline_line_options": baseline.get("line_options", []) if baseline else None,
         "revision": revision,
         "baseline_revision": baseline["revision"] if baseline else None,
         "baseline_rescored": bool(previous),

@@ -266,6 +266,52 @@ def test_cli_replays_jitter_without_overwriting_an_old_run(tmp_path, pipeline, m
     assert page["delta"]["missing_words"] == page["jitter"]["pad"]["delta"]["missing_words"] == 1
 
 
+def test_line_options_apply_to_every_view_and_are_recorded_on_both_sides(tmp_path, pipeline, monkeypatch):
+    before = benchmark.evaluate(tmp_path, None, jitter=True)
+    assert before["line_options"] == [] and before["baseline_line_options"] is None
+    prior = tmp_path / "before.json"
+    prior.write_text(json.dumps(before))
+    out = tmp_path / "after.json"
+    analyze = benchmark.analyze_page
+    calls = []
+
+    def observe(*args, options):
+        calls.append(vars(options))
+        return analyze(*args)
+
+    monkeypatch.setattr(benchmark.book, "PageOptions", SimpleNamespace, raising=False)
+    monkeypatch.setattr(benchmark, "analyze_page", observe)
+    args = ["books", "score", str(tmp_path), "--jitter", "--models", str(tmp_path), "--against", str(prior)]
+    monkeypatch.setattr(sys, "argv", [*args, "--recover-lines", "--dense-lines", "--out", str(out)])
+    main()
+    after = json.loads(out.read_text())
+    assert calls == [{"dense_lines": True, "recover_lines": True}] * 3
+    assert after["line_options"] == ["dense_lines", "recover_lines"]
+    assert after["baseline_line_options"] == []
+    assert after["settings"] == before["settings"]
+    repeat = benchmark.evaluate(tmp_path, None, jitter=True, line_options=["deskew_lines"], baseline=after)
+    assert calls[3:] == [{"deskew_lines": True}] * 3
+    assert repeat["baseline_line_options"] == after["line_options"]
+
+
+def test_old_checkouts_still_run_by_default_and_never_silently_ignore_options(tmp_path, pipeline, monkeypatch):
+    monkeypatch.delattr(benchmark.book, "PageOptions", raising=False)
+    before = benchmark.evaluate(tmp_path, None)
+    before.pop("line_options")
+    before.pop("baseline_line_options")
+    before.pop("report_sha256")
+    before["report_sha256"] = samples.digest(before)
+    assert benchmark.evaluate(tmp_path, None, baseline=before)["baseline_line_options"] == []
+    monkeypatch.setattr(benchmark, "models_at", lambda *_: pytest.fail("model loading"))
+    with pytest.raises(ValueError, match="does not support"):
+        benchmark.evaluate(tmp_path, None, line_options=["recover_lines"])
+    monkeypatch.setattr(benchmark.book, "PageOptions", lambda dense_lines=False: None, raising=False)
+    with pytest.raises(ValueError, match="does not support"):
+        benchmark.evaluate(tmp_path, None, line_options=["deskew_lines"])
+    with pytest.raises(ValueError, match="Unknown"):
+        benchmark.evaluate(tmp_path, None, line_options=["max_image_side"])
+
+
 def test_preparation_selects_complete_rows_across_parquet_batches(tmp_path, monkeypatch):
     import io
 
