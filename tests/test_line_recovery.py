@@ -151,6 +151,88 @@ def test_one_failed_reading_rejects_both_insertions(text, confidence, reverse):
     assert reader.calls and page.to_dict() == before
 
 
+@pytest.mark.parametrize(
+    "text, start",
+    [
+        ("٨١٣ - المؤمن كالغريب في الدنيا", True),
+        ("كتاب الأسرار(٢)، وبعضهم بعنوان كتاب الأسرى(٣)", False),
+        ("عن خبره كما قال الدارقطني [ر: ١٤٢٤]", False),
+    ],
+)
+def test_recovery_accepts_numbered_prose_and_marks_new_entries(text, start):
+    page, pixels, boxes, weak = _case()
+    reader = _reader(Recognition(text, text[::-1], 0.95), FLIPPED)
+    assert recover_lines(page, reader, pixels, boxes, weak, [], []) == weak
+    line = page.in_order()[4]
+    assert (line.text, line.visual, line.start) == (text, text[::-1], start)
+
+
+@pytest.mark.parametrize("text", ["حدثنا أحمد ١٢٣٤", "دار المعارف ٣", "١٢٣٤٥٦", "قول محمد ٢"])
+def test_recovery_rejects_number_heavy_readings_and_credits(text):
+    page, pixels, boxes, weak = _case()
+    reader = _reader(Recognition(text, text, 0.99), FLIPPED)
+    assert not recover_lines(page, reader, pixels, boxes, weak, [], [])
+
+
+@pytest.mark.parametrize("pitch", [36, 40, 60])
+def test_a_single_undetected_row_uses_the_read_strip_as_its_box(pitch):
+    page, pixels, boxes, _ = _case(pitch=pitch)
+    reader = _reader()
+    before = page.lines.copy()
+    y = 60 + 4 * pitch
+    expected = _box(y, pitch)
+    assert recover_lines(page, reader, pixels, boxes, [], [], []) == [expected]
+    assert page.lines[:-1] == before
+    assert page.in_order()[4].box == expected
+    ((strip, mirror),) = reader.calls
+    assert np.array_equal(strip, pixels[expected[1] : expected[3], 40:440])
+    assert np.array_equal(strip[:, ::-1], mirror)
+
+
+@pytest.mark.parametrize(
+    "problem",
+    ["blank", "short", "rule", "edges", "two_rows", "paragraph", "fragment", "asset", "label", "few", "narrow"],
+)
+def test_a_double_gap_alone_cannot_trigger_recognition(problem):
+    page, pixels, boxes, _ = _case(count=2 if problem == "two_rows" else 1)
+    weak, excluded, labels = [], [], []
+    if problem == "blank":
+        pixels[200:240] = 255
+    elif problem == "short":
+        pixels[200:240, :155] = 255
+    elif problem == "rule":
+        pixels[200:240] = 255
+        pixels[218:222, 40:440] = 25
+    elif problem == "edges":
+        pixels[200:210, 40:440] = 25
+    elif problem == "paragraph":
+        page.lines[4].start = True
+    elif problem == "fragment":
+        weak.append((320, 208, 350, 230))
+    elif problem == "asset":
+        excluded.append((40, 198, 50, 202))
+    elif problem == "label":
+        labels.append((_box(220), Role.MARGINALIA))
+    elif problem == "few":
+        page.order = page.order[2:-1]
+    elif problem == "narrow":
+        boxes[4] = page.lines[4].box = (90, 240, 440, 280)
+    reader = _reader()
+    assert not recover_lines(page, reader, pixels, boxes, weak, excluded, labels)
+    assert not reader.calls
+
+
+@pytest.mark.parametrize(
+    "text, confidence, reverse", [(FOUND.text, 0.69, 0.2), (FOUND.text, 0.95, 0.87), ("كلام جيد", 0.95, 0.4)]
+)
+def test_inferred_row_still_needs_confident_non_mirrored_prose(text, confidence, reverse):
+    page, pixels, boxes, _ = _case()
+    before = page.to_dict()
+    reader = _reader(Recognition(text, text, confidence), Recognition(text, text, reverse))
+    assert not recover_lines(page, reader, pixels, boxes, [], [], [])
+    assert reader.calls and page.to_dict() == before
+
+
 def _models():
     _, pixels, boxes, weak = _case()
     reads = _reader()
@@ -180,6 +262,16 @@ def test_default_and_dense_only_preserve_the_original_batch():
         result = analyze_page(models, "page", image, options=PageOptions(recover_lines=True, dense_lines=both)).page
         assert result.lines[:-1] == default.lines
         assert result.in_order()[4].text == FOUND.text
+
+
+def test_page_recovery_works_even_if_the_detector_has_no_weak_boxes():
+    models, image = _models()
+    boxes = models.lines.detect(None)
+    models.lines.detect_page = lambda im: PageLines(boxes, [])
+    default = analyze_page(models, "page", image).page
+    result = analyze_page(models, "page", image, options=PageOptions(recover_lines=True)).page
+    assert result.lines[:-1] == default.lines
+    assert result.in_order()[4].text == FOUND.text
 
 
 def test_recovered_line_keeps_its_position_after_resizing_and_reload():

@@ -177,6 +177,37 @@ def test_readings_with_numeric_values_keep_signs_and_separators(before, after):
     assert result.lines[1].text == primary.text
 
 
+@pytest.mark.parametrize("pattern", ["٢٤٣٨ - {}", "{}(١)", "{} [ر: 1424]", "{} (۳)"])
+def test_numbered_prose_can_improve_without_changing_the_reference(pattern):
+    old = pattern.format("حدثنا محمد بن بشار")
+    new = pattern.format("حَدَّثَنَا محمد بن بشار عن يحيى")
+    original = Recognition(old, old[::-1], 0.4)
+    alternate = Recognition(new, new[::-1], 0.98)
+    page, calls = _run(original=original, alternate=alternate)
+    assert len(calls) == 2
+    assert (page.lines[1].text, page.lines[1].visual) == (new, new[::-1])
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["قال لنا (١)", "باب المسألة ١٢٣٤٥", "أبجد هوزطي ١٢٣", "حدثنا محمد بن بشار ²", "دار المعارف ٤", "ورد في كتابه ٤ A"],
+)
+def test_numbers_need_substantial_arabic_prose(text):
+    _, calls = _run(original=Recognition(text, text, 0.3))
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("marker", ["", "١", "(١٢)", "(٢١)", "(٢) (١)", "(1) (2)", "[١] [٢]"])
+@pytest.mark.parametrize("visual", [False, True])
+def test_a_retry_cannot_rewrite_a_number_in_either_order(marker, visual):
+    old = "حدثنا محمد بن بشار (١) (٢)"
+    changed = "حدثنا محمد بن بشار عن يحيى " + marker
+    new = Recognition(old, changed, 0.98) if visual else Recognition(changed, old, 0.98)
+    page, calls = _run(original=Recognition(old, old, 0.4), alternate=new)
+    assert len(calls) == 2
+    assert page.lines[1].text == page.lines[1].visual == old
+
+
 def test_midpoint_does_not_extend_into_formula():
     boxes = [(20, 27, 300, 77), ROWS[1], (20, 140, 300, 190)]
     page, attempts = _run(boxes=boxes, regions=[Region("formula", (60, 84, 280, 89), 0.98)])
