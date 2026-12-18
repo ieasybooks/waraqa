@@ -5,9 +5,8 @@ from urllib.request import urlopen
 
 from huggingface_hub import snapshot_download
 
-from waraqa.book.convert import BOOK_MODELS, ModelPaths, load_models_from_paths
+from waraqa.book.convert import ModelPaths, load_models_from_paths
 
-FILES = {"reader": "models/v1.onnx", **BOOK_MODELS}
 FONT_URL = "https://raw.githubusercontent.com/google/fonts/39d11bc313031c9f68e21a297ce5e4a15cc5365e/ofl/amiri/Amiri-Regular.ttf"
 REVISION = "6b7b57c6ce46d284612b5995106e5c7d3964c816"
 FONT_SHA = "ab391c4147d054c48976e98322ad0eefe1427aa0e0502a12a4c75d80a70cfcd7"
@@ -19,6 +18,7 @@ DIGESTS = {
     "lines": "6e58ad7b36ebe196f8dfabc26bb5a47e2dde247d8aba0c084149a00ef67af85e",
     "couplets": "dde9a28ca81d40702cce02293f76321425727a976eb74cddb74b15693f649139",
 }
+FILES = {key: "models/v1.onnx" if key == "reader" else f"book/{key}.onnx" for key in DIGESTS}
 
 
 def checked(path, expected):
@@ -34,8 +34,9 @@ def checked(path, expected):
 def models_at(directory):
     paths = ModelPaths(**{key: checked(directory / name, DIGESTS[key]) for key, name in FILES.items()})
     models = load_models_from_paths(paths, threads=1)
-    if models.tables is None:
-        raise RuntimeError("The table model failed to load")
+    for key in DIGESTS:
+        if getattr(models, key, None) is None:
+            raise RuntimeError(f"Required model failed to load: {key}")
     return models
 
 
@@ -47,6 +48,10 @@ def fetch(directory):
     if sha256(data).hexdigest() != FONT_SHA:
         raise ValueError("Amiri font checksum mismatch")
     font.write_bytes(data)
+    fetch_models(directory)
+
+
+def fetch_models(directory):
     snapshot_download(
         "ieasybooks-org/waraqa", revision=REVISION, local_dir=directory, allow_patterns=list(FILES.values())
     )

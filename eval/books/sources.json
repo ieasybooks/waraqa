@@ -1,0 +1,492 @@
+[
+  {
+    "work": "bukhari",
+    "edition": "sultaniyya-color",
+    "split": "dev",
+    "id": "sultaniyya-color-p01-0044",
+    "url": "https://archive.org/download/BukhariSultaniyaColor/P01_jp2.zip/P01_jp2%2FP01_0044.jp2",
+    "sha256": "3a747645b8bd4e20801f4fd80c591aeeedcfb5132ad07d7149ac0143c1088d88",
+    "size": [
+      1555,
+      2200
+    ],
+    "band": [
+      307,
+      688,
+      1228,
+      1076
+    ],
+    "lines": [
+      "ابن أبي طلحة عن أنس بن مٰلك أنه قال رأيت رسول الله صلى الله عليه وسلم وحانت صلاة العصر فالتمس",
+      "الناس الوضوء فلم يجدوه فأتي رسول الله صلى الله عليه وسلم بوضوء فوضع رسول الله صلى الله عليه وسلم في",
+      "ذلك الإناء يده وأمر الناس أن يتوضؤا منه قال فرأيت الماء ينبع من تحت أصابعه حتى توضؤا من عند",
+      "آخرهم باب الماء الذي يغسل به شعر الإنسان وكان عطاء لا يرى به بأسا أن يتخذ",
+      "منها الخيوط والحبال وسؤر الكلاب وممرها في المسجد وقال الزهري إذا ولغ في إناء ليس له وضوء غيره"
+    ],
+    "pixels": "24fa03cd36c2d676b4773a7312cc3dea7054b06ecdeec17731b9f08509eef8de",
+    "transcribed_by": "Codex (visual transcription)",
+    "exclude_numbers": true,
+    "human_verified": false
+  },
+  {
+    "work": "bukhari",
+    "edition": "sultaniyya-color",
+    "split": "dev",
+    "id": "sultaniyya-color-p01-0084",
+    "url": "https://archive.org/download/BukhariSultaniyaColor/P01_jp2.zip/P01_jp2%2FP01_0084.jp2",
+    "sha256": "b9b146da85a375057cebad91ebb3e33f2ed48a8928815ab9e45e2d2a3b966bee",
+    "size": [
+      1555,
+      2200
+    ],
+    "band": [
+      283,
+      711,
+      1197,
+      1032
+    ],
+    "lines": [
+      "الأرض ثم عاد إلى المنبر ثم ركع ثم رفع رأسه ثم رجع القهقرى حتى سجد بالأرض فهذا شأنه قال أبو",
+      "عبد الله قال علي بن عبد الله سألني أحمد بن حنبل رحمه الله عن هذا الحديث قال فإنما أردت أن النبي",
+      "صلى الله عليه وسلم كان أعلى من الناس فلا بأس أن يكون الإمام أعلى من الناس بهذا الحديث قال",
+      "فقلت إن سفيٰن بن عيينة كان يسأل عن هذا كثيرا فلم تسمعه منه قال لا حدثنا محمد بن عبد الرحيم"
+    ],
+    "pixels": "1ffb3cbd511b5644c84095dde004765f15b7a1eff8b664520d1d4ae308380478",
+    "transcribed_by": "Codex (visual transcription)",
+    "exclude_numbers": true,
+    "human_verified": false
+  },
+  {
+    "work": "bukhari",
+    "edition": "sultaniyya-color",
+    "split": "dev",
+    "id": "sultaniyya-color-p01-0163",
+    "url": "https://archive.org/download/BukhariSultaniyaColor/P01_jp2.zip/P01_jp2%2FP01_0163.jp2",
+    "sha256": "12ddc4d4d14cd917dfb635e38acacceef7f0a66502d0fcf00be64fe124522044",
+    "size": [
+      1555,
+      2200
+    ],
+    "band": [
+      336,
+      695,
+      1242,
+      1051
+    ],
+    "lines": [
+      "الكلب باب من استوى قاعدا في وتر من صلاته ثم نهض حدثنا محمد بن الصباح قال",
+      "أخبرنا هشيم قال أخبرنا خالد الحذاء عن أبي قلابة قال أخبرنا مٰلك بن الحويرث الليثي أنه رأى النبي",
+      "صلى الله عليه وسلم يصلي فإذا كان في وتر من صلاته لم ينهض حتى يستوي قاعدا باب كيف",
+      "يعتمد على الأرض إذا قام من الركعة حدثنا معلى بن أسد قال حدثنا وهيب عن أيوب عن أبي قلابة"
+    ],
+    "pixels": "3204ec741eae2db54a972fe6b2a9b43daf0ec6f0afa08d04276bd2b10452b8e3",
+    "transcribed_by": "Codex (visual transcription)",
+    "exclude_numbers": true,
+    "human_verified": false
+  },
+  {
+    "work": "bukhari",
+    "edition": "sultaniyya-color",
+    "split": "dev",
+    "id": "sultaniyya-color-p03-0034",
+    "url": "https://archive.org/download/BukhariSultaniyaColor/P03_jp2.zip/P03_jp2%2FP03_0034.jp2",
+    "sha256": "aedd5d84a2de5b88a9b5f7cb0ea2c49687cbdf0685e3adefebafb53f9bd73d1c",
+    "size": [
+      1555,
+      2200
+    ],
+    "band": [
+      240,
+      850,
+      1212,
+      1169
+    ],
+    "lines": [
+      "أعلم حدثنا معلى بن أسد حدثنا وهيب عن أيوب عن عكرمة عن ابن عباس رضي الله عنهما أن النبي",
+      "صلى الله عليه وسلم احتجم وهو محرم واحتجم وهو صائم حدثنا أبو معمر حدثنا عبد الوارث حدثنا أيوب",
+      "عن عكرمة عن ابن عباس رضي الله عنهما قال احتجم النبي صلى الله عليه وسلم وهو صائم حدثنا آدم",
+      "ابن أبي إياس حدثنا شعبة قال سمعت ثابت البناني يسأل أنس بن مٰلك رضي الله عنه أكنتم تكرهون"
+    ],
+    "pixels": "9d23f75b69d6777362014a793e93a206bb995328f0957af9ceaa0d62b1e0ac5d",
+    "transcribed_by": "Codex (visual transcription)",
+    "exclude_numbers": true,
+    "human_verified": false
+  },
+  {
+    "work": "bukhari",
+    "edition": "sultaniyya-color",
+    "split": "dev",
+    "id": "sultaniyya-color-p03-0071",
+    "url": "https://archive.org/download/BukhariSultaniyaColor/P03_jp2.zip/P03_jp2%2FP03_0071.jp2",
+    "sha256": "c186c51bb9473f409fc785d59e7133ef2d5c1e9b00828b629c9264ff2591f68f",
+    "size": [
+      1555,
+      2200
+    ],
+    "band": [
+      377,
+      770,
+      1286,
+      1135
+    ],
+    "lines": [
+      "على منكبه وعن بيعتين اللماس والنباذ باب بيع المنابذة وقال أنس نهى عنه النبي صلى الله",
+      "عليه وسلم حدثنا إسمٰعيل قال حدثني مٰلك عن محمد بن يحيى بن حبان وعن أبي الزناد عن الأعرج",
+      "عن أبي هريرة رضي الله عنه أن رسول الله صلى الله عليه وسلم نهى عن الملامسة والمنابذة حدثنا عياش",
+      "ابن الوليد حدثنا عبد الأعلى حدثنا معمر عن الزهري عن عطاء بن يزيد عن أبي سعيد رضي الله عنه قال",
+      "نهى النبي صلى الله عليه وسلم عن لبستين وعن بيعتين الملامسة والمنابذة باب النهي للبائع"
+    ],
+    "pixels": "d00666d6eea8d0b76754adff8e09d8c6a126b96740a0435de7f205715516768c",
+    "transcribed_by": "Codex (visual transcription)",
+    "exclude_numbers": true,
+    "human_verified": false
+  },
+  {
+    "work": "bukhari",
+    "edition": "sultaniyya-color",
+    "split": "dev",
+    "id": "sultaniyya-color-p03-0135",
+    "url": "https://archive.org/download/BukhariSultaniyaColor/P03_jp2.zip/P03_jp2%2FP03_0135.jp2",
+    "sha256": "f5deb5052f0fe258cd003d55e1b13a56256c7b0d4d061a4cc9a8a668f250409a",
+    "size": [
+      1555,
+      2200
+    ],
+    "band": [
+      313,
+      992,
+      1300,
+      1239
+    ],
+    "lines": [
+      "فإذا هو مضطجع على رمال حصير ليس بينه وبينه فراش قد أثر الرمال بجنبه متكئ على وسادة من أدم",
+      "حشوها ليف فسلمت عليه ثم قلت وأنا قائم طلقت نساءك فرفع بصره إلي فقال لا ثم قلت وأنا قائم استأنس",
+      "يا رسول الله لو رأيتني وكنا معشر قريش نغلب النساء فلما قدمنا على قوم تغلبهم نساؤهم فذكره فتبسم"
+    ],
+    "pixels": "ddfbdcfa644ab962b644f7e0fc80068b5d4fd1c073885c0b5b1c58ae2b4570f3",
+    "transcribed_by": "Codex (visual transcription)",
+    "exclude_numbers": true,
+    "human_verified": false
+  },
+  {
+    "work": "muslim",
+    "edition": "tawq",
+    "split": "check",
+    "id": "tawq-01-133864-0050",
+    "url": "https://archive.org/download/shmslmtawq/01_133864_jp2.zip/01_133864_jp2%2F01_133864_0050.jp2",
+    "sha256": "267b89177d397d31e1df8c13caa175873b93a62f744a4805aa18b9f3c6efe82c",
+    "size": [
+      1625,
+      2200
+    ],
+    "band": [
+      425,
+      631,
+      1311,
+      940
+    ],
+    "lines": [
+      "الحديث فحدثنيه كما حدثت ابن عمر قال صالح وقد تحدث بنحو ذلك عن أبي رافع",
+      "وحدثنيه أبو بكر بن إسحق بن محمد أخبرنا ابن أبي مريم حدثنا عبد",
+      "العزيز بن محمد قال أخبرني الحارث بن الفضيل الخطمي عن جعفر بن عبد الله",
+      "ابن الحكم عن عبد الرحمن بن المسور بن مخرمة عن أبي رافع مولى النبي"
+    ],
+    "pixels": "af9d07fb967b4f0b17aa8418a378aa6b030b9c9faf22fe89d28547ee15c36617",
+    "transcribed_by": "Codex (visual transcription)",
+    "exclude_numbers": true,
+    "human_verified": false
+  },
+  {
+    "work": "muslim",
+    "edition": "tawq",
+    "split": "check",
+    "id": "tawq-01-133864-0093",
+    "url": "https://archive.org/download/shmslmtawq/01_133864_jp2.zip/01_133864_jp2%2F01_133864_0093.jp2",
+    "sha256": "ee701f5c8f4aeb44a2e3265bbef209d1c8c48705ba81b5236d6529c603942d63",
+    "size": [
+      1633,
+      2200
+    ],
+    "band": [
+      310,
+      639,
+      1204,
+      951
+    ],
+    "lines": [
+      "الكتاب إلا ليؤمنن به قبل موته الآية حدثنا قتيبة بن سعيد حدثنا ليث عن سعيد",
+      "ابن أبي سعيد عن عطاء بن ميناء عن أبي هريرة أنه قال قال رسول الله صلى الله عليه وسلم",
+      "والله لينزلن ابن مريم حكما عادلا فليكسرن الصليب وليقتلن الخنزير وليضعن",
+      "الجزية ولتتركن القلاص فلا يسعى عليها ولتذهبن الشحناء والتباغض والتحاسد"
+    ],
+    "pixels": "82e7e342513abf6a197978524eec088b0f9a3ba9505d4b8056f583922d182e14",
+    "transcribed_by": "Codex (visual transcription)",
+    "exclude_numbers": true,
+    "human_verified": false
+  },
+  {
+    "work": "muslim",
+    "edition": "tawq",
+    "split": "check",
+    "id": "tawq-01-133864-0133",
+    "url": "https://archive.org/download/shmslmtawq/01_133864_jp2.zip/01_133864_jp2%2F01_133864_0133.jp2",
+    "sha256": "a3ba8f73f2cd776de3ea2431d778909c0f7ff0cc0bc1003cf72889d20754b560",
+    "size": [
+      1630,
+      2200
+    ],
+    "band": [
+      315,
+      648,
+      1205,
+      972
+    ],
+    "lines": [
+      "أبيه حدثنا أبو عثمان عن زهير بن عمرو وقبيصة بن مخارق عن النبي صلى الله عليه",
+      "وسلم بنحوه وحدثنا أبو كريب محمد بن العلاء حدثنا أبو أسامة عن الأعمش",
+      "عن عمرو بن مرة عن سعيد بن جبير عن ابن عباس قال لما نزلت هذه الآية وأنذر",
+      "عشيرتك الأقربين ورهطك منهم المخلصين خرج رسول الله صلى الله عليه وسلم"
+    ],
+    "pixels": "6fe1568bbf036dee4b92c530c3904713dfa420f3e5ac40ba8f36e74b1a901d4d",
+    "transcribed_by": "Codex (visual transcription)",
+    "exclude_numbers": true,
+    "human_verified": false
+  },
+  {
+    "work": "muslim",
+    "edition": "tawq",
+    "split": "check",
+    "id": "tawq-01-133864-0167",
+    "url": "https://archive.org/download/shmslmtawq/01_133864_jp2.zip/01_133864_jp2%2F01_133864_0167.jp2",
+    "sha256": "357450325ac7455e145a42ae0ccfcc1e8275e16bfd4bb4a8d669609d83c63598",
+    "size": [
+      1624,
+      2200
+    ],
+    "band": [
+      313,
+      645,
+      1204,
+      965
+    ],
+    "lines": [
+      "رأسه وأنا في حجرتي فأرجل رأسه وأنا حائض حدثنا أبو بكر بن أبي شيبة حدثنا",
+      "حسين بن علي عن زائدة عن منصور عن إبراهيم عن الأسود عن عائشة قالت",
+      "كنت أغسل رأس رسول الله صلى الله عليه وسلم وأنا حائض وحدثنا يحيى بن",
+      "يحيى وأبو بكر بن أبي شيبة وأبو كريب قال يحيى أخبرنا وقال الآخران حدثنا أبو"
+    ],
+    "pixels": "3ec53f39d8cf3d8fe421c24ee1e9ca70b0f6164df9226b2a81b15fb600e39e65",
+    "transcribed_by": "Codex (visual transcription)",
+    "exclude_numbers": true,
+    "human_verified": false
+  },
+  {
+    "work": "bukhari",
+    "edition": "sultaniyya-copy",
+    "split": "dev",
+    "id": "sultaniyya-copy-p03-0050",
+    "url": "https://archive.org/download/sa71mir_gmail_P03/P03_jp2.zip/P03_jp2%2FP03_0050.jp2",
+    "sha256": "3d1b69f58adaf91c46cea5c193da72d5ba81b50f63a6f18a7b8019e31529c6f7",
+    "size": [
+      1555,
+      2200
+    ],
+    "band": [
+      334,
+      601,
+      1306,
+      928
+    ],
+    "lines": [
+      "شعبة عن قتادة عن أبي أيوب عن جويرية بنت الحرث رضي الله عنها أن النبي صلى الله عليه وسلم دخل",
+      "عليها يوم الجمعة وهي صائمة فقال أصمت أمس قالت لا قال تريدين أن تصومي غدا قالت لا قال فأفطري",
+      "وقال حماد بن الجعد سمع قتادة حدثني أبو أيوب أن جويرية حدثته فأمرها فأفطرت باب هل",
+      "يخص شيئا من الأيام حدثنا مسدد حدثنا يحيى عن سفيٰن عن منصور عن إبرٰهيم عن علقمة قلت"
+    ],
+    "pixels": "16bab37a602571f5686228d372331093987178634693d1626bb36285de4e986f",
+    "transcribed_by": "Codex (visual transcription)",
+    "exclude_numbers": true,
+    "human_verified": false
+  },
+  {
+    "work": "bukhari",
+    "edition": "sultaniyya-copy",
+    "split": "dev",
+    "id": "sultaniyya-copy-p03-0093",
+    "url": "https://archive.org/download/sa71mir_gmail_P03/P03_jp2.zip/P03_jp2%2FP03_0093.jp2",
+    "sha256": "b7656327556178868b45b91737abfba12e638cc7e0fe2215a15eb83c7fa418ab",
+    "size": [
+      1555,
+      2200
+    ],
+    "band": [
+      303,
+      610,
+      1192,
+      918
+    ],
+    "lines": [
+      "فليسلف في كيل معلوم ووزن معلوم حدثنا محمد أخبرنا إسمٰعيل عن ابن أبي نجيح بهذا في كيل معلوم",
+      "ووزن معلوم باب السلم في وزن معلوم حدثنا صدقة أخبرنا ابن عيينة أخبرنا ابن أبي نجيح",
+      "عن عبد الله بن كثير عن أبي المنهال عن ابن عباس رضي الله عنهما قال قدم النبي صلى الله عليه وسلم المدينة",
+      "وهم يسلفون بالتمر السنتين والثلٰث فقال من أسلف في شيء ففي كيل معلوم ووزن معلوم إلى أجل معلوم"
+    ],
+    "pixels": "41934e005d6c520b6f3655142b290a8d6a6fe8f2de16396b9728de979303ca94",
+    "transcribed_by": "Codex (visual transcription)",
+    "exclude_numbers": true,
+    "human_verified": false
+  },
+  {
+    "work": "bukhari",
+    "edition": "sultaniyya-copy",
+    "split": "dev",
+    "id": "sultaniyya-copy-p03-0133",
+    "url": "https://archive.org/download/sa71mir_gmail_P03/P03_jp2.zip/P03_jp2%2FP03_0133.jp2",
+    "sha256": "e88c892543c1f636553226d64b9e2dfb4a65743ed11bf295cac21ee761a45d41",
+    "size": [
+      1555,
+      2200
+    ],
+    "band": [
+      267,
+      649,
+      1195,
+      963
+    ],
+    "lines": [
+      "إسرائيل وساق الحديث فخرج ينظر لعل مركبا قد جاء بماله فإذا هو بالخشبة فأخذها لأهله",
+      "حطبا فلما نشرها وجد المال والصحيفة باب إذا وجد تمرة في الطريق حدثنا محمد بن يوسف",
+      "حدثنا سفيٰن عن منصور عن طلحة عن أنس رضي الله عنه قال مر النبي صلى الله عليه وسلم بتمرة في",
+      "الطريق قال لولا أني أخاف أن تكون من الصدقة لأكلتها وقال يحيى حدثنا سفيٰن حدثني منصور"
+    ],
+    "pixels": "7b8c7697270e2ffe08db577429492266c4a247ad965f69d8974daa584f073e84",
+    "transcribed_by": "Codex (visual transcription)",
+    "exclude_numbers": true,
+    "human_verified": false
+  },
+  {
+    "work": "bukhari",
+    "edition": "sultaniyya-copy",
+    "split": "dev",
+    "id": "sultaniyya-copy-p03-0167",
+    "url": "https://archive.org/download/sa71mir_gmail_P03/P03_jp2.zip/P03_jp2%2FP03_0167.jp2",
+    "sha256": "2e53aab97b58cc3705aa4eaa7e05a77c3cfd877aaf6798ffa4c8402a1d03e349",
+    "size": [
+      1555,
+      2200
+    ],
+    "band": [
+      287,
+      628,
+      1208,
+      927
+    ],
+    "lines": [
+      "يقسم لكل امرأة منهن يومها وليلتها غير أن سودة بنت زمعة وهبت يومها وليلتها لعائشة زوج النبي",
+      "صلى الله عليه وسلم تبتغي بذلك رضا رسول الله صلى الله عليه وسلم باب بمن يبدأ بالهدية",
+      "وقال بكر عن عمرو عن بكير عن كريب مولى ابن عباس أن ميمونة زوج النبي صلى الله عليه وسلم أعتقت",
+      "وليدة لها فقال لها ولو وصلت بعض أخوالك كان أعظم لأجرك حدثنا محمد بن بشار حدثنا محمد بن"
+    ],
+    "pixels": "95134ddbb247b810dd2e8f5aba716ca86b3f79acf2b0ab7be55f13d769ac44b9",
+    "transcribed_by": "Codex (visual transcription)",
+    "exclude_numbers": true,
+    "human_verified": false
+  },
+  {
+    "work": "al_ghayah",
+    "edition": "al_ghayah-freococo",
+    "split": "check",
+    "id": "al_ghayah",
+    "url": "https://huggingface.co/datasets/freococo/ocr_arabic_books/resolve/ab7d666b521a77c531cd6569df1ae259ce3476dc/al_ghayah/train-00000-of-00001.parquet",
+    "sha256": "6b8d76c5d0a6f2bb3a5c7364ce8c7c0bebdc242a5da6c58f3ffbbd7236f9faff",
+    "rows": [
+      {
+        "index": 925,
+        "quality": "aligned",
+        "size": [
+          971,
+          1249
+        ],
+        "pixels": "7ccf755478c59d40a407731197ebcf670f9a409351570113f664794d68e3462b",
+        "text_sha256": "2f2e588a3f8017443560c65fd772c664cdc1bd3bf729158d583b3cd287199893"
+      },
+      {
+        "index": 1529,
+        "quality": "aligned",
+        "size": [
+          983,
+          1250
+        ],
+        "pixels": "d7922ab9923ab65150a3eead17c1c3fb5eea3d91fdc56b3ded1c316fdd97ba40",
+        "text_sha256": "8a18998f653568070be5d4f2b978dc1be309eb5a7d7c012395813aa529068162"
+      },
+      {
+        "index": 2276,
+        "quality": "aligned",
+        "size": [
+          970,
+          1250
+        ],
+        "pixels": "5c759bac7946265b29c781b3d4d7cd20ad64106f4287b2a75fd7badb20932b09",
+        "text_sha256": "c4e03bd36ab310ac2df3aec05ce747689a98ea7d20d595259496b112782a9aa5"
+      },
+      {
+        "index": 2981,
+        "quality": "aligned",
+        "size": [
+          979,
+          1247
+        ],
+        "pixels": "6035f22f7f4be3b7f55897ddfb909729ddf33cb4455a6a42fbce5676f4002947",
+        "text_sha256": "5be4c6e59825cbc19e8b7d4ab3c1e3d0e66b775a0eb0d81588b576c88430e67a"
+      }
+    ]
+  },
+  {
+    "work": "shuab_al_iman",
+    "edition": "shuab_al_iman-freococo",
+    "split": "check",
+    "id": "shuab_al_iman",
+    "url": "https://huggingface.co/datasets/freococo/ocr_arabic_books/resolve/ab7d666b521a77c531cd6569df1ae259ce3476dc/shuab_al_iman/vol01-train-00000-of-00002.parquet",
+    "sha256": "c1f26e1e0a825f9dd57d8c6e9c0c9ed6567c87866843c9c5b446fc8ac25cab55",
+    "rows": [
+      {
+        "index": 65,
+        "quality": "aligned",
+        "size": [
+          984,
+          1284
+        ],
+        "pixels": "49190100a61540e857064f4102dbee5d3bed729e5c82a36d5f46cdf44c097454",
+        "text_sha256": "786f1a8a28ddd4b5b3ea49ba01141c203fb9ab1e342770e097a6e0105ed27100"
+      },
+      {
+        "index": 153,
+        "quality": "unscored",
+        "size": [
+          978,
+          1285
+        ],
+        "pixels": "bc3164a10ee0d6c59f69f6b900e919173255d4cf545d2a7c15ed2db09c0d57cf"
+      },
+      {
+        "index": 250,
+        "quality": "unscored",
+        "size": [
+          984,
+          1288
+        ],
+        "pixels": "ff3d4f96ba7c90f608e9ad62e636b8a56a474de39f742c229c4ff8274a7203b7"
+      },
+      {
+        "index": 286,
+        "quality": "unscored",
+        "size": [
+          976,
+          1285
+        ],
+        "pixels": "dbbf064f303881e60ba73afde4d084e423d503dfe6f79ce3493b0334d4ab83d1"
+      }
+    ]
+  }
+]

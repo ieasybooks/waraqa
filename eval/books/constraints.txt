@@ -1,0 +1,5 @@
+# CPU reference environment on Python 3.12
+-c ../tables/constraints.txt
+pyarrow==26.0.1
+rapidfuzz==3.14.7
+huggingface_hub==2.7.0
