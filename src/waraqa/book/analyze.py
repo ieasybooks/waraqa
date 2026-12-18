@@ -140,7 +140,7 @@ def analyze_page(
     gray, rows, angle = _auto_orient(models, gray, options.recover_lines)
     det = detect(models, gray, boxes=rows.boxes)
     result = build_page(name, gray, det, models.couplets, source, models.tables, crop_assets=not scaled)
-    if options.dense_lines or rows.weak:
+    if options.dense_lines or options.recover_lines:
         excluded = [r.box for r in det.regions if r.score >= ASSET_MIN_SCORE and r.label in ASSET_LABELS | {"code"}]
         pixels = np.asarray(gray)
         boxes = det.boxes
@@ -148,7 +148,7 @@ def analyze_page(
             # A recovered line can shift the median height used to protect
             # headers in unrelated columns. Preserve the initial edges.
             top, bottom, _ = edge_rows(result.page)
-        if rows.weak:
+        if options.recover_lines:
             # Layout filters only discard assets. Their raw bounds still veto retries.
             labels = [(r.box, REGION_ROLE.get(r.label, Role.OTHER)) for r in det.regions if r.label not in ASSET_LABELS]
             additions = recover_lines(result.page, models.reader, pixels, boxes, rows.weak, excluded, labels)

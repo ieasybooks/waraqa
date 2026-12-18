@@ -1,7 +1,8 @@
-"""Read short runs of rejected line detections between reliable prose rows."""
+"""Read weak detections and single missing rows between reliable prose lines."""
 
 from __future__ import annotations
 
+import re
 from statistics import median
 
 import numpy as np
@@ -68,8 +69,29 @@ def _contrast(gray: np.ndarray, box: Box) -> float:
     return float(paper - dark)
 
 
+def _row_ink(strip: np.ndarray) -> bool:
+    """Require print across the center of an inferred row, not just ink at its edges."""
+    margin = len(strip) // 4
+    if not margin or strip.shape[1] < 4:
+        return False
+    middle = strip[margin:-margin]
+    dark, paper = np.percentile(middle, [5, 90])
+    ink = strip < (dark + paper) / 2
+    core = ink[margin:-margin]
+    if core.any(axis=1).mean() < 0.5 or core.mean() <= max(ink[:margin].mean(), ink[-margin:].mean()):
+        return False
+    return all(part.mean() >= 0.05 for part in np.array_split(core, 4, axis=1))
+
+
 def _strips(
-    chain: list[int], boxes: list[Box], gray: np.ndarray, excluded: list[Box], pitch: float, column: list[Box]
+    chain: list[int],
+    boxes: list[Box],
+    gray: np.ndarray,
+    excluded: list[Box],
+    pitch: float,
+    column: list[Box],
+    *,
+    inferred: bool = False,
 ) -> list[np.ndarray]:
     rows = [boxes[i] for i in chain]
     # Both neighbors can stop short or extend into a margin. Use independent
@@ -85,7 +107,7 @@ def _strips(
 
     # A median between two different widths can match neither. Require
     # actual supporting rows and avoid inserting after a paragraph end.
-    if not fits(rows[0]) or sum(map(fits, column)) < 2:
+    if not fits(rows[0]) or (inferred and not fits(rows[-1])) or sum(map(fits, column)) < 2:
         return []
     gaps = [_y(b) - _y(a) for a, b in zip(rows, rows[1:])]
     if (
@@ -107,6 +129,8 @@ def _strips(
         if strip is None:
             return []
         crop, top, bottom = strip
+        if inferred and not _row_ink(crop):
+            return []
         if any(
             horizontal_overlap(span, b) > 0
             and (top <= _y(b) < bottom or abs(_y(b) - _y(box)) < MIN_SEPARATION * box_height(box))
@@ -164,8 +188,10 @@ def recover_lines(
     additions = []
     has_matn = any(line.role == Role.MATN for line in page.lines)
     for pos, i, j in reversed(gaps):
-        chain = _run(i, j, boxes, len(reliable))
-        if not chain:
+        chain = _run(i, j, boxes, len(reliable)) if weak else []
+        inferred = not chain
+        span = _y(boxes[j]) - _y(boxes[i])
+        if inferred and (page.lines[j].start or span <= 0):
             continue
         role = page.lines[i].role
         # A second column or a smaller commentary must not supply this column's pitch.
@@ -178,15 +204,29 @@ def recover_lines(
             and _aligned(boxes[i], boxes[a])
             and _aligned(boxes[j], boxes[b])
         ]
-        step = (_y(boxes[j]) - _y(boxes[i])) / (len(chain) - 1)
+        step = span / (2 if inferred else len(chain) - 1)
         support = [(a, b) for a, b, d in intervals if 0.75 * d <= step <= 1.3 * d]
         if len(support) < 2:
             continue
         supporting_rows = {k for pair in support for k in pair} - {i, j}
         pitch = median(d for _, _, d in intervals)
         column = [boxes[k] for k in supporting_rows]
+        candidates = boxes
+        if inferred:
+            # A blank paragraph gap can also be two pitches tall. Require a
+            # regular run reaching at least one anchor and a full row of ink.
+            if not (
+                1.85 * pitch <= span <= 2.2 * pitch and len(support) >= 4 and any(b == i or a == j for a, b in support)
+            ):
+                continue
+            left = min(boxes[i][0], boxes[j][0], median(b[0] for b in column))
+            right = max(boxes[i][2], boxes[j][2], median(b[2] for b in column))
+            y = _y(boxes[i]) + step
+            # Keep the proposal local. An inferred row cannot anchor another gap.
+            candidates = boxes + [(left, y - step / 2, right, y + step / 2)]
+            chain = [i, len(boxes), j]
         conflicts = _conflicts(boxes[i], boxes[j], role, labels, has_matn)
-        crops = _strips(chain, boxes, gray, excluded + conflicts, pitch, column)
+        crops = _strips(chain, candidates, gray, excluded + conflicts, pitch, column, inferred=inferred)
         if not crops:
             continue
         # Dark show-through can still get a high OCR confidence. It usually reads better mirrored.
@@ -196,15 +236,16 @@ def recover_lines(
             raise ValueError("Expected one recognition per crop and mirrored crop")
         if not all(
             r.confidence >= max(0.70, flip.confidence + 0.1)
-            and len(ARABIC_LETTER_RE.findall(r.text)) >= 5
+            and len(ARABIC_LETTER_RE.findall(r.text)) >= (8 if inferred else 5)
             and is_prose(r.text)
             for r, flip in zip(reads[:n], reads[n:], strict=True)
         ):
             continue
         start = len(page.lines)
         for k, reading in zip(chain[1:-1], reads[:n], strict=True):
-            box = boxes[k]
+            box = candidates[k]
             additions.append(box)
-            page.lines.append(Line(tuple(map(round, box)), reading.text, reading.visual, role))
+            numbered = bool(re.match(r"^\s*\d+\s*[-–—]", reading.text))
+            page.lines.append(Line(tuple(map(round, box)), reading.text, reading.visual, role, start=numbered))
         page.order[pos:pos] = range(start, start + n)
     return additions
