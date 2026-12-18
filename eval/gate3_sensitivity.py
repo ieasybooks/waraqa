@@ -183,7 +183,8 @@ def _subset_compare(
 
     Pair options: ``refusals_are_outputs`` scores diagnostic error rows (e.g. cloud refusals) as empty outputs, as the
     headline scoring does, instead of treating them as failed re-runs. With ``macro_sets`` the section also reports
-    the unrounded macro CER over those sets, using the full-set rows of the pairs and the headline run elsewhere.
+    the unrounded macro CER over those sets, using the full-set rows of the pairs and the headline run for sets with
+    no pair; if a paired set's re-run is incomplete the macro is reported as incomplete.
     """
     full_cer: dict[str, tuple[float, float]] = {}
     cols = [
@@ -253,17 +254,23 @@ def _subset_compare(
             ]
         )
     if macro_sets:
+        paired = {pair["dataset"] for pair in pairs}
         hs, ds_ = [], []
+        incomplete = False
         for ms in macro_sets:
             if ms in full_cer:
                 hv, dv = full_cer[ms]
+            elif ms in paired:
+                # A set this section re-runs but has not finished: never fill it with the headline value.
+                incomplete = True
+                break
             else:
                 refs = _refs(ms, lock)
                 head = _read(root / macro_headline_dir / f"{ms}.jsonl")
                 hv = dv = _score(_rows(head, list(refs), refs), ms, lock, teds_jobs)["cer"]
             hs.append(hv)
             ds_.append(dv)
-        macro = f"{_pct(sum(hs) / len(hs))} → {_pct(sum(ds_) / len(ds_))}"
+        macro = "— (re-run incomplete)" if incomplete else f"{_pct(sum(hs) / len(hs))} → {_pct(sum(ds_) / len(ds_))}"
         rows.append([f"**Macro over {len(macro_sets)} sets** (unrounded)", "", "", "", "", "", macro])
     return {"title": title, "intro": intro, "columns": cols, "rows": rows, "notes": notes}
 

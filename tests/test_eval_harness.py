@@ -1553,3 +1553,40 @@ def test_gate4_sensitivity_refusals_as_outputs_and_macro(tmp_path: Path, monkeyp
     assert sec["rows"][0][1] == "1 / 1"
     assert sec["rows"][-1][0].startswith("**Macro over 1 sets**")
     assert sec["rows"][-1][-1] == sec["rows"][0][-1]
+
+
+def test_gate4_sensitivity_macro_refuses_partial_rerun(tmp_path: Path, monkeypatch) -> None:
+    import eval.gate3_sensitivity as g3
+
+    a, b, c = "kitab_arabicocr", "kitab_hindawi", "kitab_patsocr"
+    refs = {"p1": "نص عربي", "p2": "كلمات أخرى"}
+    monkeypatch.setattr(g3, "_REFS", {a: refs, b: refs, c: refs})
+    head, diag = tmp_path / "head", tmp_path / "diag"
+    head.mkdir()
+    diag.mkdir()
+    rows = [{"id": "p1", "hyp": "نص عربي"}, {"id": "p2", "hyp": "كلمات"}]
+    for ds in (a, b, c):
+        (head / f"{ds}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    (diag / f"{a}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    # Set b is re-run on one of two pages only.
+    (diag / f"{b}.jsonl").write_text(json.dumps(rows[0]) + "\n", encoding="utf-8")
+    lock = load_lock(DEFAULT_LOCK_PATH)
+
+    def run(pair_sets: list[str]) -> list[str]:
+        sec = g3._subset_compare(
+            title="t",
+            intro=[],
+            pairs=[{"dataset": ds, "headline_dir": "head", "diagnostic_dir": "diag"} for ds in pair_sets],
+            lock=lock,
+            root=tmp_path,
+            teds_jobs=1,
+            notes=[],
+            macro_sets=[a, b, c],
+            macro_headline_dir="head",
+        )
+        return sec["rows"][-1]
+
+    # A paired set whose re-run is incomplete must not be filled from the headline run.
+    assert run([a, b])[-1] == "— (re-run incomplete)"
+    # Sets with no pair at all (nothing to re-run) still use the headline run.
+    assert "→" in run([a])[-1]
