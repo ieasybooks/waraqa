@@ -16,19 +16,21 @@ say() { echo "$(date -u +%FT%TZ) $*" >> "$LOG"; }
 state() { echo "$*" > "$STATE"; say "STATE $*"; }
 gpu_used() { nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1 | tr -d ' '; }
 foreign() { pgrep -f 'remotion render|chrome-headless-shell|ms-playwright|ffmpeg' >/dev/null; }
+# Accuracy-only run: CPU load cannot change the (seeded) outputs and no timing from it is reported, so it only
+# waits until no other process holds GPU memory (3 straight minutes), to avoid running out of GPU memory.
 quiet_now() {
-  local used load
-  used=$(gpu_used); load=$(cut -d' ' -f1 /proc/loadavg)
-  ! foreign && [ "${used:-99999}" -lt 1500 ] && awk -v l="$load" 'BEGIN{exit !(l < 6)}'
+  local used
+  used=$(gpu_used)
+  [ "${used:-99999}" -lt 1500 ]
 }
 wait_quiet() {
   local ok=0
-  state "waiting_for_quiet $1"
-  while [ "$ok" -lt 20 ]; do
+  state "waiting_for_gpu $1"
+  while [ "$ok" -lt 6 ]; do
     if quiet_now; then ok=$((ok + 1)); else ok=0; fi
     sleep 30
   done
-  say "quiet for 10 min before $1"
+  say "GPU free for 3 min before $1"
 }
 start_sidecar() {
   (

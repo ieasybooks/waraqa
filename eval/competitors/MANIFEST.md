@@ -7,7 +7,7 @@
 | `gate3_cpu_latency.sh` | `6dda792a6b365fd2129bda60acd8e9ca47131847a320f1e0cb6e50e53068bd40` | `2e4e4e0474f1c44a04a08071116fdb819f5e631c401dc75b3c354a6a99ccaebf` | path lines only |
 | `gate3_followup.sh` | `14063e1008673c8adc0e5301f3798d823dd866b5064c232012e61bc9159cf6a4` | `6144737b431fdd8446131fed40ab38880521d9a801574da2f36c6d09ef7224a8` | path lines only |
 | `gate3_gpu_queue.sh` | `e5b9d906c52b8b55847c0037d96d8ccf95a67e7ef981da1168b0868f99defcf1` | `f10624533817bd1a12039144023718884ccd0171ad50ba52a41f1340e2201598` | path lines only |
-| `gate4_qari_sampling.sh` | `a48e0ed49b3ece09fd6345187b5f788ddc8661c1f793838c7e3e9c23612dab86` | `75244784156ff12c3074bb755997879325e3fc6965f5b03519c24a164ce9728e` | path lines only |
+| `gate4_qari_sampling.sh` | `03cccedb98fd3d5c41faf32172827843a1b063bc7e2680dbfca0a73f74d71f33` | `bd35994a4ecaa6dc88621b682b9920a6f5a95deeeef65d6b2cc86a74e6be16a8` | path lines only |
 | `import_nuqta_archival.py` | `ef8d75ae5ccdeda2b2bf4fe470f96baa62bb9ba568911471478dc336e343ce41` | `00d1c1fdf8b7ca6c2a42c972272379767402cb8cd6b71d199ba6d58f9349e23e` | path lines only |
 | `nuqta_upstream/preprocess.py` | `83136c8f5191367474db3e0a1ef1da30d16b9d8089c940e8fc481453d62733cb` | `83136c8f5191367474db3e0a1ef1da30d16b9d8089c940e8fc481453d62733cb` | unchanged |
 | `nuqta_upstream/text.py` | `afe6dec7fac0cd5deadbd072fd2be1685e6888a8d70a5bede3d96bfd7310607a` | `afe6dec7fac0cd5deadbd072fd2be1685e6888a8d70a5bede3d96bfd7310607a` | unchanged |
