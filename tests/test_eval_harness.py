@@ -889,7 +889,7 @@ def test_publication_gate_strict_rejections_verdict_pareto_and_appendix() -> Non
     assert "0 unseen items (all 200 evaluated)" in md
     assert "Matched Successful-Only Comparisons" in md
     assert "199/200" in md
-    assert "## Appendix — Fixed-Mode, Quantization & Serialization Diagnostics" in md
+    assert "## Appendix — Non-Headline Companions & Diagnostics" in md
     ag_sec = md.split("## Track 3 (Phase 1)")[1].split("## Sensitivity")[0]
     assert "Exact-Letter" not in ag_sec
 
@@ -1330,3 +1330,118 @@ def test_acceptance_salah_waraqa_v1_exact() -> None:
                 train_only = [r for r in raw_rows if str(r["id"]).startswith("train-")]
                 assert len(train_only) == 200
                 assert round(100.0 * nuqta_score.score_kitab(train_only)["cer"], 2) == 46.08
+
+
+# --------------------------------------------------------------------------- Gate 3 follow-ups
+def test_gate3_tails_refusal_list_and_qari_slice(tmp_path: Path) -> None:
+    from eval.score_suite import REFUSAL_FINISH_REASONS
+
+    # Scorer refusal list must cover every reason the Gemini runner treats as a refusal.
+    runner_src = Path(__file__).resolve().parent.parent / "runs" / "eval_v1" / "step3_scripts_preview" / "run_gemini.py"
+    for reason in ("SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "IMAGE_SAFETY", "OTHER"):
+        assert reason in REFUSAL_FINISH_REASONS
+    if runner_src.is_file():
+        assert '"IMAGE_SAFETY", "OTHER"' in runner_src.read_text(encoding="utf-8")
+
+    ref = "النص العربي هنا"
+    rows = [
+        {"id": "a", "ref": ref, "hyp": ref, "is_error": False, "is_refusal": False, "partial_with_error": False},
+        {
+            "id": "b",
+            "ref": ref,
+            "hyp": ref + " تكرار" * 200,  # runaway that hit the cap
+            "is_error": False,
+            "is_refusal": False,
+            "partial_with_error": False,
+            "hit_max_tokens": True,
+        },
+        {"id": "c", "ref": ref, "hyp": "", "is_error": True, "is_refusal": True, "partial_with_error": False},
+        {"id": "d", "ref": ref, "hyp": "", "is_error": False, "is_refusal": False, "partial_with_error": False},
+    ]
+    plain = score_dataset_rows(rows, recipe="kitab", n_errors=1, n_refusals=1)
+    assert "tails" not in plain
+    s = score_dataset_rows(rows, recipe="kitab", n_errors=1, n_refusals=1, with_tails=True)
+    t = s["tails"]
+    assert t["hit_max_tokens"] == 1 and t["empty_non_error"] == 1
+    assert s["runaways"] == 1 and t["clipped_2x"]["cer"] < s["cer"]  # upstream clip only trims the runaway
+    assert t["answered_only"]["samples"] == 3  # the refusal row is dropped
+    # No runaways -> clipped block reuses the official numbers exactly.
+    s2 = score_dataset_rows(rows[:1], recipe="kitab", with_tails=True)
+    assert s2["tails"]["clipped_2x"]["cer"] == s2["cer"] and "answered_only" not in s2["tails"]
+
+    audit = {
+        "datasets": {
+            "kitab_patsocr": {"waraqa_flagged_ids": ["1"], "nuqta_flagged_ids": ["2"], "qari_flagged_ids": ["3"]},
+            "kitab_arabicocr": {"qari_flagged_ids": ["9"]},
+        }
+    }
+    p = tmp_path / "audit.json"
+    p.write_text(json.dumps(audit), encoding="utf-8")
+    sl = load_contamination_slices(p)
+    assert sl["kitab_patsocr"]["unflagged_qari_text"] == {"3"}
+    assert sl["kitab_patsocr"]["unflagged_by_available_screens"] == {"1", "2", "3"}
+    assert sl["kitab_arabicocr"]["unflagged_by_available_screens"] == {"9"}
+
+
+def test_gate3_diagnostic_companions_gate_and_gemini_cost(tmp_path: Path) -> None:
+    from eval.latency_track import gemini_cost
+    from eval.render_report import publication_gate_failures
+
+    lock_sha = sha256_file(DEFAULT_LOCK_PATH)
+    scores = _make_clean_pub_scores(lock_sha)
+    diag = json.loads(json.dumps(scores["models"]["waraqa"]))
+    diag["provenance"]["diagnostic_override"] = True
+    scores["models"]["tess_enlarged"] = diag
+    # A diagnostic run outside the Holm family is rejected as a headline column...
+    fails = publication_gate_failures(scores, ["waraqa", "nuqta4b", "tess_enlarged"], lock_sha=lock_sha)
+    assert any("tess_enlarged" in f and "diagnostic_override" in f for f in fails)
+    assert any("tess_enlarged" in f and "headline_models" in f for f in fails)
+    # ...but accepted as a declared non-ranked companion, which must still have clean provenance.
+    ok = publication_gate_failures(
+        scores, ["waraqa", "nuqta4b", "tess_enlarged"], lock_sha=lock_sha, diagnostic_models={"tess_enlarged"}
+    )
+    assert ok == []
+    scores["models"]["tess_enlarged"]["provenance"]["git_dirty"] = True
+    dirty = publication_gate_failures(
+        scores, ["waraqa", "nuqta4b", "tess_enlarged"], lock_sha=lock_sha, diagnostic_models={"tess_enlarged"}
+    )
+    assert any("dirty" in f for f in dirty)
+    # A companion may not also sit in the Holm family.
+    scores["models"]["tess_enlarged"]["provenance"]["git_dirty"] = False
+    scores["row_winners"]["headline_models"] = ["waraqa", "nuqta4b", "tess_enlarged"]
+    both = publication_gate_failures(
+        scores, ["waraqa", "nuqta4b", "tess_enlarged"], lock_sha=lock_sha, diagnostic_models={"tess_enlarged"}
+    )
+    assert any("must not be in row_winners.headline_models" in f for f in both)
+
+    run = tmp_path / "gem"
+    run.mkdir()
+    recs = [
+        {"id": "1", "finish_reason": "STOP", "prompt_tokens": 1000, "candidates_tokens": 100, "thoughts_tokens": 900},
+        {"id": "2", "finish_reason": "RECITATION", "prompt_tokens": 1000, "candidates_tokens": 0, "thoughts_tokens": 0},
+        {"id": "3", "finish_reason": "SAFETY", "prompt_tokens": 1000, "candidates_tokens": 0, "thoughts_tokens": 0},
+    ]
+    (run / "x.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs), encoding="utf-8")
+    cost = gemini_cost(
+        run,
+        {
+            "unbilled_finish_reasons": ["RECITATION"],
+            "rates_usd_per_1m": {"t": {"input": 1.0, "output_incl_thinking": 10.0}},
+        },
+    )
+    # Billed: 2,000 input tokens + 1,000 output/thinking tokens; RECITATION row excluded; per 1k attempted items.
+    assert cost["unbilled_rows"] == 1 and cost["unbilled_prompt_tokens"] == 1000
+    assert math.isclose(cost["t"]["usd_total"], 0.002 + 0.01)
+    assert math.isclose(cost["t"]["usd_per_1k_items"], round((0.002 + 0.01) * 1000 / 3, 4))
+
+
+def test_gate3_verdict_oos_tie_wording() -> None:
+    lock_sha = sha256_file(DEFAULT_LOCK_PATH)
+    scores = _make_clean_pub_scores(lock_sha)
+    for comp in scores["comparisons"].values():
+        oos = comp.get("kitab_macro", {}).get("kitab_oos_8")
+        if oos is not None:
+            oos.update(winner="tie", ci95=[-0.03, 0.25])
+    verdict = render_precommitted_verdict(scores, waraqa_key="waraqa", nuqta4b_key="nuqta4b", lock_sha=lock_sha)
+    assert "not statistically significant" in verdict
+    assert "lower error" not in verdict.split("out-of-scope")[1]

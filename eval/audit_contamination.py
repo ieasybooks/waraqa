@@ -63,6 +63,19 @@ ACTIVE_TRAIN_SOURCES: tuple[tuple[str, str], ...] = (
     ("v4_freococo/labels.tsv", "tsv"),
     ("v4_seemorg/labels.tsv", "tsv"),
 )
+# Qari-OCR-0.4.0 training-text screen (Gate 3): the public Seemorg page corpus Qari's card cites.
+QARI_SEEMORG_REPO = "seemorg/books-ocr"
+QARI_SEEMORG_COMMIT = "ca9e2ab0f21eb0755db6144a3c015cb2b5d02abb"
+QARI_SEEMORG_FILES_SHA256: dict[str, str] = {
+    "finetune-data-0.json": "d434d1248f530d47d7f85ea8b9df57f1dc9eb2403dad0f3932d93ca894d73e75",
+    "finetune-data-1.json": "649fc4ef01e46b5c3e0e3b3e7f66fb2af531321429d3e4b85486406e8f1a48d4",
+    "finetune-data-2.json": "b76dd9ca58d45f688b832336383806cca45f3278214b1ffbf8c19d13193df568",
+    "finetune-data-3.json": "7789fcd68426742533a2dfc2ea8ddf6c8d1b2486fdda83336dc2dd3a2bd31e89",
+    "finetune-data-4.json": "95c6219eab2c56210dcfbd02eb5a1357e74dc363939a2de06a3abf403f6dc5f7",
+}
+_HTML_BLOCK_END = re.compile(r"</(?:p|h[1-6]|li|div|tr|td|th|blockquote)\s*>|<br\s*/?>", re.IGNORECASE)
+_HTML_TAG = re.compile(r"<[^>]+>")
+
 VAL_SOURCES: tuple[tuple[str, str], ...] = (
     ("stage2_val/labels.tsv", "tsv"),
     ("stage3_val/labels.tsv", "tsv"),
@@ -392,6 +405,62 @@ def _scan_units_into(
     return count
 
 
+def _html_to_text(fragment: str) -> str:
+    import html as html_lib
+
+    return " ".join(html_lib.unescape(_HTML_TAG.sub(" ", fragment)).split())
+
+
+def _iter_seemorg_units(seemorg_dir: Path) -> tuple[Iterator[tuple[str, bool]], dict[str, Any]]:
+    """Verify the pinned Seemorg files, then yield per-paragraph/per-line units and per-page documents.
+
+    Each page yields its reviewed HTML (``reviewedContent`` + ``reviewedFootnotes``) split into block-level
+    units plus the whole reviewed page as one document, and the raw ``ocrOutput`` split into lines plus the
+    whole OCR page as a second document (the two renderings are kept apart so no shingle spans both).
+    """
+    meta: dict[str, Any] = {
+        "repo": QARI_SEEMORG_REPO,
+        "commit": QARI_SEEMORG_COMMIT,
+        "files_sha256": {},
+        "pages": 0,
+        "pages_without_reviewed_content": 0,
+    }
+    paths: list[Path] = []
+    for name, expected in QARI_SEEMORG_FILES_SHA256.items():
+        p = seemorg_dir / name
+        if not p.is_file():
+            raise FileNotFoundError(f"missing pinned Seemorg file {p}")
+        got = sha256_file(p)
+        if got != expected:
+            raise ValueError(f"Seemorg file {name} SHA-256 {got} != pinned {expected}")
+        meta["files_sha256"][name] = got
+        paths.append(p)
+
+    def gen() -> Iterator[tuple[str, bool]]:
+        for p in paths:
+            for page in json.loads(p.read_text(encoding="utf-8")):
+                meta["pages"] += 1
+                reviewed = "".join(page.get(k) or "" for k in ("reviewedContent", "reviewedFootnotes"))
+                if not reviewed:
+                    meta["pages_without_reviewed_content"] += 1
+                else:
+                    for block in _HTML_BLOCK_END.split(reviewed):
+                        t = _html_to_text(block)
+                        if t:
+                            yield t, False
+                    doc = _html_to_text(reviewed)
+                    if doc:
+                        yield doc, True
+                ocr = page.get("ocrOutput") or ""
+                for line in ocr.splitlines():
+                    if line.strip():
+                        yield line.strip(), False
+                if ocr.strip():
+                    yield " ".join(ocr.split()), True
+
+    return gen(), meta
+
+
 def _scan_sources(
     sources: list[tuple[str, Path, str]],
     *,
@@ -458,6 +527,7 @@ def run_contamination_audit(
     hindawi_provenance_path: Path = DEFAULT_HINDAWI_PROVENANCE_PATH,
     allow_missing_sources: bool = False,
     reconstruct_corpus: bool = True,
+    qari_seemorg_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Audit all requested locked datasets against Waraqa training sources, dev exposure, and competitor disclosures."""
     active_sources: list[tuple[str, Path, str]] = []
@@ -558,6 +628,33 @@ def run_contamination_audit(
         short_first_words=short_first_words,
     )
 
+    # 2b. Optional competitor screen: Qari-OCR-0.4.0's public Seemorg training pages (same 5-gram /
+    #     50-char-shingle rules as Waraqa's active sources; short-substring rule not applied).
+    q_5g: dict[tuple[str, ...], set[str]] = {}
+    q_unit_sh: dict[str, set[str]] = {}
+    q_doc_sh: dict[str, set[str]] = {}
+    qari_meta: dict[str, Any] | None = None
+    if qari_seemorg_dir is not None:
+        q_units, qari_meta = _iter_seemorg_units(qari_seemorg_dir)
+        q_5g = defaultdict(set)
+        q_unit_sh = defaultdict(set)
+        q_doc_sh = defaultdict(set)
+        qari_meta["units_scanned"] = _scan_units_into(
+            "seemorg/books-ocr",
+            q_units,
+            all_bench_5grams=all_bench_5grams,
+            first_words=first_words,
+            all_bench_shingles=all_bench_shingles,
+            shingle_prefixes=shingle_prefixes,
+            short_word_tuples={},
+            short_first_words=set(),
+            max_short_len=0,
+            found_5g=q_5g,
+            found_unit_sh=q_unit_sh,
+            found_doc_sh=q_doc_sh,
+            found_short_sub=defaultdict(set),
+        )
+
     # 3. Aggregate per-dataset flags cleanly without conflating categories.
     results_by_ds: dict[str, Any] = {}
     for ds_name in dataset_names:
@@ -651,9 +748,30 @@ def run_contamination_audit(
 
         # Primary flagged IDs exclude active text, val/pool text, Waraqa same-book training exposure,
         # Nuqta item-level exclusions, AND confirmed whole-dataset Nuqta training sets (HistoricalBooks 10/10).
+        # Qari Seemorg screen (only when requested): any 5-gram hit OR >= 50% shingle overlap (unit or page).
+        q_5g_ids: list[str] = []
+        q_sh_ids: list[str] = []
+        q_flagged_ids: list[str] = []
+        if qari_meta is not None:
+            for sid, info in ds_items.items():
+                ng5 = info["ng5"]
+                sh50 = info["sh50"]
+                hit_5g = any(ng in q_5g for ng in ng5)
+                u_ratio = (sum(1 for sh in sh50 if sh in q_unit_sh) / len(sh50)) if sh50 else 0.0
+                d_ratio = (sum(1 for sh in sh50 if sh in q_doc_sh) / len(sh50)) if sh50 else 0.0
+                hit_sh = bool(sh50) and (u_ratio >= 0.50 or d_ratio >= 0.50)
+                if hit_5g:
+                    q_5g_ids.append(sid)
+                if hit_sh:
+                    q_sh_ids.append(sid)
+                if hit_5g or hit_sh:
+                    q_flagged_ids.append(sid)
+
         w_all_text_ids = sorted(set(w_active_any_ids) | set(w_pool_only_ids))
         w_all_flagged_ids = sorted(set(w_all_text_ids) | set(w_same_book_ids))
-        unflagged_ids = sorted(set(ds_items.keys()) - (set(w_all_flagged_ids) | set(nuqta_flagged_ids)))
+        unflagged_ids = sorted(
+            set(ds_items.keys()) - (set(w_all_flagged_ids) | set(nuqta_flagged_ids) | set(q_flagged_ids))
+        )
         unflagged_incl_short_ids = sorted(set(unflagged_ids) - (set(w_short_sub_ids) | set(w_pool_short_ids)))
 
         has_unresolved_upstream = bool(
@@ -693,6 +811,10 @@ def run_contamination_audit(
             "nuqta_text_excluded_count": len(nuqta_text_ids),
             "nuqta_whole_dataset_training_exposure": whole_dataset_nuqta_train,
             "nuqta_flagged_ids": nuqta_flagged_ids,
+            "qari_seemorg_5gram_hits": len(q_5g_ids),
+            "qari_seemorg_shingle50_hits": len(q_sh_ids),
+            "qari_flagged_count": len(q_flagged_ids),
+            "qari_flagged_ids": sorted(q_flagged_ids),
             "nuqta_upstream_dataset_disclosure": upstream_disc,
             "has_unresolved_upstream_provenance": has_unresolved_upstream,
             "has_unresolved_waraqa_provenance": has_unresolved_waraqa,
@@ -759,13 +881,48 @@ def run_contamination_audit(
                     "Qari-OCR-0.4.0 training data includes ~45,000 Seemorg examples; "
                     "Seemorg-20 is therefore demoted to a disclosed legacy diagnostic."
                 ),
+                "seemorg_text_screen": qari_meta,
             },
         },
         "datasets": results_by_ds,
     }
 
 
-def render_contamination_markdown(audit: dict[str, Any]) -> str:
+def count_refusal_finish_reasons(run_dir: Path) -> dict[str, dict[str, int]]:
+    """Per-dataset counts of cloud refusal finish reasons (e.g. Gemini ``RECITATION``) in a run directory."""
+    out: dict[str, dict[str, int]] = {}
+    for p in sorted(run_dir.glob("*.jsonl")):
+        counts: dict[str, int] = defaultdict(int)
+        n = 0
+        for line in p.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            n += 1
+            fr = str(rec.get("finish_reason") or "").upper()
+            if fr in ("RECITATION", "SAFETY") and not str(rec.get("hyp") or "").strip():
+                counts[fr] += 1
+        out[p.stem] = {"items": n, **dict(counts)}
+    return out
+
+
+def _recitation_lines(recitation: dict[str, Any] | None) -> list[str]:
+    if not recitation:
+        return []
+    rows = recitation["datasets"]
+    parts = [
+        f"`{ds}` {c.get('RECITATION', 0)}/{c['items']}" for ds, c in sorted(rows.items()) if c.get("RECITATION", 0)
+    ]
+    return [
+        f"- **Behavioural memorisation signal ({recitation['model']}):** the API returned an empty "
+        "`RECITATION` refusal (its output matched text it recognises from training or the web) on "
+        + ", ".join(parts)
+        + ". These pages are scored as empty outputs; the answered pages of the same sets may also be flattered "
+        "by memorisation, so cloud-model scores on them are not clean-test evidence.",
+    ]
+
+
+def render_contamination_markdown(audit: dict[str, Any], recitation: dict[str, Any] | None = None) -> str:
     """Render ``CONTAMINATION.md`` separating text overlap, book/dev exposure, and upstream provenance."""
     total_items = int(audit.get("audited_total_items", sum(v["total_items"] for v in audit["datasets"].values())))
     n_sets = len(audit["datasets"])
@@ -785,6 +942,7 @@ def render_contamination_markdown(audit: dict[str, Any]) -> str:
         for s in audit["val_and_pool_sources_scanned"]
     )
 
+    qari_screen = audit.get("competitor_disclosures", {}).get("qari_0_4_0", {}).get("seemorg_text_screen")
     lines = [
         "# Benchmark Contamination, Dev Exposure & Provenance Audit",
         "",
@@ -810,9 +968,10 @@ def render_contamination_markdown(audit: dict[str, Any]) -> str:
         (
             "| Dataset | n | Waraqa 5-gram | Waraqa Shingle-50 (ordered doc) | Waraqa Active Text | "
             "Val/Pool Only | Waraqa Same-Book | Waraqa Dev (`dev_ids`) | Nuqta Text Excl. | "
-            "Unflagged by Avail. Screens | Short (<50ch) Substring (weaker) |"
+            + ("Qari Seemorg Text | " if qari_screen else "")
+            + "Unflagged by Avail. Screens | Short (<50ch) Substring (weaker) |"
         ),
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|" + ("---:|" if qari_screen else "") + "---:|---:|",
     ]
     for ds_name, info in audit["datasets"].items():
         marks = ""
@@ -826,7 +985,8 @@ def render_contamination_markdown(audit: dict[str, Any]) -> str:
             f"{info['waraqa_active_ordered_doc_shingle50_hits']} | {info['waraqa_active_flagged_count']} | "
             f"{info['waraqa_pool_or_val_only_count']} | {info.get('waraqa_same_book_training_count', 0)} | "
             f"{info['waraqa_dev_exposed_count']} | {info['nuqta_text_excluded_count']} | "
-            f"{info['unflagged_by_available_screens_count']}{marks} | {short_tot} |"
+            + (f"{info.get('qari_flagged_count', 0)} | " if qari_screen else "")
+            + f"{info['unflagged_by_available_screens_count']}{marks} | {short_tot} |"
         )
 
     lines.extend(
@@ -866,6 +1026,18 @@ def render_contamination_markdown(audit: dict[str, Any]) -> str:
             f"**{nq['paper_retained_in_training']}** retained: 10 HistoricalBooks + 15 Muharaf).",
             f"  - Dev panel & checkpoint selection: {nq['paper_dev_panel']}",
             f"- **Qari-OCR-0.4.0:** {audit['competitor_disclosures']['qari_0_4_0']['note']}",
+            *(
+                [
+                    f"  - Text screen against `{qari_screen['repo']}@{qari_screen['commit'][:8]}` "
+                    f"({qari_screen['pages']:,} pages, {qari_screen['units_scanned']:,} units/documents; reviewed "
+                    "HTML and raw OCR text scanned separately) with the same 5-gram and >= 50% Shingle-50 rules as "
+                    "Waraqa's active sources (short-substring rule not applied). Flags are counted in the "
+                    '"Qari Seemorg Text" column and removed by the `unflagged_qari_text` slice in `scores.json`.',
+                ]
+                if qari_screen
+                else []
+            ),
+            *_recitation_lines(recitation),
             "",
             "### Per-Dataset Upstream Notes",
             "",
@@ -889,6 +1061,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-reconstruct-corpus", action="store_true", help="skip Stage-1 ordered corpus replay")
     ap.add_argument("--json-out", type=Path, required=True, help="output contamination_audit.json")
     ap.add_argument("--md-out", type=Path, help="optional output CONTAMINATION.md")
+    ap.add_argument("--recitation-run-dir", type=Path, help="cloud run dir whose RECITATION refusals to report")
+    ap.add_argument("--recitation-model", default="Gemini 3.8 Flash", help="display name for --recitation-run-dir")
+    ap.add_argument(
+        "--qari-seemorg-dir",
+        type=Path,
+        help=f"local {QARI_SEEMORG_REPO}@{QARI_SEEMORG_COMMIT[:8]} snapshot (5 pinned JSON files) for the Qari screen",
+    )
     args = ap.parse_args(argv)
 
     lock = load_lock(args.lock)
@@ -907,11 +1086,18 @@ def main(argv: list[str] | None = None) -> int:
         hindawi_provenance_path=args.hindawi_provenance,
         allow_missing_sources=args.allow_missing_sources,
         reconstruct_corpus=not args.no_reconstruct_corpus,
+        qari_seemorg_dir=args.qari_seemorg_dir,
     )
     atomic_write_json(args.json_out, audit)
     print(f"Saved {args.json_out}")
     if args.md_out is not None:
-        md = render_contamination_markdown(audit)
+        recitation = None
+        if args.recitation_run_dir is not None:
+            recitation = {
+                "model": args.recitation_model,
+                "datasets": count_refusal_finish_reasons(args.recitation_run_dir),
+            }
+        md = render_contamination_markdown(audit, recitation)
         args.md_out.parent.mkdir(parents=True, exist_ok=True)
         args.md_out.write_text(md, encoding="utf-8")
         print(f"Saved {args.md_out}")

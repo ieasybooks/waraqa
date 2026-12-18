@@ -108,8 +108,10 @@ PINNED_VENDOR_SHA256: dict[str, str] = {
     "nuqta_excluded_ids.json": "ffdfa55a63736db30f2d4f153935755630ffdc89e82e7a29e44342b330043698",
 }
 
+# Kept in step with run_gemini.py REFUSAL_REASONS (plus CONTENT_FILTER for other clouds). A row only counts
+# as a refusal when its finish reason is listed here AND its output is empty.
 REFUSAL_FINISH_REASONS = frozenset(
-    {"SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "CONTENT_FILTER"}
+    {"SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "IMAGE_SAFETY", "OTHER", "CONTENT_FILTER"}
 )
 
 # Explicit Arabic vocalization inventory (8 core harakat + dagger alef) — NEVER NFKC.
@@ -639,6 +641,7 @@ def load_prediction_rows(
                 "is_error": False,
                 "is_refusal": False,
                 "partial_with_error": has_err_flag,
+                "hit_max_tokens": bool(rec.get("hit_max_tokens")) or finish_reason == "MAX_TOKENS",
             }
         )
 
@@ -707,8 +710,14 @@ def score_dataset_rows(
     n_errors: int = 0,
     n_refusals: int = 0,
     include_tashkeel: bool = False,
+    with_tails: bool = False,
 ) -> dict[str, Any]:
-    """Score one dataset using vendored official KITAB/Misraj recipes plus NFC & symmetric diagnostics."""
+    """Score one dataset using vendored official KITAB/Misraj recipes plus NFC & symmetric diagnostics.
+
+    ``with_tails`` adds the ``tails`` block (diagnostic only, never used for row winners): output-cap and
+    blank-output counts, the upstream ``nuqta_score`` clip sensitivity (``hyp[: 2*len(ref)+20]``), and
+    answered-only metrics that drop error/refusal rows.
+    """
     if dataset_name == "al_ghayah_50" and include_tashkeel:
         raise ValueError("tashkeel/exact-letter metrics are forbidden on al_ghayah_50 (digital Shamela ref)")
 
@@ -814,7 +823,47 @@ def score_dataset_rows(
     if include_tashkeel:
         out["tashkeel_and_confusions"] = tashkeel_and_confusion_metrics(refs_raw, hyps_raw)
 
+    if with_tails:
+        out["tails"] = _tail_diagnostics(
+            rows, official, recipe=recipe, teds_jobs=teds_jobs, with_teds=with_teds, n_errors=n_errors
+        )
+
     return out
+
+
+def _official_summary(res: dict[str, Any], recipe: str) -> dict[str, Any]:
+    keep = ["samples", "cer", "cer_page_median", "chrf", "runaways"]
+    if recipe == "misraj":
+        keep += ["teds", "mars"]
+    return {k: res[k] for k in keep if k in res}
+
+
+def _tail_diagnostics(
+    rows: list[dict[str, Any]],
+    official: dict[str, Any],
+    *,
+    recipe: str,
+    teds_jobs: int,
+    with_teds: bool,
+    n_errors: int,
+) -> dict[str, Any]:
+    """Diagnostics for long-tail behaviour: caps, blanks, clipped runaways, answered-only scores."""
+    scorer = nuqta_score.score_kitab if recipe == "kitab" else nuqta_score.score_misraj
+    kw: dict[str, Any] = {} if recipe == "kitab" else {"teds_jobs": teds_jobs, "with_teds": with_teds}
+    official_rows = [{"id": r["id"], "ref": r["ref"], "hyp": r["hyp"]} for r in rows]
+    tails: dict[str, Any] = {
+        "hit_max_tokens": sum(1 for r in rows if r.get("hit_max_tokens")),
+        "empty_non_error": sum(1 for r in rows if not r.get("is_error") and not str(r.get("hyp") or "").strip()),
+    }
+    # Upstream clip rule only changes rows that meet the runaway rule; reuse the official result otherwise.
+    if official["runaways"]:
+        tails["clipped_2x"] = _official_summary(scorer(official_rows, clip=True, **kw), recipe)
+    else:
+        tails["clipped_2x"] = _official_summary(official, recipe)
+    if n_errors:
+        ok_rows = [o for o, r in zip(official_rows, rows) if not r.get("is_error")]
+        tails["answered_only"] = _official_summary(scorer(ok_rows, **kw), recipe) if ok_rows else {"samples": 0}
+    return tails
 
 
 # --------------------------------------------------------------------------- KITAB macro summaries
@@ -1483,6 +1532,7 @@ def score_model_dir(
             n_errors=n_errors,
             n_refusals=n_refusals,
             include_tashkeel=ds_name in tash_set,
+            with_tails=True,
         )
         per_dataset[ds_name]["expected_samples"] = spec["row_count"]
         per_dataset[ds_name]["complete"] = len(rows) == spec["row_count"]
@@ -1602,6 +1652,7 @@ def load_contamination_slices(path: Path | None) -> dict[str, dict[str, set[str]
             info.get("waraqa_pool_short_substring_ids", [])
         )
         n_ids = set(info.get("nuqta_flagged_ids", []))
+        q_ids = set(info.get("qari_flagged_ids", []))
         slices: dict[str, set[str]] = {}
         if w_active:
             slices["unflagged_waraqa_active"] = w_active
@@ -1609,10 +1660,12 @@ def load_contamination_slices(path: Path | None) -> dict[str, dict[str, set[str]
             slices["unflagged_excl_waraqa_same_book"] = w_active | w_same_book
         if n_ids:
             slices["unflagged_nuqta_text"] = n_ids
-        if w_all or n_ids:
-            slices["unflagged_by_available_screens"] = w_all | n_ids
+        if q_ids:
+            slices["unflagged_qari_text"] = q_ids
+        if w_all or n_ids or q_ids:
+            slices["unflagged_by_available_screens"] = w_all | n_ids | q_ids
         if w_short:
-            slices["unflagged_incl_short_substrings"] = w_all | n_ids | w_short
+            slices["unflagged_incl_short_substrings"] = w_all | n_ids | q_ids | w_short
         if slices:
             out[ds] = slices
     return out

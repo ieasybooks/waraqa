@@ -81,8 +81,14 @@ def publication_gate_failures(
     *,
     lock_sha: str | None = None,
     contamination_sha: str | None = None,
+    diagnostic_models: frozenset[str] | set[str] = frozenset(),
 ) -> list[str]:
-    """Return every publication-gate violation for ``scores`` and ``model_order`` (empty list = clean)."""
+    """Return every publication-gate violation for ``scores`` and ``model_order`` (empty list = clean).
+
+    ``diagnostic_models`` are committed non-ranked companions shown beside the headline columns (e.g. the
+    pre-registered enlarged-Tesseract variants and the archival Nuqta files). They must still carry clean,
+    complete provenance, but may be diagnostic runs and are never part of the Holm row-winner family.
+    """
     failures: list[str] = []
     if not scores.get("strict_validated"):
         failures.append("scores.json was produced with --allow-partial (not strict)")
@@ -122,13 +128,16 @@ def publication_gate_failures(
                 failures.append(f"model {m!r} verified_archival provenance lacks verified source_files_sha256")
             if prov.get("status") != "complete":
                 failures.append(f"model {m!r} run_config status={prov.get('status')!r}")
-            if prov.get("diagnostic_override"):
+            if prov.get("diagnostic_override") and m not in diagnostic_models:
                 failures.append(f"model {m!r} used a diagnostic_override")
             if prov.get("git_dirty") is True:
                 failures.append(f"model {m!r} was run on a dirty git working tree (git_dirty=true)")
             if prov.get("lock_matches") is not True:
                 failures.append(f"model {m!r} run_config lock_sha256 does not match scored lock")
-        if m not in hl_models:
+        if m in diagnostic_models:
+            if m in hl_models:
+                failures.append(f"diagnostic companion {m!r} must not be in row_winners.headline_models")
+        elif m not in hl_models:
             failures.append(f"displayed model {m!r} excluded from row_winners.headline_models")
         for ds_sens in me.get("sensitivity", {}).values():
             if any(k.startswith("unflagged_") for k in ds_sens):
@@ -152,6 +161,7 @@ def validate_scores_for_publication(
     lock_sha: str | None = None,
     contamination_sha: str | None = None,
     allow_draft: bool = False,
+    diagnostic_models: frozenset[str] | set[str] = frozenset(),
 ) -> list[str]:
     """Refuse publication rendering unless every gate check passes; returns gate failures under ``allow_draft``."""
     models = scores.get("models", {})
@@ -163,6 +173,7 @@ def validate_scores_for_publication(
         model_order,
         lock_sha=lock_sha,
         contamination_sha=contamination_sha,
+        diagnostic_models=diagnostic_models,
     )
     if failures and not allow_draft:
         raise ValueError("refusing publication render: " + "; ".join(failures))
@@ -250,7 +261,14 @@ def render_precommitted_verdict(
     if o_comp is not None and o_comp.get("ci_reliable"):
         o_lo, o_hi = o_comp["ci95"]
         oos_ci_suffix = f"; Δ = `{w_oos - n_oos:+.2f} pp`, 95% CI [{100 * o_lo:+.2f}, {100 * o_hi:+.2f}] pp"
-    if w_oos > n_oos and n_oos > 0:
+    oos_tied = o_comp is not None and o_comp.get("ci_reliable") and o_comp.get("winner") == "tie"
+    if oos_tied:
+        lower = "Nuqta-4B" if n_oos < w_oos else "Waraqa"
+        oos_clause = (
+            f"{lower} scores lower (Nuqta-4B `{n_oos:.2f}%` vs Waraqa `{w_oos:.2f}%`) but the gap is **not "
+            f"statistically significant**{oos_ci_suffix}"
+        )
+    elif w_oos > n_oos and n_oos > 0:
         oos_clause = (
             f"Nuqta-4B has **{w_oos / n_oos:.1f}× lower error** (`{n_oos:.2f}%` vs `{w_oos:.2f}%`{oos_ci_suffix})"
         )
@@ -286,8 +304,22 @@ def render_benchmarks_markdown(
     lock_sha: str | None = None,
     extra_gate_failures: list[str] | None = None,
     allow_draft: bool = False,
+    diagnostic_models: list[str] | None = None,
+    plain_text_models: list[str] | None = None,
+    latency: dict[str, Any] | None = None,
+    sensitivity_runs: dict[str, Any] | None = None,
+    deviations_md: str | None = None,
 ) -> str:
     """Render full ``BENCHMARKS.md`` with strict publication gating, Holm-corrected bolding, and scope discipline."""
+    diag_list = [m for m in (diagnostic_models or []) if m not in model_order]
+    diag_set = frozenset(diag_list)
+    plain_set = frozenset(plain_text_models or [])
+    headline_order = list(model_order)
+    model_order = headline_order + diag_list  # table columns: headline first, then non-ranked companions
+    display_names = {
+        **display_names,
+        **{m: f"{display_names.get(m, m)} ◇" for m in diag_list},
+    }
     gate_failures = list(
         validate_scores_for_publication(
             scores,
@@ -295,6 +327,7 @@ def render_benchmarks_markdown(
             lock_sha=lock_sha,
             contamination_sha=contamination_sha,
             allow_draft=allow_draft,
+            diagnostic_models=diag_set,
         )
     )
     if extra_gate_failures:
@@ -330,6 +363,15 @@ def render_benchmarks_markdown(
             "- **Bolding rule:** Only Holm-Bonferroni-adjusted (`alpha = 0.05`) all-competitor row winners across the",
             f"  full powered hypothesis family with `>= 20` independent resampling clusters and {n_rep:,}-replicate",
             f"  paired cluster bootstrap 95% CIs (seed={b_seed}) excluding 0 are bolded.",
+            *(
+                [
+                    "- **`◇` columns:** committed non-ranked companions (pre-registered diagnostic variants or",
+                    "  archival upstream files). They are scored with the same recipes but are outside the Holm",
+                    "  row-winner family and are never bolded.",
+                ]
+                if diag_list
+                else []
+            ),
             "- **`kitab_khattparagraph` split note:** Uses the official 200-row `train` split only (excluding the",
             "  obsolete `old-00000-of-00001.parquet` split).",
             "- **Waraqa invocation & disclosures:** Frozen geometry-only router (`nuqta.preprocess.is_page`, adopted",
@@ -357,25 +399,26 @@ def render_benchmarks_markdown(
             )
             lines.extend(["## Headline Summary", "", f"> {verdict}", ""])
 
-    headers = ["Dataset", "Domain", "n"] + [display_names.get(m, m) for m in model_order]
-    sep = ["---", "---", "---:"] + ["---:" for _ in model_order]
+    def _track_models(ds_names: list[str] | tuple[str, ...]) -> list[str]:
+        """Columns for one track: only models with at least one of its datasets scored."""
+        return [m for m in model_order if any(ds in models[m]["datasets"] for ds in ds_names)]
 
-    def _table_header() -> list[str]:
+    def _table_header(cols: list[str]) -> list[str]:
+        headers = ["Dataset", "Domain", "n"] + [display_names.get(m, m) for m in cols]
+        sep = ["---", "---", "---:"] + ["---:" for _ in cols]
         return ["| " + " | ".join(headers) + " |", "| " + " | ".join(sep) + " |"]
 
-    def _actual_n(ds_name: str) -> str:
-        counts = sorted(
-            {models[m]["datasets"][ds_name]["samples"] for m in model_order if ds_name in models[m]["datasets"]}
-        )
+    def _actual_n(ds_name: str, cols: list[str]) -> str:
+        counts = sorted({models[m]["datasets"][ds_name]["samples"] for m in cols if ds_name in models[m]["datasets"]})
         if not counts:
             return "—"
         return str(counts[0]) if len(counts) == 1 else "/".join(str(c) for c in counts)
 
-    def _dataset_row(ds_name: str) -> str:
+    def _dataset_row(ds_name: str, cols: list[str]) -> str:
         lbl, dom = DATASET_LABELS.get(ds_name, (ds_name, ""))
         bold_m = winners_ds.get(ds_name, {}).get("bold_winner")
-        cells = [lbl, dom, _actual_n(ds_name)]
-        for m in model_order:
+        cells = [lbl, dom, _actual_n(ds_name, cols)]
+        for m in cols:
             ds_s = models[m]["datasets"].get(ds_name)
             if ds_s is None:
                 cells.append("—")
@@ -386,18 +429,14 @@ def render_benchmarks_markdown(
                 cells.append(_bold_if(val, bold_m == m))
         return "| " + " | ".join(cells) + " |"
 
-    def _macro_row(group_key: str, label: str, domain_note: str) -> str:
+    def _macro_row(group_key: str, label: str, domain_note: str, cols: list[str]) -> str:
         bold_m = winners_macro.get(group_key, {}).get("bold_winner")
         counts = sorted(
-            {
-                models[m]["kitab_summary"][group_key]["items"]
-                for m in model_order
-                if group_key in models[m]["kitab_summary"]
-            }
+            {models[m]["kitab_summary"][group_key]["items"] for m in cols if group_key in models[m]["kitab_summary"]}
         )
         n_txt = str(counts[0]) if len(counts) == 1 else ("/".join(str(c) for c in counts) if counts else "—")
         cells = [f"**{label}**", domain_note, n_txt]
-        for m in model_order:
+        for m in cols:
             gs = models[m]["kitab_summary"].get(group_key)
             if gs is None:
                 cells.append("—")
@@ -407,24 +446,28 @@ def render_benchmarks_markdown(
         return "| " + " | ".join(cells) + " |"
 
     # Track 1A: KITAB Printed
-    lines.extend(["## Track 1A — Machine-Printed Arabic (KITAB Printed, 5 Sets)", "", *_table_header()])
+    cols_1a = _track_models(DATASET_GROUPS["kitab_printed"])
+    lines.extend(["## Track 1A — Machine-Printed Arabic (KITAB Printed, 5 Sets)", "", *_table_header(cols_1a)])
     for ds_name in DATASET_GROUPS["kitab_printed"]:
-        lines.append(_dataset_row(ds_name))
-    lines.append(_macro_row("kitab_printed_5", "5-Set Printed Avg (derived subgroup)", "official 2dp (unrounded)"))
+        lines.append(_dataset_row(ds_name, cols_1a))
+    lines.append(
+        _macro_row("kitab_printed_5", "5-Set Printed Avg (derived subgroup)", "official 2dp (unrounded)", cols_1a)
+    )
     lines.append("")
 
     # Track 1B: KITAB Out-of-Scope + All-13 Official Macro
+    cols_1b = _track_models(DATASET_GROUPS["kitab_oos"])
     lines.extend(
         [
             "## Track 1B — Out-of-Scope (Handwriting, Manuscripts, Antique Print, Scene Text, 8 Sets)",
             "",
-            *_table_header(),
+            *_table_header(cols_1b),
         ]
     )
     for ds_name in DATASET_GROUPS["kitab_oos"]:
-        lines.append(_dataset_row(ds_name))
-    lines.append(_macro_row("kitab_oos_8", "8-Set Out-of-Scope Avg (derived)", "official 2dp (unrounded)"))
-    lines.append(_macro_row("kitab_all_13", "All-13 Official KITAB-Bench Macro", "official 2dp (unrounded)"))
+        lines.append(_dataset_row(ds_name, cols_1b))
+    lines.append(_macro_row("kitab_oos_8", "8-Set Out-of-Scope Avg (derived)", "official 2dp (unrounded)", cols_1b))
+    lines.append(_macro_row("kitab_all_13", "All-13 Official KITAB-Bench Macro", "official 2dp (unrounded)", cols_1b))
     lines.append("")
 
     # Track 2: Mixed Documents & Tables (Official Baseer/Misraj + Symmetric Plain Exact-Letter CER)
@@ -448,14 +491,30 @@ def render_benchmarks_markdown(
             if ds_s is None:
                 continue
             sp = ds_s.get("symmetric_plain", {})
-            mars_cell = _bold_if(_num(ds_s.get("mars")), mars_win == m)
+            mars_txt = _num(ds_s.get("mars"))
+            teds_txt = _num(ds_s.get("teds"))
+            if m in plain_set:
+                n_pred = ds_s.get("pred_tables")
+                teds_txt = f"{teds_txt} ({n_pred} tables output)" if n_pred is not None else teds_txt
+                mars_txt += " ‡"
+            mars_cell = _bold_if(mars_txt, mars_win == m)
             plain_cell = _bold_if(_pct(sp.get("exact_letter_cer")), plain_win == m)
             lines.append(
                 f"| {lbl} | {display_names.get(m, m)} | {ds_s['samples']} | {_pct(ds_s['cer'])} | "
-                f"{_num(ds_s.get('teds'))} | {mars_cell} | {plain_cell} | "
+                f"{teds_txt} | {mars_cell} | {plain_cell} | "
                 f"{_pct(sp.get('exact_letter_page_median'))} | {_pct(sp.get('token_multiset_f1'))} | "
                 f"{ds_s['runaways']} | {ds_s['errors']} |"
             )
+    if plain_set & set(model_order):
+        lines.extend(
+            [
+                "",
+                "*‡ Plain-text engine: it outputs page text without table markup, so its TEDS is ~0 by construction",
+                "and MARS = (chrF + TEDS) / 2 is about half its text score. Compare these engines on Plain",
+                "Exact-Letter CER, Plain Median CER and Token-Multiset F1, not on MARS. The Misraj text chrF also",
+                "removes reference tables but keeps an engine's table-cell text, which biases plain-text chrF down.*",
+            ]
+        )
     lines.append("")
 
     # Track 3: Al-Ghayah-50 Case Study (KITAB CER & Legacy Base CER ONLY — zero Exact-Letter/tashkeel claims!)
@@ -483,7 +542,14 @@ def render_benchmarks_markdown(
         )
     lines.append("")
 
+    lines.extend(_render_tails_section(models, model_order, display_names))
+    if sensitivity_runs:
+        lines.extend(_render_generic_sections(sensitivity_runs))
+    if latency:
+        lines.extend(_render_latency_section(latency))
+
     # Sensitivity slices (explicitly shows 0-unseen datasets + honest "Unflagged by available screens" label!)
+    sens_cols = [m for m in model_order if models[m].get("sensitivity")]
     lines.extend(
         [
             "## Sensitivity Checks (Never-Seen & Unflagged-by-Available-Screens Subsets)",
@@ -492,10 +558,12 @@ def render_benchmarks_markdown(
             "> `kitab_arabicocr`, `kitab_hindawi`, `kitab_patsocr`, `kitab_historicalbooks`, and `al_ghayah_50`",
             "> have 0 never-seen items, so a Printed-5 never-seen aggregate is not applicable. `*` denotes",
             "> datasets with unresolved training-source provenance (for Nuqta or Waraqa); `†` denotes disclosed",
-            "> Nuqta dev-panel / checkpoint-selection exposure (see `CONTAMINATION.md`).",
+            '> Nuqta dev-panel / checkpoint-selection exposure (see `CONTAMINATION.md`). "Available screens"',
+            "> are Waraqa's training-text and same-book screens, Nuqta's published exclusions and whole-set",
+            "> disclosures, and the Qari Seemorg text screen; no screen exists for Gemini or Tahweel training data.",
             "",
-            "| Dataset | Slice | " + " | ".join(display_names.get(m, m) for m in model_order) + " |",
-            "|---|---|" + "|".join("---:" for _ in model_order) + "|",
+            "| Dataset | Slice | " + " | ".join(display_names.get(m, m) for m in sens_cols) + " |",
+            "|---|---|" + "|".join("---:" for _ in sens_cols) + "|",
         ]
     )
     contam_ds = (contamination or {}).get("datasets", {})
@@ -506,7 +574,7 @@ def render_benchmarks_markdown(
             ("unflagged_by_available_screens", "Unflagged by avail. screens"),
             ("unflagged_incl_short_substrings", "Unflagged incl. short (<50ch) substrings (weaker)"),
         ):
-            vals = [models[m].get("sensitivity", {}).get(ds_name, {}).get(slice_key) for m in model_order]
+            vals = [models[m].get("sensitivity", {}).get(ds_name, {}).get(slice_key) for m in sens_cols]
             if not any(vals):
                 continue
             first_v = next(v for v in vals if v is not None)
@@ -520,7 +588,7 @@ def render_benchmarks_markdown(
             if n_slice == 0:
                 note = first_v.get("note", "0 items")
                 row_cells = [f"`{ds_name}`", f"{slice_label} (n=0){marks}"] + [
-                    f"*{note}*" if i == 0 else "—" for i in range(len(model_order))
+                    f"*{note}*" if i == 0 else "—" for i in range(len(sens_cols))
                 ]
             else:
                 row_cells = [f"`{ds_name}`", f"{slice_label} (n={n_slice}){marks}"] + [
@@ -613,10 +681,11 @@ def render_benchmarks_markdown(
     if appendix_scores:
         lines.extend(
             [
-                "## Appendix — Fixed-Mode, Quantization & Serialization Diagnostics (Non-Headline)",
+                "## Appendix — Non-Headline Companions & Diagnostics",
                 "",
-                "> Diagnostic-only runs (`--force-mode`, INT8 quantization, or alternative serialization fields).",
-                "> Excluded from headline Holm-Bonferroni bolding and main comparison tables.",
+                "> Companion configurations (e.g. Nuqta as-given, Salah's archival vLLM files), fixed-mode and INT8",
+                "> Waraqa runs, fixed-PSM Tesseract and timing subsets. Same recipes; excluded from headline",
+                "> Holm-Bonferroni bolding and the main comparison tables.",
                 "",
                 "| Diagnostic Run | Dataset | n | CER | TEDS | MARS | Plain Exact-Letter CER |",
                 "|---|---|---:|---:|---:|---:|---:|",
@@ -652,7 +721,229 @@ def render_benchmarks_markdown(
             ]
         )
 
+    if deviations_md:
+        lines.extend(
+            [
+                "## Pre-Registration & Dated Deviations (verbatim)",
+                "",
+                "> Echoed verbatim from `runs/eval_v1/EVAL_DEVIATIONS_AND_PREREG.md` (headings demoted one level).",
+                "",
+            ]
+        )
+        for dl in deviations_md.splitlines():
+            lines.append("#" + dl if dl.startswith("#") else dl)
+        lines.append("")
+
     return "\n".join(lines)
+
+
+_TAIL_DATASETS = (
+    *DATASET_GROUPS["kitab_printed"],
+    *DATASET_GROUPS["kitab_oos"],
+    *DATASET_GROUPS["mixed"],
+    *DATASET_GROUPS["turath"],
+)
+
+
+def _render_tails_section(models: dict[str, Any], model_order: list[str], display_names: dict[str, str]) -> list[str]:
+    """Long-tail diagnostics from ``tails`` blocks (score_suite ``with_tails``); empty when none were scored."""
+    if not any("tails" in models[m]["datasets"].get(ds, {}) for m in model_order for ds in _TAIL_DATASETS):
+        return []
+    lines = [
+        "## Long Tails — Output Caps, Runaways, Refusals & Clipped Sensitivity",
+        "",
+        "> The tables above score every output in full, as the upstream KITAB and Baseer recipes do: no loop",
+        "> trimming and no clipping. One runaway output (text that repeats until the token limit) can add tens",
+        "> of thousands of edits to a set of short lines, so this section shows how much of each score comes from",
+        "> such rows. **Page Median** is the median per-item CER. **Clipped** re-scores with the upstream",
+        "> `nuqta_score` clip rule (each output cut at `2 × reference length + 20` characters). **Answered-only**",
+        "> drops refusal and error rows. **Cap Hits** are rows that stopped at the model's output-token limit.",
+        "> These are diagnostics; ranking and bolding use the headline numbers only.",
+        "",
+        "| Dataset | Model | n | CER | Page Median | Clipped CER | Answered-only CER | Cap Hits | Runaways | "
+        "Refusals / Errors | Blank |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for ds in _TAIL_DATASETS:
+        lbl = DATASET_LABELS.get(ds, (ds, ""))[0]
+        for m in model_order:
+            ds_s = models[m]["datasets"].get(ds)
+            if not ds_s or "tails" not in ds_s:
+                continue
+            t = ds_s["tails"]
+            clip = t.get("clipped_2x", {})
+            clip_txt = _pct(clip.get("cer"))
+            if clip.get("mars") is not None:
+                clip_txt += f" (MARS {_num(clip.get('mars'))})"
+            ans = t.get("answered_only")
+            ans_txt = "=" if ans is None else _pct(ans.get("cer"))
+            lines.append(
+                f"| {lbl} | {display_names.get(m, m)} | {ds_s['samples']} | {_pct(ds_s['cer'])} | "
+                f"{_pct(ds_s.get('cer_page_median'))} | {clip_txt} | {ans_txt} | {t.get('hit_max_tokens', 0)} | "
+                f"{ds_s['runaways']} | {ds_s.get('refusals', 0)} / {ds_s['errors']} | {t.get('empty_non_error', 0)} |"
+            )
+    # KITAB macros: official vs clipped (unrounded means of the per-set corpus CERs)
+    groups = (
+        ("Printed-5", DATASET_GROUPS["kitab_printed"]),
+        ("Out-of-scope-8", DATASET_GROUPS["kitab_oos"]),
+        ("All-13", DATASET_GROUPS["kitab"]),
+    )
+    macro_rows = []
+    for m in model_order:
+        cells = []
+        for _g, members in groups:
+            dss = [models[m]["datasets"].get(ds) for ds in members]
+            if not all(d and "tails" in d for d in dss):
+                cells.append("— / —")
+                continue
+            off = sum(d["cer"] for d in dss) / len(dss)
+            clp = sum(d["tails"]["clipped_2x"]["cer"] for d in dss) / len(dss)
+            cells.append(f"{_pct(off)} / {_pct(clp)}")
+        if any(c != "— / —" for c in cells):
+            macro_rows.append(f"| {display_names.get(m, m)} | " + " | ".join(cells) + " |")
+    if macro_rows:
+        lines.extend(
+            [
+                "",
+                "**KITAB macros, official / clipped (unrounded):**",
+                "",
+                "| Model | " + " | ".join(g for g, _ in groups) + " |",
+                "|---|" + "---:|" * len(groups),
+                *macro_rows,
+            ]
+        )
+    lines.extend(["", "*`=` no refusal or error rows, so answered-only equals the headline CER.*", ""])
+    return lines
+
+
+def _render_latency_section(lat: dict[str, Any]) -> list[str]:
+    """Render the controlled latency track (``eval/latency_track.py`` JSON)."""
+    sub = lat["subset"]
+    ses = lat.get("session", {})
+    ds_cols = list(sub["datasets"])
+    lines = [
+        "## Speed — Controlled Latency Track",
+        "",
+        f"> Every local system was re-timed on the same {sub['n_items']} frozen IDs "
+        f"({', '.join(f'`{d}[:{n}]`' for d, n in sub['datasets'].items())}) in one idle session on",
+        f"> `main-pc` ({ses.get('cpu', 'CPU')} + {ses.get('gpu', 'GPU')}; {ses.get('start_utc', '?')} →",
+        f"> {ses.get('end_utc', '?')}; max 1-min load {ses.get('max_load1', '?')},",
+        f"> {ses.get('foreign_render_samples', 0)} samples with another heavy job running). Each re-timed output",
+        "> was compared with the full benchmark run; identical outputs show the timing run measured the same",
+        "> computation. Times include image decode, preprocessing and inference",
+        "> (batch size 1); they are not batched-server throughput. CPU and GPU rows are different hardware and",
+        "> are not a like-for-like speed race.",
+        "",
+        "| System | Hardware | n | "
+        + " | ".join(f"Median s/page `{d}`" for d in ds_cols)
+        + " | Median s/page (all) | p90 s/page (all) | Outputs identical to full run | Host load at start / max |",
+        "|---|---|---:|" + "---:|" * len(ds_cols) + "---:|---:|---:|---:|",
+    ]
+    for r in lat["local"]:
+        med = r["median_s"]
+        lines.append(
+            f"| {r['label']} | {r['hardware']} | {r['n']} | "
+            + " | ".join(_num(med.get(d), 3) for d in ds_cols)
+            + f" | {_num(med.get('all'), 3)} | {_num(r['p90_s'].get('all'), 3)} | {r['identical_outputs']} | "
+            f"{_num(r.get('start_load1'), 2)} / {_num(r.get('max_load1'), 2)} |"
+        )
+    for note in lat.get("local_notes", []):
+        lines.extend(["", f"*{note}*"])
+    if lat.get("cloud"):
+        lines.extend(
+            [
+                "",
+                "### Cloud services (not comparable to local latency)",
+                "",
+                "| Service | Items | Median s/item (as logged) | What the time measures | Est. cost / 1k items | "
+                "Pricing source |",
+                "|---|---:|---:|---|---:|---|",
+            ]
+        )
+        for r in lat["cloud"]:
+            lines.append(
+                f"| {r['label']} | {r['n']} | {_num(r.get('median_s'), 3)} | {r['semantics']} | "
+                f"{r.get('cost_per_1k', '—')} | {r.get('pricing_source', '—')} |"
+            )
+        for note in lat.get("cloud_notes", []):
+            lines.extend(["", f"*{note}*"])
+    lines.append("")
+    return lines
+
+
+def _render_generic_sections(doc: dict[str, Any]) -> list[str]:
+    """Render pre-formatted diagnostic tables (``eval/gate3_sensitivity.py`` JSON) verbatim."""
+    lines: list[str] = []
+    for sec in doc.get("sections", []):
+        lines.extend([f"## {sec['title']}", ""])
+        for intro in sec.get("intro", []):
+            lines.append(f"> {intro}")
+        if sec.get("intro"):
+            lines.append("")
+        cols = sec["columns"]
+        lines.append("| " + " | ".join(cols) + " |")
+        lines.append("|" + "|".join("---" if i == 0 else "---:" for i in range(len(cols))) + "|")
+        for row in sec["rows"]:
+            lines.append("| " + " | ".join(str(c) for c in row) + " |")
+        for note in sec.get("notes", []):
+            lines.extend(["", f"*{note}*"])
+        lines.append("")
+    return lines
+
+
+def render_readme_summary(
+    scores: dict[str, Any],
+    *,
+    model_order: list[str],
+    display_names: dict[str, str],
+    latency: dict[str, Any] | None = None,
+) -> str:
+    """Compact README table generated from ``scores.json`` (+ latency track); bolds only Holm row winners."""
+    models = scores["models"]
+    rw = scores.get("row_winners", {})
+    w_macro = rw.get("kitab_macro", {})
+    w_plain = rw.get("track2_plain_exact", {})
+    w_ds = rw.get("datasets", {})
+    lat_by_key = {r["key"]: r for r in (latency or {}).get("local", [])}
+
+    def macro(m: str, g: str) -> str:
+        gs = models[m]["kitab_summary"].get(g)
+        if gs is None:
+            return "—"
+        return _bold_if(_pct(gs["cer_unrounded"]), w_macro.get(g, {}).get("bold_winner") == m)
+
+    def plain(m: str, ds: str) -> str:
+        d = models[m]["datasets"].get(ds)
+        if d is None:
+            return "—"
+        return _bold_if(_pct(d["symmetric_plain"]["exact_letter_cer"]), w_plain.get(ds, {}).get("bold_winner") == m)
+
+    def cer(m: str, ds: str) -> str:
+        d = models[m]["datasets"].get(ds)
+        if d is None:
+            return "—"
+        return _bold_if(_pct(d["cer"]), w_ds.get(ds, {}).get("bold_winner") == m)
+
+    def size(m: str) -> str:
+        b = models[m].get("provenance", {}).get("total_model_bytes")
+        return _format_disk_bytes(b) if b else "cloud"
+
+    def speed(m: str) -> str:
+        r = lat_by_key.get(m)
+        return f"{r['median_s']['all']:.2f} s" if r else "—"
+
+    lines = [
+        "| System | Model size | KITAB Printed-5 CER ↓ | KITAB All-13 CER ↓ | Misraj plain CER ↓ | "
+        "KITAB-PDF plain CER ↓ | Al-Ghayah CER ↓ | Median s/page ↓ |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for m in model_order:
+        lines.append(
+            f"| {display_names.get(m, m)} | {size(m)} | {macro(m, 'kitab_printed_5')} | {macro(m, 'kitab_all_13')} | "
+            f"{plain(m, 'misraj_dococr')} | {plain(m, 'kitab_pdf2md_reviewed')} | {cer(m, 'al_ghayah_50')} | "
+            f"{speed(m)} |"
+        )
+    return "\n".join(lines) + "\n"
 
 
 def render_pareto_svg(
@@ -665,6 +956,7 @@ def render_pareto_svg(
     n_all13: int | None = None,
     title: str = "Waraqa Accuracy vs. Complete Local Disk Footprint",
     draft_banner: str | None = None,
+    y_caps: tuple[float | None, float | None] = (None, None),
 ) -> str:
     """Render an honest two-panel Pareto SVG (X = complete local disk MB log scale, cloud APIs as dashed lines)."""
     w = 1120
@@ -673,8 +965,8 @@ def render_pareto_svg(
     p_lbl = f"Printed Arabic (KITAB 5 sets, n = {n_printed:,})" if n_printed else "Printed Arabic (KITAB 5 sets)"
     a_lbl = f"All-13 Official KITAB-Bench Macro (n = {n_all13:,})" if n_all13 else "All-13 Official KITAB-Bench Macro"
     panels = [
-        (p_lbl, points_printed, cloud_refs_printed, 70, 520),
-        (a_lbl, points_all13, cloud_refs_all13, 600, 1050),
+        (p_lbl, points_printed, cloud_refs_printed, 70, 520, y_caps[0]),
+        (a_lbl, points_all13, cloud_refs_all13, 600, 1050, y_caps[1]),
     ]
     top_y, bot_y = 85 + banner_h, 395 + banner_h
     min_mb, max_mb = 10.0, 20000.0
@@ -708,9 +1000,14 @@ def render_pareto_svg(
         ]
     )
 
-    for ptitle, pts, clouds, x0, x1 in panels:
+    for ptitle, pts, clouds, x0, x1, y_cap in panels:
         all_cers = [p["cer_pct"] for p in pts] + [c["cer_pct"] for c in clouds]
         y_max = max(10.0, math.ceil(max(all_cers, default=20.0) / 5.0) * 5.0 + 5.0)
+        if y_cap is not None:
+            y_max = float(y_cap)  # values above the cap are listed as "above scale" notes, never clipped silently
+        above = [c for c in clouds if c["cer_pct"] > y_max] + [q for q in pts if q["cer_pct"] > y_max]
+        clouds = [c for c in clouds if c["cer_pct"] <= y_max]
+        pts = [q for q in pts if q["cer_pct"] <= y_max]
 
         def y_pos(cer_pct: float, ym: float = y_max) -> float:
             return bot_y - (cer_pct / ym) * (bot_y - top_y)
@@ -769,10 +1066,19 @@ def render_pareto_svg(
                 f'<line x1="{x0}" y1="{cy:.1f}" x2="{x1}" y2="{cy:.1f}" '
                 f'stroke="{color}" stroke-width="1.5" stroke-dasharray="6,4"/>'
             )
+            left = bool(c.get("label_left"))
             svg.append(
-                f'<text x="{x1 - 4}" y="{cy - 4:.1f}" text-anchor="end" font-size="10.5" '
+                f'<text x="{(x0 + 4) if left else (x1 - 4)}" y="{cy - 4:.1f}" '
+                f'text-anchor="{"start" if left else "end"}" font-size="10.5" '
                 f'font-weight="600" fill="{color}">'
                 f"{html.escape(c['label'])} ({c['cer_pct']:.2f}% · Cloud)</text>"
+            )
+        for k, a in enumerate(above):
+            kind = " · Cloud" if "disk_mb" not in a else ""
+            svg.append(
+                f'<text x="{x1 - 4}" y="{top_y + 14 + 13 * k}" text-anchor="end" font-size="10.5" font-weight="600" '
+                f'fill="{a.get("color", "#6b7280")}">↑ {html.escape(a["label"])} ({a["cer_pct"]:.2f}%{kind}, '
+                "above scale)</text>"
             )
 
         for p in pts:
@@ -823,6 +1129,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pareto-svg", type=Path, help="output two-panel Pareto SVG path")
     ap.add_argument("--verdict-out", type=Path, help="optional file to write pre-committed verdict sentence")
     ap.add_argument("--allow-draft", action="store_true", help="allow rendering partial/unverified draft reports")
+    ap.add_argument("--latency", type=Path, help="latency_track.json from eval/latency_track.py")
+    ap.add_argument("--sensitivity-runs", type=Path, help="diagnostic sections JSON from eval/gate3_sensitivity.py")
+    ap.add_argument("--deviations-md", type=Path, help="EVAL_DEVIATIONS_AND_PREREG.md to echo verbatim")
+    ap.add_argument("--readme-summary-out", type=Path, help="write the compact README summary table here")
     args = ap.parse_args(argv)
 
     lock = load_lock(args.lock)
@@ -845,9 +1155,11 @@ def main(argv: list[str] | None = None) -> int:
     nuqta4b_key = meta.get("nuqta4b_key")
     nuqta4b_hardware_label = meta.get("nuqta4b_hardware_label", "GPU")
     footprints: dict[str, dict[str, Any]] = meta.get("pareto_models", {})
+    diagnostic_models: list[str] = meta.get("diagnostic_models", [])
+    plain_text_models: list[str] = meta.get("plain_text_models", [])
 
     # Validate EVERY model across tables, embedded/standalone verdicts, and Pareto SVG before writing any file!
-    all_displayed: list[str] = list(model_order)
+    all_displayed: list[str] = list(model_order) + [m for m in diagnostic_models if m not in model_order]
     if args.verdict_out is not None or (args.benchmarks_md is not None and waraqa_key and nuqta4b_key):
         for vk in (waraqa_key, nuqta4b_key):
             if vk and vk not in all_displayed:
@@ -863,6 +1175,7 @@ def main(argv: list[str] | None = None) -> int:
         lock_sha=lock_sha,
         contamination_sha=contamination_sha,
         allow_draft=args.allow_draft,
+        diagnostic_models=frozenset(diagnostic_models) - set(footprints) - {waraqa_key, nuqta4b_key},
     )
 
     # Prepare ALL requested outputs in memory FIRST so any validation/footprint/verdict error writes ZERO partial files!
@@ -884,8 +1197,28 @@ def main(argv: list[str] | None = None) -> int:
             lock_sha=lock_sha,
             extra_gate_failures=gate_failures,
             allow_draft=args.allow_draft,
+            diagnostic_models=diagnostic_models,
+            plain_text_models=plain_text_models,
+            latency=json.loads(args.latency.read_text(encoding="utf-8")) if args.latency else None,
+            sensitivity_runs=(
+                json.loads(args.sensitivity_runs.read_text(encoding="utf-8")) if args.sensitivity_runs else None
+            ),
+            deviations_md=args.deviations_md.read_text(encoding="utf-8") if args.deviations_md else None,
         )
         prepared.append((args.benchmarks_md, md))
+
+    if args.readme_summary_out is not None:
+        prepared.append(
+            (
+                args.readme_summary_out,
+                render_readme_summary(
+                    scores,
+                    model_order=model_order,
+                    display_names=display_names,
+                    latency=json.loads(args.latency.read_text(encoding="utf-8")) if args.latency else None,
+                ),
+            )
+        )
 
     if args.verdict_out is not None:
         if not waraqa_key or not nuqta4b_key:
@@ -923,6 +1256,7 @@ def main(argv: list[str] | None = None) -> int:
                     "color": spec.get("color", "#2563eb"),
                     "highlight": bool(spec.get("highlight")),
                     "label_dy": spec.get("label_dy_printed", -4),
+                    "label_left": bool(spec.get("label_left")),
                 }
                 if is_cloud:
                     cloud_printed.append(entry)
@@ -955,6 +1289,7 @@ def main(argv: list[str] | None = None) -> int:
             n_printed=n_printed_vals[0] if len(set(n_printed_vals)) == 1 else None,
             n_all13=n_all13_vals[0] if len(set(n_all13_vals)) == 1 else None,
             draft_banner=banner,
+            y_caps=(meta.get("pareto_y_cap_printed"), meta.get("pareto_y_cap_all13")),
         )
         prepared.append((args.pareto_svg, svg))
 
