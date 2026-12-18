@@ -5,9 +5,21 @@ These are the scripts that produced the competitor, latency and sensitivity runs
 machine-specific paths now come from an environment variable or the repository location
 ([`as_run_path_changes.diff`](as_run_path_changes.diff) shows every changed line, with the old paths
 replaced by `<EVAL_ROOT>` / `<REPO>`). [`MANIFEST.md`](MANIFEST.md) lists the SHA-256 of each file as it
-ran, which is the `runner_sha256` recorded in every output row and `run_config.json`, and of the
-published copy. The byte-identical as-run copies, the per-item outputs and every score file are in the
-`benchmarks-2026-12-18` release asset.
+ran and of the published copy. Runs of `run_nuqta_gpu.py`, `run_qari_gpu.py`, `run_gemini.py`,
+`run_tahweel.py` and the Gate 3 `run_tesseract.py` runs record that as-run hash as `runner_sha256` in their
+output rows and `run_config.json`; the GGUF and Step 2 Tesseract runs record only the repository commit
+(`git_sha`). Sensitivity runs also record the hash of the wrapper or script that made them in `diag_meta.json`. The
+byte-identical as-run copies, the per-item outputs and every score file are in the `benchmarks-2026-12-18`
+release asset.
+
+Two groups of early runs used earlier script versions that are not included:
+
+- The four 50-page Nuqta acceptance runs (`acceptance_misraj_50/`) used an earlier `run_nuqta_gpu.py`
+  (`runner_sha256` `a47f2bdd…`). All 200 of their outputs are identical to the same pages in the full runs
+  made with the published version.
+- The Step 2 Tesseract router and fixed-PSM runs predate the recorded runner hash. The published
+  `run_tesseract.py` reproduced the router run's outputs byte for byte on all 600 KITAB Hindawi and
+  Misraj-DocOCR pages it re-ran for the latency track.
 
 | Script | Produced |
 |---|---|
@@ -31,3 +43,9 @@ The GPU and CPU runners expect `WARAQA_EVAL_ROOT` to point at a working director
 otherwise. `run_gemini.py` and `run_tahweel.py` run from this repository and take credentials from a
 private file or the Tahweel CLI's own sign-in. Pinned model revisions, weight digests and decoding
 settings are in [`eval/competitors.lock.json`](../competitors.lock.json).
+
+The launchers call the sensitivity wrapper as `tools/diag_wrap.py`: copy the version a run used (recorded as
+`wrapper_sha256` in its `diag_meta.json`) to that name. They also expect the GPU weight manifest
+(`gpu_weights_sha256.json`) and the ID lists (`ids_*.tsv`, under `sens_v1/` in the release asset) in `tools/`.
+The archived Nuqta files in the release asset have reference text removed, so they fail the scorer's
+SHA-256 check; to rescore them, re-import Salah's original files with `import_nuqta_archival.py`.

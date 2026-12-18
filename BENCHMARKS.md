@@ -108,8 +108,9 @@ removes reference tables but keeps an engine's table-cell text, which biases pla
 > from such rows. **Runaways** use the upstream `nuqta_score` rule: an output longer than
 > `2 × reference length + 20` characters, whatever its content. **Cap Hits** are rows that stopped at the
 > model's output-token limit; the two counts overlap but differ. **Page Median** is the median per-item
-> CER. **Clipped** re-scores with the upstream clip rule (each output cut at `2 × reference length + 20`
-> characters). **Answered-only** drops refusal and error rows.
+> CER. **Clipped** re-scores with the optional clip rule in Nuqta's scorer (`--clip-runaways`, marked not
+> official there: each output cut at `2 × reference length + 20` characters). **Answered-only** drops
+> refusal and error rows.
 > These are diagnostics; ranking and bolding use the headline numbers only.
 
 | Dataset | Model | n | CER | Page Median | Clipped CER | Answered-only CER | Cap Hits | Runaways | Refusals / Errors | Blank |
@@ -289,10 +290,11 @@ removes reference tables but keeps an engine's table-cell text, which biases pla
 
 ## Sensitivity — Gemini 3.8 Flash With a 65,536-Token Output Limit on Its Cut-Off Rows
 
-> Gemini's output limit counts its thinking tokens. The headline runs used 8,192 for every model; it stopped
-> 32 Gemini rows (30 of them mid-thought) and left one more empty after 7,862 thinking tokens. These 33 requests
-> were re-sent unchanged except for a 65,536-token limit (the API default; cost $0.88). Refusals in the re-run are
-> scored as empty outputs, exactly as in the headline run.
+> Gemini's output limit counts its thinking tokens. Its headline run used an 8,192-token limit, which stopped 32
+> rows (30 of them mid-thought); one more row (`kitab_synthesizear:136`) ended with finish reason `STOP` and no
+> output after 7,862 thinking tokens, for a reason we could not confirm. These 33 requests were re-sent unchanged
+> except for a 65,536-token limit (the API default; cost $0.88). Refusals in the re-run are scored as empty
+> outputs, exactly as in the headline run.
 
 | Dataset | Pages compared (done / planned) | CER headline → diagnostic | Page median | Cap hits | MARS (compared pages) | Full-set CER / MARS with diagnostic rows |
 |---|---:|---:|---:|---:|---:|---:|
@@ -302,13 +304,14 @@ removes reference tables but keeps an engine's table-cell text, which biases pla
 | `misraj_dococr` | 1 / 1 | 531.43% → 4.63% | 531.43% → 4.63% | 1 → 0 | — | 14.72% → 12.37% / 78.53 → 78.91 |
 | **Macro over 5 sets** (unrounded) |  |  |  |  |  | 91.87% → 59.70% |
 
-*Headline tables keep the pre-registered 8,192-token limit for every model. Nuqta's 8,192 and Qari's 2,048 count visible text only.*
+*Headline tables keep the pre-registered limits: 8,192 tokens for Gemini and Nuqta and 2,048 for Qari (as on its card). Nuqta's and Qari's limits count visible text only.*
 
 ## Sensitivity — Qari-0.4.0 With Its Model Card's Sampling Settings
 
-> The headline harness decodes every model greedily. Qari's card calls `generate(max_new_tokens=2048)`, which
-> inherits the base model's sampling settings (temperature 0.7, top_p 0.8, top_k 20, repetition penalty 1.0).
-> This diagnostic re-runs all 2,262 headline items with those settings and a fixed seed per item.
+> The headline harness decodes Nuqta and Qari greedily (Gemini runs with its API defaults). Qari's card calls
+> `generate(max_new_tokens=2048)`, which inherits the base model's sampling settings (temperature 0.7, top_p 0.8,
+> top_k 20, repetition penalty 1.0). This diagnostic re-runs all 2,262 headline items with those settings and a
+> fixed seed per item.
 
 | Dataset | Pages compared (done / planned) | CER headline → diagnostic | Page median | Cap hits | MARS (compared pages) | Full-set CER / MARS with diagnostic rows |
 |---|---:|---:|---:|---:|---:|---:|
@@ -322,7 +325,7 @@ removes reference tables but keeps an engine's table-cell text, which biases pla
 | `al_ghayah_50` | 50 / 50 | 1.53% → 1.62% | 0.97% → 1.17% | 0 → 0 | — | 1.53% → 1.62% |
 | **Macro over 5 sets** (unrounded) |  |  |  |  |  | 23.44% → 21.80% |
 
-*Headline tables keep greedy decoding for every model, as pre-registered. Sampling makes each output depend on its seed; the per-item seeds are recorded in the run's diag_meta.json.*
+*Headline tables keep greedy decoding for Nuqta and Qari, as pre-registered. Sampling makes each output depend on its seed; the run's diag_meta.json records the seed and the rule that derives each item's seed from it. The wrapper overrides decoding inside `generate()`, so this run's run_config.json and each row's decoding_sha256 still describe the runner's greedy settings; the `generation_override` in diag_meta.json is what actually ran.*
 
 ## Speed — Controlled Latency Track
 
@@ -669,7 +672,7 @@ To ensure every competitor competes fairly with **one** pre-registered headline 
 
 #### 4. Gate 3 Amendments (dated 2026-12-18, written after all Step 3 runs finished)
 
-Runner, wrapper and launcher scripts named in this section (`stage3b_resume.sh`, `gate3_gpu_queue.sh`, `gate3_cpu_latency.sh`, `gate3_followup.sh`, `diag_wrap.py`, `diag_wrap_v1.py`) are published in `eval/competitors/` (machine paths made configurable) and kept byte-identical with the run outputs in `runs/eval_v1/step3_scripts_preview/` (release asset). Everything in this section was decided **after** the Step 3 outputs existed, in response to the Gate 3 dual review (Astra 6.3 Max + Opus 5.5 xhigh, both `APPROVE Step 4`). None of it changes a headline configuration, a headline score or the Holm family above; it adds disclosures, diagnostics and sensitivity runs.
+Runner, wrapper and launcher scripts named in this section (`stage3b_resume.sh`, `gate3_gpu_queue.sh`, `gate3_cpu_latency.sh`, `gate3_followup.sh`, `diag_wrap.py`, `diag_wrap_v1.py`) are published in `eval/competitors/` (machine paths made configurable; `diag_wrap.py` was edited in place, so its versions are published by hash as `diag_wrap_v1.py` `370d41e8…`, `diag_wrap_v2.py` `81a31b96…` and `diag_wrap_v3.py` `99c1816d…`) and kept byte-identical with the run outputs in `runs/eval_v1/step3_scripts_preview/` (release asset). Everything in this section was decided **after** the Step 3 outputs existed, in response to the Gate 3 dual review (Astra 6.3 Max + Opus 5.5 xhigh, both `APPROVE Step 4`). None of it changes a headline configuration, a headline score or the Holm family above; it adds disclosures, diagnostics and sensitivity runs.
 
 1. **Run history.**
    - `nuqta_4b_as_given` ran in two sessions. Session 1 (2026-12-17 10:05–13:49 UTC) wrote 2,150 rows and stopped with `BrokenPipeError` when the ssh session driving it ended; it stopped exactly on a dataset boundary and 0 truncated lines were repaired. Session 2 (21:02–21:22 UTC, `stage3b_resume.sh`) wrote the last 112 rows (`kitab_pdf2md_reviewed`, `al_ghayah_50`) after the runner's immutable-config check passed. Python version, git-dirty flag and attention implementation are recorded once per run, not attested separately per session. `run_config.json` keeps the session-1 `abort_reason` although `status` is `complete`; it is historical, not a failure. On all 1,754 rows where as-given and recommended feed the model the same image (every row except the 508 the recommended rule enlarges), the as-given output is byte-identical to the recommended run's, for both Nuqta sizes.
@@ -690,6 +693,6 @@ Runner, wrapper and launcher scripts named in this section (`stage3b_resume.sh`,
 6. **Contamination additions.** `eval/audit_contamination.py --qari-seemorg-dir` screens all items against `seemorg/books-ocr@ca9e2ab0` (49,084 pages, the corpus Qari's card cites) with the same 5-gram / Shingle-50 rules as Waraqa's sources; flags feed a new `unflagged_qari_text` slice and the "available screens" union. Without the new flag the audit reproduces every field of the pre-Gate-3 `contamination_audit.json` exactly; it only adds the new Qari fields, which are then empty. `CONTAMINATION.md` also reports Gemini's `RECITATION` refusals (82/200 KITAB Hindawi) as a memorisation signal: answered pages of those sets may be flattered too.
 7. **Reporting rules for Step 4.** Headline scoring stays uncapped and unclipped. `BENCHMARKS.md` adds a long-tail section per dataset and model (page median, upstream `nuqta_score` clip at `2 × reference + 20`, answered-only, output-cap hits, refusals, blank outputs), shows the pre-registered enlarged-Tesseract variants as non-ranked `◇` columns in the main tables, keeps archival Nuqta files and other companions in the Appendix, and takes all speed numbers from the latency track. `eval/score_suite.py` now also treats `IMAGE_SAFETY` and `OTHER` as refusal reasons when the output is empty, matching the Gemini runner (no existing row is affected).
 8. **Verdict wording (after seeing results).** The pre-committed README verdict already printed "statistically tied" for the Printed-5 clause when the paired bootstrap CI includes 0, but its out-of-scope clause always printed "N× lower error". It now uses the same rule: when the Waraqa vs Nuqta-4B out-of-scope CI includes 0 it says the gap is not statistically significant. Numbers and the comparison pair are unchanged.
-9. **Gate 4 notes (2026-12-18).** The first `diag_wrap.py` (SHA-256 `370d41e8…`, kept as `diag_wrap_v1.py`) produced only the Qari enlarged-Hindawi run. Its ID filter also filtered the Nuqta runner's up-front full-stream check, so both Nuqta out-of-scope runs stopped before loading a model. The second version (`81a31b96…`, `diag_wrap.py`) filters only the main loop; it produced both Qari no-cap runs and the repeated Nuqta out-of-scope runs (05:20–05:23 UTC, `gate3_followup.sh`, which logged no load sidecar; `sar`: 1-min load 1.45 at 05:20, 0.03 at 05:30, no other heavy job). In the Qari no-cap run, 10 of the 145 shrunk Misraj pages (5.5–26 MP) fail at full size with an image-token count mismatch in the transformers 5.27.1 Qwen3-VL processing path (input truncated at about 5,120 tokens; the limit's source was not traced); the sensitivity table keeps their capped outputs and says so.
+9. **Gate 4 notes (2026-12-18).** The first `diag_wrap.py` (SHA-256 `370d41e8…`, kept as `diag_wrap_v1.py`) produced only the Qari enlarged-Hindawi run. Its ID filter also filtered the Nuqta runner's up-front full-stream check, so both Nuqta out-of-scope runs stopped before loading a model. The second version (`81a31b96…`, published as `diag_wrap_v2.py`) filters only the main loop; it produced both Qari no-cap runs and the repeated Nuqta out-of-scope runs (05:20–05:23 UTC, `gate3_followup.sh`, which logged no load sidecar; `sar`: 1-min load 1.45 at 05:20, 0.03 at 05:30, no other heavy job). In the Qari no-cap run, 10 of the 145 shrunk Misraj pages (5.5–26 MP) fail at full size with an image-token count mismatch in the transformers 5.27.1 Qwen3-VL processing path (input truncated at about 5,120 tokens; the limit's source was not traced); the sensitivity table keeps their capped outputs and says so.
 10. **Gate 4 additions (after seeing results).** README notes now report: the pairwise vs Holm-adjusted significance of the Printed-5 lead; Waraqa's development exposure (and its never-seen SynthesizeAr / ISI-PPT numbers); the official two-decimal KITAB macros; clipped scores for Nuqta-4B, Qari and Gemini; Qari with Hindawi page enlargement; and the Nuqta-4B Misraj engine effect (one page that loops under transformers but not in Salah's vLLM file, shown in a new sensitivity table). The paired-bootstrap table labels its verdict column as unadjusted. No score, configuration or Holm family changed.
-11. **Owner-approved extra checks and publication (2026-12-18).** (a) **Gemini:** the 33 rows cut off by the 8,192-token limit (the 32 cap hits plus `kitab_synthesizear:136`) were re-sent with `maxOutputTokens = 65536` (the API default) and nothing else changed, reusing the frozen runner's own request code (`step4/gemini_rerun_rows.py`, cost $0.88 at the introductory rate). None hit the new limit; one returned a `SAFETY` refusal, scored as empty like every headline refusal. (b) **Qari:** all 2,262 headline items were re-run with its card's sampling settings, i.e. the base model's `generation_config.json` (temperature 0.7, top_p 0.8, top_k 20, repetition penalty 1.0), seeding torch before each `generate()` from SHA-256 of seed, dataset and item ID (`diag_wrap_v3.py`, `gate4_qari_sampling.sh`; this launcher waits only for free GPU memory, because CPU load cannot change seeded outputs and no timing from this run is reported). Both are sensitivity tables only; headline numbers keep the pre-registered settings. (c) **Publication:** the rebuilt side-by-side page is published at a new URL (the old page is left untouched); the competitor runners are published in `eval/competitors/` with only machine-path lines changed (as-run and published SHA-256s in its `MANIFEST.md`); per-item outputs with reference text removed, every run config, all score files and the byte-identical as-run scripts go into the `benchmarks-2026-12-18` release asset.
+11. **Owner-approved extra checks and publication (2026-12-18).** (a) **Gemini:** the 33 rows cut short under the 8,192-token limit (the 32 cap hits plus `kitab_synthesizear:136`, which ended `STOP` with no output after 7,862 thinking tokens, cause unconfirmed) were re-sent with `maxOutputTokens = 65536` (the API default) and nothing else changed, reusing the frozen runner's own request code (`step4/gemini_rerun_rows.py`, cost $0.88 at the introductory rate). None hit the new limit; one returned a `SAFETY` refusal, scored as empty like every headline refusal. (b) **Qari:** all 2,262 headline items were re-run with its card's sampling settings, i.e. the base model's `generation_config.json` (temperature 0.7, top_p 0.8, top_k 20, repetition penalty 1.0), seeding torch before each `generate()` from SHA-256 of seed, dataset and item ID (`diag_wrap_v3.py`, `gate4_qari_sampling.sh`; this launcher waits only for free GPU memory, because CPU load cannot change seeded outputs and no timing from this run is reported). Both are sensitivity tables only; headline numbers keep the pre-registered settings. (c) **Publication:** the rebuilt side-by-side page is published at a new URL (the old page is left untouched); the competitor runners are published in `eval/competitors/` with only machine-path lines changed (as-run and published SHA-256s in its `MANIFEST.md`); per-item outputs with reference text removed, every run config, all score files and the byte-identical as-run scripts go into the `benchmarks-2026-12-18` release asset.

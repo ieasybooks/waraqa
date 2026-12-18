@@ -125,7 +125,8 @@ SynthesizeAr and 4.28% vs 3.56% on ISI-PPT.
 seven systems; no column above has one. **Plain CER** flattens tables to text for every engine,
 because Qari, Tahweel and Tesseract output no table markup (table-structure scores are in BENCHMARKS.md).
 KITAB All-13 is shown only for systems run on all 13 sets. **Long outputs:** every output is scored in full. With
-the upstream clip rule (each output cut at twice the reference length + 20 characters), Nuqta-4B's All-13 falls from
+the optional clip rule in Nuqta's scorer, marked not official there (each output cut at twice the reference length + 20
+characters), Nuqta-4B's All-13 falls from
 17.08% to 10.68% (two
 outputs repeat until its 8,192-token limit; with Salah's published preprocessing, page enlargement on KITAB Hindawi
 only, it is 13.74% unclipped), Qari's Printed-5 from 23.44% to 10.67%, and Gemini's
@@ -134,8 +135,9 @@ reasoning text, plus 218 empty `SAFETY`/`RECITATION` refusals out of 2,262 items
 counts thinking, and re-running its 33 cut-off rows with the API default of 65,536 tokens gives 59.70% unclipped. Qari's KITAB Hindawi
 CER also drops from 30.80% to 13.15% when its pages are enlarged the way
 Nuqta's are. Decoding Qari with its model card's sampling settings (temperature 0.7, top-p 0.8, top-k 20, one fixed
-seed per page) instead of greedily changes its Printed-5 from 23.44% to 21.80% and its Misraj-DocOCR MARS from
-35.66 to 36.57. **Misraj engine effect:** Salah's archived vLLM outputs for Nuqta-4B score 12.14% Baseer CER on
+seed per page) instead of greedily changes its Printed-5 from 23.44% to 21.80%, mostly through outputs that
+run to the token limit (SynthesizeAr 6 → 2 such pages; PATS-OCR and ISI-PPT one new each), and its
+Misraj-DocOCR MARS from 35.66 to 36.57. **Misraj engine effect:** Salah's archived vLLM outputs for Nuqta-4B score 12.14% Baseer CER on
 Misraj-DocOCR vs 14.99% in our transformers run (Baseer CER, not the plain CER
 in the table); one page loops under
 transformers but not in his file, and swapping in his output for that page alone gives 11.59% Baseer CER. **Speed** is the

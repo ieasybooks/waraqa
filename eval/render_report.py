@@ -775,8 +775,9 @@ def _render_tails_section(models: dict[str, Any], model_order: list[str], displa
         "> from such rows. **Runaways** use the upstream `nuqta_score` rule: an output longer than",
         "> `2 × reference length + 20` characters, whatever its content. **Cap Hits** are rows that stopped at the",
         "> model's output-token limit; the two counts overlap but differ. **Page Median** is the median per-item",
-        "> CER. **Clipped** re-scores with the upstream clip rule (each output cut at `2 × reference length + 20`",
-        "> characters). **Answered-only** drops refusal and error rows.",
+        "> CER. **Clipped** re-scores with the optional clip rule in Nuqta's scorer (`--clip-runaways`, marked not",
+        "> official there: each output cut at `2 × reference length + 20` characters). **Answered-only** drops",
+        "> refusal and error rows.",
         "> These are diagnostics; ranking and bolding use the headline numbers only.",
         "",
         "| Dataset | Model | n | CER | Page Median | Clipped CER | Answered-only CER | Cap Hits | Runaways | "
