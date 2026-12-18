@@ -34,15 +34,19 @@ Two groups of early runs used earlier script versions that are not included:
 | `diag_wrap_v1.py`, `diag_wrap_v2.py`, `diag_wrap_v3.py` | Sensitivity overrides around the frozen runners (versions recorded in each run's `diag_meta.json`) |
 | `stage3b_resume.sh`, `gate3_*.sh`, `gate4_qari_sampling.sh` | Detached launchers with idle-host checks and a host-load sidecar |
 | `nuqta_upstream/` | `preprocess.py` and `text.py` from `SalahALHaismawi/nuqta-ocr@9274f2a9`, used as is |
+| `tesseract.Dockerfile` | Rebuilds the `waraqa-tesseract:5` image (written afterwards from the image's layers; not an as-run file) |
 
 ## Running
 
-The GPU and CPU runners expect `WARAQA_EVAL_ROOT` to point at a working directory containing `tools/`
-(these files), `waraqa/` (a checkout of this repository at the benchmarked commit), `hf_cache/` (used as
-`HF_HOME`) and the run output folders, and refuse to run without `HF_HUB_OFFLINE=1` unless told
-otherwise. `run_gemini.py` and `run_tahweel.py` run from this repository and take credentials from a
-private file or the Tahweel CLI's own sign-in. Pinned model revisions, weight digests and decoding
-settings are in [`eval/competitors.lock.json`](../competitors.lock.json).
+[`eval/REPRODUCE.md`](../REPRODUCE.md) walks through every step, from setup to a re-run of each system.
+
+The GPU and CPU runners expect `WARAQA_EVAL_ROOT` to point at a working directory containing `tools/` (these
+files), `waraqa/` (a checkout of this repository at the benchmarked commit), `hf_cache/` (used as `HF_HOME`)
+and the run output folders, and refuse to run without `HF_HUB_OFFLINE=1` unless told otherwise. The GPU runs
+used the packages in [`eval/env/gpu.txt`](../env/gpu.txt). `run_gemini.py` and `run_tahweel.py` run from
+this repository and take credentials from a private file or the Tahweel CLI's own sign-in. Pinned model
+revisions, weight digests and decoding settings are in
+[`eval/competitors.lock.json`](../competitors.lock.json).
 
 The launchers call the sensitivity wrapper as `tools/diag_wrap.py`: copy the version a run used (recorded as
 `wrapper_sha256` in its `diag_meta.json`) to that name. They also expect the GPU weight manifest

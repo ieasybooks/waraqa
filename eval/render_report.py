@@ -368,7 +368,8 @@ def render_benchmarks_markdown(
                     "",
                     "Per-item outputs (reference text removed), every `run_config.json`, all score files and the",
                     f"byte-identical as-run scripts are in the [release asset]({bundle_url}); the competitor",
-                    "runners are in [`eval/competitors/`](eval/competitors/).",
+                    "runners are in [`eval/competitors/`](eval/competitors/). To re-run or re-score any of it, follow",
+                    "[`eval/REPRODUCE.md`](eval/REPRODUCE.md).",
                 ]
                 if bundle_url
                 else []

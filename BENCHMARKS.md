@@ -6,7 +6,8 @@ scorers against pinned Hugging Face revisions in `eval/datasets.lock.json`.
 
 Per-item outputs (reference text removed), every `run_config.json`, all score files and the
 byte-identical as-run scripts are in the [release asset](https://github.com/ieasybooks/waraqa/releases/tag/benchmarks-2026-12-18); the competitor
-runners are in [`eval/competitors/`](eval/competitors/).
+runners are in [`eval/competitors/`](eval/competitors/). To re-run or re-score any of it, follow
+[`eval/REPRODUCE.md`](eval/REPRODUCE.md).
 
 - **Bolding rule:** Only Holm-Bonferroni-adjusted (`alpha = 0.05`) all-competitor row winners across the
   full powered hypothesis family with `>= 20` independent resampling clusters and 10,000-replicate
