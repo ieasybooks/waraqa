@@ -110,9 +110,11 @@ Out of scope, Waraqa (39.93%) is clearly behind Nuqta-0.8B (17.77%; Δ = +22.15 
 | Nuqta-0.8B (GPU) | 1.82 GB | 3.03% | 12.10% | 10.34% | 13.49% | 0.63% | 3.99 s |
 | Nuqta-4B (GPU) | 9.75 GB | 2.60% | 17.08% | 12.18% | 11.19% | 0.49% | 8.14 s |
 | Qari-0.4.0 (GPU) | 9.19 GB | 23.44% | — | 50.18% | 24.17% | 1.53% | 9.45 s |
-| Gemini 3.8 Flash (cloud) | cloud | 91.87% | — | 10.94% | 12.50% | 4.76% | — |
+| Gemini 3.8 Flash (cloud) | cloud | 91.87%† | — | 10.94% | 12.50% | 4.76% | — |
 | Tahweel (cloud) | cloud | 2.84% | — | 20.87% | 17.64% | 3.80% | — |
 | Tesseract 5 (CPU) | 12.6 MB | 16.74% | — | 25.82% | 24.61% | 6.90% | 0.40 s |
+
+<sub>† Gemini reads most printed pages almost perfectly: its median page CER is 0.00%–5.36% on each Printed-5 set. The average comes from 42 overlong answers, many of them English reasoning about the image instead of the transcription, and 212 empty `RECITATION`/`SAFETY` refusals scored as complete misses (86 of 200 KITAB Hindawi pages; on the Hindawi pages it answered, its CER is 2.33%). With the overlong answers clipped, its Printed-5 CER is 24.00%.</sub>
 
 <sub>CER, lower is better. **Bold** marks a statistically significant winner after Holm correction across all
 seven systems; no column above has one. **Plain CER**, a metric this harness adds, flattens tables to text for every engine,
