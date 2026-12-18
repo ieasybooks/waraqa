@@ -158,6 +158,16 @@ def _page(rows):
     return primary, Page("sample", 500, 80 + 34 * len(lines), lines, list(range(len(lines))), [], [])
 
 
+def test_numbered_footnotes_and_possible_folios_skip_deskew():
+    pixels, rows = _print([4] * 8)
+    primary, page = _page(rows)
+    primary[3] = _read("( ١٩ — أول مجمع الزوائد )", 0.4)
+    page.lines[3].text, page.lines[3].visual = primary[3].text, primary[3].visual
+    page.lines[3].role = Role.FOOTNOTE
+    assert len(_retry(pixels, rows, primary, page)) == 7
+    assert page.lines[3].text == primary[3].text
+
+
 def test_appended_marks_and_changed_primary_readings_keep_their_original_indices():
     pixels, rows = _print([3] * 14)
     primary, page = _page(rows)

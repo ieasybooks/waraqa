@@ -91,6 +91,8 @@ def retry_deskewed_lines(
             i in protected
             or original.confidence + MIN_GAIN > 1.0
             or line.role not in ROLES
+            # A numbered footer can also be classified as a footnote.
+            or (line.role == Role.FOOTNOTE and not DIGITS.isdisjoint(original.text))
             or line.reader != "waraqa"
             or line.box != tuple(map(round, box))
             or line.text != original.text
