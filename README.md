@@ -133,7 +133,9 @@ Printed-5 from 91.87% to 24.00%. Most of Gemini's error comes from a few answers
 reasoning text, plus 218 empty `SAFETY`/`RECITATION` refusals out of 2,262 items; its 8,192-token limit also
 counts thinking, and re-running its 33 cut-off rows with the API default of 65,536 tokens gives 59.70% unclipped. Qari's KITAB Hindawi
 CER also drops from 30.80% to 13.15% when its pages are enlarged the way
-Nuqta's are. **Misraj engine effect:** Salah's archived vLLM outputs for Nuqta-4B score 12.14% Baseer CER on
+Nuqta's are. Decoding Qari with its model card's sampling settings (temperature 0.7, top-p 0.8, top-k 20, one fixed
+seed per page) instead of greedily changes its Printed-5 from 23.44% to 21.80% and its Misraj-DocOCR MARS from
+35.66 to 36.57. **Misraj engine effect:** Salah's archived vLLM outputs for Nuqta-4B score 12.14% Baseer CER on
 Misraj-DocOCR vs 14.99% in our transformers run (Baseer CER, not the plain CER
 in the table); one page loops under
 transformers but not in his file, and swapping in his output for that page alone gives 11.59% Baseer CER. **Speed** is the
