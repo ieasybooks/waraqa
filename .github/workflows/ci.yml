@@ -26,7 +26,7 @@ jobs:
       - name: Create environment and install dependencies
         run: |
           uv venv --python ${{ matrix.python-version }}
-          uv pip install -e ".[dev,data]"
+          uv pip install -e ".[dev,data,mark-eval]"
 
       - name: Lint and format check
         run: |

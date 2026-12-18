@@ -49,6 +49,12 @@ Issues = "https://github.com/ieasybooks/waraqa/issues"
 test = ["pytest"]
 dev = ["pytest", "ruff", "pymupdf>=1.24.14"]
 data = ["pyarrow", "rapidfuzz"]
+mark-eval = [
+    "uharfbuzz==0.56.4; python_version < '3.11'",
+    "uharfbuzz==0.57.0; python_version >= '3.11'",
+    "freetype-py==2.5.1",
+    "rapidfuzz",
+]
 table-eval = [
     "reportlab==4.5.1; python_version < '3.11'",
     "reportlab==5.1.3; python_version >= '3.11'",

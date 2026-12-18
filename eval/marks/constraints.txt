@@ -1,0 +1,4 @@
+# CPU comparison environment on Python 3.12
+-c ../tables/constraints.txt
+rapidfuzz==3.14.7
+huggingface_hub==2.7.0
