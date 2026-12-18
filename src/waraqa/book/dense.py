@@ -6,10 +6,10 @@ import numpy as np
 
 from ..alphabet import ARABIC_LETTER_RE
 from ..ocr import Recognition, Waraqa
-from .book_rules import edge_rows, is_credit
+from .book_rules import edge_rows
 from .geometry import Box, center, intersection_area
 from .page import Page
-from .roles import Role
+from .prose import PROSE_ROLES, is_prose, preserves_numbers
 
 
 def _width(box: Box) -> float:
@@ -75,18 +75,13 @@ def _midpoint_crop(gray: np.ndarray, index: int, boxes: list[Box], excluded: lis
     return crop if crop.size else None
 
 
-def _prose(text: str) -> bool:
-    return not is_credit(text) and not any(
-        ch.isnumeric() or (ch.isalpha() and ch != "ـ" and not ARABIC_LETTER_RE.fullmatch(ch)) for ch in text
-    )
-
-
 def _better(old: Recognition, new: Recognition) -> bool:
     # A confident but truncated strip can lose a word from an otherwise readable line.
     return (
         new.confidence >= max(0.70, old.confidence + 0.10)
         and len(ARABIC_LETTER_RE.findall(new.text)) >= max(5, len(ARABIC_LETTER_RE.findall(old.text)))
-        and _prose(new.text)
+        and is_prose(new.text)
+        and preserves_numbers(old, new)
     )
 
 
@@ -113,11 +108,12 @@ def retry_dense_lines(
             or line.reader != "waraqa"
             or line.box != tuple(map(round, box))
             or line.text != original.text
-            or line.role not in (Role.BODY, Role.MATN, Role.SHARH)
+            or line.visual != original.visual
+            or line.role not in PROSE_ROLES
             or id(line) in edges
             or i in protected
             or len(ARABIC_LETTER_RE.findall(original.text)) < 3
-            or not _prose(original.text)
+            or not is_prose(original.text)
             or any(intersection_area(box, region) for region in excluded)
         ):
             continue
