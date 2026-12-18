@@ -9,7 +9,7 @@ from ..ocr import Recognition, Waraqa
 from .geometry import Box, box_height, box_width, center, horizontal_overlap, intersection_area
 from .line_crop import midpoint_strip
 from .page import Page
-from .prose import PROSE_ROLES, is_prose
+from .prose import PROSE_ROLES, is_prose, preserves_numbers
 
 
 def _neighbors(index: int, boxes: list[Box]) -> tuple[Box, Box] | None:
@@ -55,6 +55,7 @@ def _better(old: Recognition, new: Recognition) -> bool:
         new.confidence >= max(0.70, old.confidence + 0.10)
         and len(ARABIC_LETTER_RE.findall(new.text)) >= max(5, len(ARABIC_LETTER_RE.findall(old.text)))
         and is_prose(new.text)
+        and preserves_numbers(old, new)
     )
 
 
@@ -80,6 +81,7 @@ def retry_dense_lines(
             or line.reader != "waraqa"
             or line.box != tuple(map(round, box))
             or line.text != original.text
+            or line.visual != original.visual
             or line.role not in PROSE_ROLES
             or id(line) in edges
             or i in protected
