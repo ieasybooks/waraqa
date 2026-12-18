@@ -21,7 +21,7 @@ def _read(text, confidence=0.9):
 OLD = _read("هذا سطر", 0.45)
 BETTER = _read("هذا سطر صحيح")
 DENSE = _read("قراءة أقرب إلى الأصل")
-NUMBERED = _read("المتن رقم ٣")
+NUMBERED = _read("رقم ٣")
 OPTS = PageOptions(deskew_lines=True)
 
 
@@ -87,6 +87,18 @@ def test_abstain_without_a_consistent_printed_slope(angles):
     models, calls = _models(pixels, rows)
     page = analyze_page(models, "page", Image.fromarray(pixels), options=OPTS).page
     assert len(calls) == 1 and page.lines[3].text == OLD.text
+
+
+@pytest.mark.parametrize("marker,accept", [("(٣)", True), ("(٤)", False), ("٣", False), ("", False)])
+def test_deskew_can_improve_numbered_prose_only_with_the_same_reference(marker, accept):
+    pixels, rows = _print([4] * 8)
+    primary = _read("المتن رقم (٣)", 0.45)
+    retry = _read("هذا هو المتن رقم " + marker)
+    models, calls = _models(pixels, rows, primary=primary, retry=retry)
+    result = analyze_page(models, "page", Image.fromarray(pixels), options=OPTS).page
+    assert len(calls) == 2
+    expected = retry if accept else primary
+    assert (result.lines[3].text, result.lines[3].visual) == (expected.text, expected.visual)
 
 
 def test_short_fragments_cannot_vote_and_one_disagreeing_row_is_skipped():

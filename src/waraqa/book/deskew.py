@@ -10,11 +10,10 @@ import numpy as np
 
 from ..alphabet import ARABIC_LETTER_RE
 from ..ocr import Recognition, Waraqa
-from .book_rules import is_credit
 from .geometry import Box, box_height, box_width, intersection_area
 from .line_crop import crop_bounds, padded_crop
 from .page import Page
-from .prose import PROSE_ROLES
+from .prose import DIGITS, PROSE_ROLES, is_prose, preserves_numbers
 from .roles import Role
 from .text_lines import PageLines, axis_box
 
@@ -48,13 +47,13 @@ def page_skew(rows: PageLines, width: int) -> float:
 
 
 def _letters(text: str) -> int:
-    if is_credit(text):
+    if not is_prose(text):
         return 0
     n = 0
     for ch in text:
         if ARABIC_LETTER_RE.fullmatch(ch):
             n += 1
-        elif not (ch.isspace() or ch in PUNCTUATION or ch in "ـٰ" or "\u064b" <= ch <= "\u065f"):
+        elif not (ch.isspace() or ch in PUNCTUATION or ch in DIGITS or ch in "ـٰ" or "\u064b" <= ch <= "\u065f"):
             return 0
     return n
 
@@ -127,5 +126,6 @@ def retry_deskewed_lines(
             if (
                 reading.confidence >= max(0.60, primary[i].confidence + MIN_GAIN)
                 and _letters(reading.text) >= eligible[i]
+                and preserves_numbers(primary[i], reading)
             ):
                 page.lines[i].text, page.lines[i].visual = reading.text, reading.visual
