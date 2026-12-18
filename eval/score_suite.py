@@ -102,6 +102,16 @@ FORBIDDEN_HYP_FIELDS = frozenset(
     }
 )
 
+# Row fields that must agree with run_config.json under strict scoring, so predictions from one model or
+# setting cannot be scored under another's run record: (row key, run_config keys in order of preference).
+ROW_IDENTITY_KEYS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("competitor_key", ("competitor_key",)),
+    ("variant", ("variant",)),
+    ("model_commit_sha", ("hf_commit_sha", "adapter_commit_sha")),
+    ("decoding_sha256", ("decoding_sha256",)),
+    ("runner_sha256", ("runner_sha256",)),
+)
+
 PINNED_VENDOR_SHA256: dict[str, str] = {
     "kitab_official.py": "0b8b3bc815b3484a90fdb62538e44ec6ba2bd8d6084919afbb3fadb8545de05d",
     "nuqta_score.py": "ff7199d05b58e63c6f39cae69ba059cca14d981180f2606274265f16d9b9338e",
@@ -507,6 +517,14 @@ def load_prediction_rows(
                 f"{path} ({dataset_name}): waraqa_version mismatch for {sid!r} "
                 f"({rec.get('waraqa_version')!r} != {cfg_waraqa_ver!r})"
             )
+        if strict and run_config:
+            for row_key, cfg_keys in ROW_IDENTITY_KEYS:
+                expected = next((run_config[k] for k in cfg_keys if run_config.get(k) is not None), None)
+                if expected is not None and rec.get(row_key) is not None and rec[row_key] != expected:
+                    raise ValueError(
+                        f"{path} ({dataset_name}): {row_key} mismatch for {sid!r} "
+                        f"({rec[row_key]!r} != run_config.json {expected!r})"
+                    )
         if canonical_img_hashes and (is_fresh_waraqa or rec.get("image_sha256")):
             row_isha = _norm_sha256(rec.get("image_sha256"), field="image_sha256", context=f"{path} ({sid})")
             if row_isha != canonical_img_hashes[sid].lower():
@@ -1466,6 +1484,27 @@ def _read_model_provenance(pred_dir: Path, lock_sha: str | None) -> tuple[dict[s
     return prov, cfg
 
 
+def check_declared_inventory(pred_dir: Path, run_config: dict[str, Any] | None, lock: dict[str, Any]) -> None:
+    """Require the locked ``<dataset>.jsonl`` files in ``pred_dir`` to be exactly the datasets the run declared.
+
+    Runs declare their datasets as ``requested_datasets`` (competitor runners) or as the keys of
+    ``per_dataset_stats`` (Waraqa). Runs that declare neither are not checked.
+    """
+    if not run_config:
+        return
+    declared = run_config.get("requested_datasets") or sorted(run_config.get("per_dataset_stats") or {})
+    if not declared:
+        return
+    declared_set = {name for name in declared if name in lock["datasets"]}
+    present = {p.stem for p in pred_dir.glob("*.jsonl") if p.stem in lock["datasets"]}
+    missing, extra = sorted(declared_set - present), sorted(present - declared_set)
+    if missing or extra:
+        raise ValueError(
+            f"{pred_dir}: prediction files do not match the datasets run_config.json declares "
+            f"(missing={missing}, undeclared={extra})"
+        )
+
+
 def score_model_dir(
     pred_dir: Path,
     *,
@@ -1490,6 +1529,8 @@ def score_model_dir(
         raise ValueError("tashkeel/exact-letter metrics are forbidden on al_ghayah_50 (digital Shamela ref)")
 
     provenance, raw_cfg = _read_model_provenance(pred_dir, lock_sha)
+    if strict:
+        check_declared_inventory(pred_dir, raw_cfg, lock)
     is_archival = bool(raw_cfg and raw_cfg.get("provenance_kind") == "verified_archival")
     pinned_by_name, pinned_by_comp = _pinned_archival_sha256_by_name() if is_archival else ({}, {})
     archival_verified_count = 0

@@ -43,6 +43,7 @@ from eval.score_suite import (
     _chrf_from_summed_stats,
     _chrf_per_page_stats,
     apply_holm_bonferroni,
+    check_declared_inventory,
     load_contamination_slices,
     load_prediction_rows,
     normalize_exact_letter,
@@ -1590,3 +1591,52 @@ def test_gate4_sensitivity_macro_refuses_partial_rerun(tmp_path: Path, monkeypat
     assert run([a, b])[-1] == "— (re-run incomplete)"
     # Sets with no pair at all (nothing to re-run) still use the headline run.
     assert "→" in run([a])[-1]
+
+
+def test_strict_scoring_rejects_rows_from_another_model_or_setting(tmp_path: Path) -> None:
+    cfg = {
+        "competitor_key": "nuqta-4b",
+        "variant": "recommended",
+        "hf_commit_sha": "fc8aea83",
+        "decoding_sha256": "d586",
+        "runner_sha256": "b2b6",
+    }
+    good = {"id": "a:0", "ref": "نص", "hyp": "نص", **{k: cfg[k] for k in ("competitor_key", "variant")}}
+    good |= {"model_commit_sha": "fc8aea83", "decoding_sha256": "d586", "runner_sha256": "b2b6"}
+    p = tmp_path / "preds.jsonl"
+    p.write_text(json.dumps(good) + "\n", encoding="utf-8")
+    rows, _, _ = load_prediction_rows(p, strict=True, run_config=cfg)
+    assert rows[0]["hyp"] == "نص"
+
+    # Qari records its adapter revision instead of hf_commit_sha.
+    qari_cfg = {k: v for k, v in cfg.items() if k != "hf_commit_sha"} | {"adapter_commit_sha": "fc8aea83"}
+    assert load_prediction_rows(p, strict=True, run_config=qari_cfg)[0][0]["hyp"] == "نص"
+
+    for key, other in (
+        ("competitor_key", "nuqta-0.8b"),
+        ("variant", "as-given"),
+        ("model_commit_sha", "a82bd43a"),
+        ("decoding_sha256", "0000"),
+        ("runner_sha256", "ffff"),
+    ):
+        p.write_text(json.dumps(good | {key: other}) + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match=f"{key} mismatch"):
+            load_prediction_rows(p, strict=True, run_config=cfg)
+        # Drafts scored with --allow-partial keep the old behaviour.
+        load_prediction_rows(p, strict=False, run_config=cfg)
+
+
+def test_strict_scoring_requires_the_declared_dataset_files(tmp_path: Path) -> None:
+    lock = {"datasets": {"kitab_arabicocr": {}, "kitab_hindawi": {}, "misraj_dococr": {}}}
+    (tmp_path / "kitab_arabicocr.jsonl").write_text("", encoding="utf-8")
+    (tmp_path / "notes.jsonl").write_text("", encoding="utf-8")  # not a locked dataset: ignored
+
+    check_declared_inventory(tmp_path, {"requested_datasets": ["kitab_arabicocr"]}, lock)
+    check_declared_inventory(tmp_path, {"per_dataset_stats": {"kitab_arabicocr": {}}}, lock)
+    check_declared_inventory(tmp_path, {"competitor_key": "x"}, lock)  # nothing declared: not checked
+    check_declared_inventory(tmp_path, None, lock)
+
+    with pytest.raises(ValueError, match=r"missing=\['kitab_hindawi'\]"):
+        check_declared_inventory(tmp_path, {"requested_datasets": ["kitab_arabicocr", "kitab_hindawi"]}, lock)
+    with pytest.raises(ValueError, match=r"undeclared=\['kitab_arabicocr'\]"):
+        check_declared_inventory(tmp_path, {"per_dataset_stats": {"misraj_dococr": {}}}, lock)

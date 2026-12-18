@@ -1,16 +1,16 @@
 # Competitor runners (as used for `BENCHMARKS.md`)
 
 These are the scripts that produced the competitor, latency and sensitivity runs reported in
-[`BENCHMARKS.md`](../../BENCHMARKS.md). Each file is the exact script that ran, except that
-machine-specific paths now come from an environment variable or the repository location
+[`BENCHMARKS.md`](../../BENCHMARKS.md). Each file is the exact script that ran, except that machine-specific
+paths now come from an environment variable or the repository location
 ([`as_run_path_changes.diff`](as_run_path_changes.diff) shows every changed line, with the old paths
-replaced by `<EVAL_ROOT>` / `<REPO>`). [`MANIFEST.md`](MANIFEST.md) lists the SHA-256 of each file as it
-ran and of the published copy. Runs of `run_nuqta_gpu.py`, `run_qari_gpu.py`, `run_gemini.py`,
-`run_tahweel.py` and the Gate 3 `run_tesseract.py` runs record that as-run hash as `runner_sha256` in their
-output rows and `run_config.json`; the GGUF and Step 2 Tesseract runs record only the repository commit
-(`git_sha`). Sensitivity runs also record the hash of the wrapper or script that made them in `diag_meta.json`. The
-byte-identical as-run copies, the per-item outputs and every score file are in the `benchmarks-2026-12-18`
-release asset.
+replaced by `<EVAL_ROOT>` / `<REPO>`). [`MANIFEST.md`](MANIFEST.md) lists the SHA-256 of each file as it ran
+and of the published copy. Runs of `run_nuqta_gpu.py`, `run_qari_gpu.py`, `run_gemini.py` and
+`run_tahweel.py` record that as-run hash as `runner_sha256` in their output rows and `run_config.json`, and
+the Gate 3 `run_tesseract.py` runs record it in `run_config.json` only; the GGUF and Step 2 Tesseract runs
+record only the repository commit (`git_sha`). Sensitivity runs also record the hash of the wrapper or
+script that made them in `diag_meta.json`. The byte-identical as-run copies, the per-item outputs and every
+score file are in the `benchmarks-2026-12-18` release asset.
 
 Two groups of early runs used earlier script versions that are not included:
 
@@ -39,6 +39,10 @@ Two groups of early runs used earlier script versions that are not included:
 ## Running
 
 [`eval/REPRODUCE.md`](../REPRODUCE.md) walks through every step, from setup to a re-run of each system.
+
+Each runner resumes from whatever its `--out` folder already holds. The Nuqta, Qari, Gemini and Tahweel runners
+refuse a folder whose recorded settings differ; the Tesseract and GGUF runners do not check, so give every run a
+new, empty folder.
 
 The GPU and CPU runners expect `WARAQA_EVAL_ROOT` to point at a working directory containing `tools/` (these
 files), `waraqa/` (a checkout of this repository at the benchmarked commit), `hf_cache/` (used as `HF_HOME`)

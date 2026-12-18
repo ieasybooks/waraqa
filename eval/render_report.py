@@ -360,9 +360,11 @@ def render_benchmarks_markdown(
 
     lines.extend(
         [
-            "All numbers below are generated automatically by `eval/score_suite.py` using vendored, unchanged",
-            "KITAB-Bench (`eval/vendor/kitab_official.py`) and Misraj-DocOCR / Baseer (`eval/vendor/nuqta_score.py`)",
-            "scorers against pinned Hugging Face revisions in `eval/datasets.lock.json`.",
+            "All numbers below are generated automatically by `eval/score_suite.py` against pinned Hugging Face",
+            "revisions in `eval/datasets.lock.json`, using two vendored, unchanged scorers: KITAB-Bench's official",
+            "scorer (`eval/vendor/kitab_official.py`) and Nuqta's implementation of the Misraj-DocOCR / Baseer",
+            "metrics (`eval/vendor/nuqta_score.py`; Misraj published no scoring code). Plain exact-letter CER is an",
+            "extra metric this harness adds.",
             *(
                 [
                     "",
@@ -393,8 +395,8 @@ def render_benchmarks_markdown(
             "  2026-12-16; see `eval/datasets.lock.json`), isolated 1 page per call. Output format follows track",
             "  recipe (`plain_text(include_headers=True)` on KITAB; verbatim shipped `export.markdown` on Misraj /",
             "  KITAB-PDF), symmetric with `nuqta-ocr/benchmarks/run.py`. Under the frozen router, 1/400 Misraj",
-            "  items (`train-00000-of-00002:198`, 1600×531, aspect 3.01) routes to the line branch; fixed-mode and",
-            "  header/table serialization ablations appear in the Appendix.",
+            "  items (`train-00000-of-00002:198`, 1600×531, aspect 3.01) routes to the line branch; fixed-mode runs",
+            "  appear in the Appendix.",
             "",
         ]
     )
@@ -996,7 +998,7 @@ def render_pareto_svg(
     banner_h = 32 if draft_banner else 0
     h = 480 + banner_h
     p_lbl = f"Printed Arabic (KITAB 5 sets, n = {n_printed:,})" if n_printed else "Printed Arabic (KITAB 5 sets)"
-    a_lbl = f"All-13 Official KITAB-Bench Macro (n = {n_all13:,})" if n_all13 else "All-13 Official KITAB-Bench Macro"
+    a_lbl = f"All-13 KITAB-Bench mean CER (n = {n_all13:,})" if n_all13 else "All-13 KITAB-Bench mean CER"
     panels = [
         (p_lbl, points_printed, cloud_refs_printed, 70, 520, y_caps[0]),
         (a_lbl, points_all13, cloud_refs_all13, 600, 1050, y_caps[1]),

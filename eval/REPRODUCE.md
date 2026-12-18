@@ -2,7 +2,7 @@
 
 This guide re-scores the published outputs, rebuilds [BENCHMARKS.md](../BENCHMARKS.md), and re-runs each system.
 Every dataset and model it uses is public on Hugging Face and needs no sign-in. The commands assume Linux x86-64,
-[uv](https://docs.astral.sh/uv/) and the `gh` CLI.
+[uv](https://docs.astral.sh/uv/), the `gh` CLI and `jq`; re-running Tesseract also needs Docker.
 
 | Part | Needs | Same result as published? |
 |---|---|---|
@@ -95,9 +95,10 @@ uv venv --python 3.12
 uv pip install -e ".[dev,data,bench]" -c ../waraqa/eval/env/cpu.txt
 .venv/bin/python eval/run_waraqa.py --sets all --out runs/eval_v1/waraqa_v1_fp16
 .venv/bin/python eval/run_waraqa.py --sets kitab_printed mixed turath --variant int8 --out runs/eval_v1/waraqa_v1_int8
-for mode in page line-split line-nosplit; do
-  .venv/bin/python eval/run_waraqa.py --sets kitab_printed mixed turath --force-mode $mode \
-    --out runs/eval_v1/waraqa_v1_fixed_${mode//-/_}
+.venv/bin/python eval/run_waraqa.py --sets kitab_printed mixed turath --force-mode page \
+  --out runs/eval_v1/waraqa_v1_fixed_page
+for mode in line-split line-nosplit; do
+  .venv/bin/python eval/run_waraqa.py --sets kitab_printed --force-mode $mode --out runs/eval_v1/waraqa_v1_fixed_${mode//-/_}
 done
 ```
 
@@ -122,8 +123,10 @@ EOF
 ## 6. Re-run the other systems
 
 [`eval/competitors/`](competitors/) holds the scripts that ran each system, and
-[`eval/competitors/README.md`](competitors/README.md) explains them. Run the commands below from the folder that
-holds both checkouts (`waraqa` and `waraqa-03920c5`). The GPU and local CPU runners read from one working folder:
+[`eval/competitors/README.md`](competitors/README.md) explains them. Each runner resumes from whatever its `--out`
+folder already holds, and the Tesseract and GGUF runners do not check that folder's settings, so give every run a
+new, empty folder. Run the commands below from the folder that holds both checkouts (`waraqa` and
+`waraqa-03920c5`). The GPU and local CPU runners read from one working folder:
 
 ```bash
 export WARAQA_EVAL_ROOT=$PWD/eval_root HF_HOME=$PWD/eval_root/hf_cache
@@ -134,9 +137,20 @@ cp waraqa/runs/eval_v1/gpu_weights_sha256.json $WARAQA_EVAL_ROOT/tools/
 T=$WARAQA_EVAL_ROOT/tools O=$WARAQA_EVAL_ROOT/runs CPY=$PWD/waraqa-03920c5/.venv/bin/python
 ```
 
+**Nuqta and Qari** (GPU). Install the GPU environment:
+
+```bash
+uv venv --python 3.12 $WARAQA_EVAL_ROOT/venv_gpu
+VIRTUAL_ENV=$WARAQA_EVAL_ROOT/venv_gpu uv pip install -r waraqa/eval/env/gpu.txt \
+  --index-strategy unsafe-best-match --extra-index-url https://download.pytorch.org/whl/cu126
+VIRTUAL_ENV=$WARAQA_EVAL_ROOT/venv_gpu uv pip install --no-deps -e $WARAQA_EVAL_ROOT/waraqa
+PY=$WARAQA_EVAL_ROOT/venv_gpu/bin/python
+```
+
 The runners refuse to download anything while they run (`HF_HUB_OFFLINE=1`), so fill the cache first. Running
 `$CPY waraqa-03920c5/eval/run_waraqa.py --sets all --limit 1 --out $O/cache_fill` with this `HF_HOME` caches
-every dataset. Then download the models at their pinned revisions:
+every dataset. Then download the models at their pinned revisions, and the six Hub kernels the GPU runs loaded at
+the commits recorded as `hub_kernels_resolved` in each GPU `run_config.json`:
 
 ```bash
 HF=waraqa/.venv/bin/hf
@@ -145,23 +159,38 @@ $HF download SalahALHaismawi/Nuqta-Arabic-OCR-4B --revision fc8aea831e4280bbe6bd
 $HF download NAMAA-Space/Qari-OCR-0.4.0-VL-4B-Instruct --revision aa65b4a46336c6cc608e7da5a015f8e71472a68b
 $HF download unsloth/Qwen3-VL-4B-Instruct --revision 252d592b59b0233b226875a44ac135cfa1d3f755
 $HF download SalahALHaismawi/Nuqta-Arabic-OCR-0.8B-GGUF --revision 65f1372ac46f891145b453606af0659fd87e5913
+$PY - waraqa/runs/eval_v1/nuqta_4b_recommended/run_config.json <<'PIN'
+import json, os, pathlib, sys
+from kernels import install_kernel
+pins = json.load(open(sys.argv[1]))["hub_kernels_resolved"]
+hub = pathlib.Path(os.environ["HF_HOME"]) / "hub"
+for cache_name, refs in pins.items():
+    repo_id = cache_name.removeprefix("kernels--").replace("--", "/", 1)
+    for ref, commit in refs.items():  # e.g. branch "v2" -> the commit it pointed to during the runs
+        install_kernel(repo_id, revision=commit)
+        (hub / cache_name / "refs").mkdir(parents=True, exist_ok=True)
+        (hub / cache_name / "refs" / ref).write_text(commit)
+PIN
 export HF_HUB_OFFLINE=1
 ```
 
-**Nuqta and Qari** (GPU). Install the GPU environment, then run each model on the sets it covered:
+Then run each model on the sets it covered:
 
 ```bash
-uv venv --python 3.12 $WARAQA_EVAL_ROOT/venv_gpu
-VIRTUAL_ENV=$WARAQA_EVAL_ROOT/venv_gpu uv pip install -r waraqa/eval/env/gpu.txt \
-  --index-strategy unsafe-best-match --extra-index-url https://download.pytorch.org/whl/cu126
-VIRTUAL_ENV=$WARAQA_EVAL_ROOT/venv_gpu uv pip install --no-deps -e $WARAQA_EVAL_ROOT/waraqa
-PY=$WARAQA_EVAL_ROOT/venv_gpu/bin/python
 $PY $T/run_nuqta_gpu.py --model nuqta-4b --variant recommended --sets all --out $O/nuqta_4b_recommended
 $PY $T/run_nuqta_gpu.py --model nuqta-0.8b --variant recommended --sets all --out $O/nuqta_08b_recommended
 $PY $T/run_nuqta_gpu.py --model nuqta-4b --variant as-given --sets kitab_printed mixed turath --out $O/nuqta_4b_as_given
 $PY $T/run_nuqta_gpu.py --model nuqta-0.8b --variant as-given --sets kitab_printed mixed turath \
   --out $O/nuqta_08b_as_given
 $PY $T/run_qari_gpu.py --sets kitab_printed mixed turath --out $O/qari_040
+```
+
+Each run records the kernels it found as `hub_kernels_resolved` in its `run_config.json`. Check that they match
+the published run:
+
+```bash
+diff <(jq -S .hub_kernels_resolved $O/qari_040/run_config.json) \
+  <(jq -S .hub_kernels_resolved waraqa/runs/eval_v1/qari_040/run_config.json) && echo "same kernels"
 ```
 
 **Tesseract** (Docker). [`tesseract.Dockerfile`](competitors/tesseract.Dockerfile) rebuilds the image the runs
@@ -176,7 +205,7 @@ echo "ab9d157d8e38ca00e7e39c7d5363a5239e053f5b0dbdb3167dde9d8124335896  $WARAQA_
   | sha256sum -c
 $CPY $T/run_tesseract.py --sets kitab_printed mixed turath --out $O/tesseract_5_router
 $CPY $T/run_tesseract.py --mode psm6 --sets kitab_printed mixed turath --out $O/tesseract_5_fixed_psm6
-$CPY $T/run_tesseract.py --mode psm7 --sets kitab_printed mixed turath --out $O/tesseract_5_fixed_psm7
+$CPY $T/run_tesseract.py --mode psm7 --sets kitab_synthesizear kitab_patsocr kitab_isippt --out $O/tesseract_5_fixed_psm7
 $CPY $T/run_tesseract.py --enlarge-24mp --sets kitab_printed mixed turath --out $O/tesseract_5_enlarged_24mp_router
 $CPY $T/run_tesseract.py --enlarge-24mp --mode psm6 --sets kitab_printed mixed turath \
   --out $O/tesseract_5_enlarged_24mp_psm6
@@ -184,20 +213,23 @@ $CPY $T/run_tesseract.py --enlarge-24mp --mode psm6 --sets kitab_printed mixed t
 
 **Nuqta-0.8B-GGUF** (CPU timing on 100 pages). Unpack the Ubuntu x64 CPU build of
 [llama.cpp `b13382`](https://github.com/ggml-org/llama.cpp/releases/tag/b13382) into
-`$WARAQA_EVAL_ROOT/tools/llama_b13382/llama-b13382/`, then run
-`$CPY $T/run_nuqta_gguf_cpu.py --variant recommended --out $O/nuqta_08b_gguf_cpu_recommended` (and
-`--variant as-given`).
+`$WARAQA_EVAL_ROOT/tools/llama_b13382/llama-b13382/`, then run each variant into its own folder:
 
-**Gemini 3.8 Flash and Tahweel** run from the main checkout and need your own credentials. Put
-`GEMINI_API_KEY=...` in a private file. Tahweel uses the
+```bash
+$CPY $T/run_nuqta_gguf_cpu.py --variant recommended --out $O/nuqta_08b_gguf_cpu_recommended
+$CPY $T/run_nuqta_gguf_cpu.py --variant as-given --out $O/nuqta_08b_gguf_cpu_as_given
+```
+
+**Gemini 3.8 Flash and Tahweel** run from the main checkout and need your own credentials. The key file holds
+only the Gemini API key. Tahweel uses the
 [`tahweel-rs` v0.2.0](https://github.com/ieasybooks/tahweel-rs/releases/tag/v0.2.0) Linux x86-64 binary unpacked
 into `runs/eval_v1/tools_tahweel_v020/`, and signs in to Google Drive on first use:
 
 ```bash
 cd waraqa
 .venv/bin/python eval/competitors/run_gemini.py --sets kitab_printed mixed turath \
-  --api-key-file /path/to/private_key_file --out runs/eval_v1/gemini_3_8_flash
-.venv/bin/python eval/competitors/run_tahweel.py --sets kitab_printed mixed turath --out runs/eval_v1/tahweel
+  --api-key-file /path/to/private_key_file --out $O/gemini_3_8_flash
+.venv/bin/python eval/competitors/run_tahweel.py --sets kitab_printed mixed turath --out $O/tahweel
 ```
 
 Score a new run with the step 3 command, giving its folder in place of the published one.

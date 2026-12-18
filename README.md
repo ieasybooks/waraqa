@@ -89,7 +89,8 @@ for page in result.pages:
 Waraqa was benchmarked on the **full** public sets — all 13 KITAB-Bench OCR sets (3,760 items), all 400
 Misraj-DocOCR pages and all 62 reviewed KITAB-PDF pages — plus a 50-page classical-book case study
 (Al-Ghayah-50), against Nuqta-0.8B and Nuqta-4B, Qari-0.4.0, Gemini 3.8 Flash, Tahweel and Tesseract 5, using the
-unchanged upstream KITAB-Bench and Baseer scorers. Full tables, 95% confidence intervals, long-tail diagnostics,
+unchanged upstream scorers: KITAB-Bench's official scorer and Nuqta's implementation of the Misraj-DocOCR (Baseer)
+metrics, since Misraj published no scoring code. Full tables, 95% confidence intervals, long-tail diagnostics,
 the speed method and every deviation from the pre-registered plan are in **[BENCHMARKS.md](BENCHMARKS.md)**;
 training-data overlap screens for Waraqa, Nuqta and Qari are in **[CONTAMINATION.md](CONTAMINATION.md)** (no
 screen is possible for Gemini, Tahweel or Tesseract). The competitor runners are in
@@ -123,7 +124,7 @@ SynthesizeAr and 4.28% vs 3.56% on ISI-PPT.
 | Tesseract 5 (CPU) | 12.6 MB | 16.74% | — | 25.82% | 24.61% | 6.90% | 0.40 s |
 
 <sub>CER, lower is better. **Bold** marks a statistically significant winner after Holm correction across all
-seven systems; no column above has one. **Plain CER** flattens tables to text for every engine,
+seven systems; no column above has one. **Plain CER**, a metric this harness adds, flattens tables to text for every engine,
 because Qari, Tahweel and Tesseract output no table markup (table-structure scores are in BENCHMARKS.md).
 KITAB All-13 is shown only for systems run on all 13 sets. **Long outputs:** every output is scored in full. With
 the optional clip rule in Nuqta's scorer, marked not official there (each output cut at twice the reference length + 20
@@ -191,7 +192,7 @@ Waraqa v1 is specialized for **printed Arabic books**. It is currently weaker on
 <summary>Reproduce data preparation, training, quantization &amp; evaluation</summary>
 
 ```bash
-uv pip install -e ".[dev,data,train]"
+uv pip install -e ".[dev,data,train,bench]"
 
 # 1. Fonts & Arabic text corpus
 python data/fetch_fonts.py --out data/fonts --core-only
