@@ -1,0 +1,9 @@
+# CPU comparison environment on Python 3.12
+numpy==2.5.5
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
+pillow==13.0.0
+pypdfium2==5.15.2
+fonttools==4.69.1
+pikepdf==10.18.4
+pyclipper==1.4.0

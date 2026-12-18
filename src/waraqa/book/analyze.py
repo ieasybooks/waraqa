@@ -10,23 +10,26 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
 from PIL import Image
 
 from ..alphabet import ARABIC_WORD_RE, strip_diacritics
-from ..ocr import Waraqa, flatten_alpha, to_luma_image
-from . import rules
+from ..ocr import Recognition, Waraqa, flatten_alpha, to_luma_image
+from . import decimals, rules
 from .couplets import CoupletModel
 from .english import EnglishReader, looks_english, maybe_english
 from .footnotes import apply_separator_rule
 from .geometry import Box, area, contains_center, iou, line_height
 from .layout_detector import LayoutDetector, Region
+from .line_crop import line_crop
 from .page import Asset, Line, Page, Source
 from .roles import Role
-from .tables import TableModel, grid_table, table_cells
+from .table_marks import local_marks, read_dashes
+from .table_structure import reconcile_cells
+from .tables import TableMark, TableModel, grid_table, table_cells
 from .text_lines import TextLineDetector
 
 ASSET_LABELS = {"picture", "table", "formula", "ornament"}
@@ -96,6 +99,7 @@ class Detections:
     visuals: list[str]
     english: set[int]
     regions: list[Region]
+    marks: dict[int, TableMark] = field(default_factory=dict)  # keyed by page line index
 
 
 def analyze_page(models: Models, name: str, image: Image.Image, source: Source | None = None) -> AnalyzedPage:
@@ -153,13 +157,48 @@ def _auto_orient(models: Models, gray: Image.Image) -> tuple[Image.Image, list[B
     return best_gray, best_boxes, best_angle
 
 
+def _filtered_regions(det: Detections, gray: np.ndarray) -> tuple[list[Region], set[int]]:
+    height, width = gray.shape
+    texty = _text_pictures(det.regions, det.boxes, det.texts)
+    tabular = (
+        _tables_seen_as_pictures(det.regions, det.boxes, det.texts)
+        | _covered_by_text(det.regions, det.boxes, det.texts, gray)
+        | _prose_seen_as_tables(det.regions, det.boxes)
+    )
+    regions = [
+        r
+        for r in det.regions
+        if not (id(r) in texty and area(r.box) >= WHOLE_PAGE * width * height) and id(r) not in tabular
+    ]
+    return regions, texty
+
+
+def _asset_regions(regions: list[Region]) -> list[Region]:
+    kept: list[Region] = []
+    for r in sorted(
+        (r for r in regions if r.label in ASSET_LABELS and r.score >= ASSET_MIN_SCORE), key=lambda r: -r.score
+    ):
+        if not any(iou(k.box, r.box) > 0.6 for k in kept):
+            kept.append(r)
+    return sorted(kept, key=lambda r: r.box[1])
+
+
+def _asset_box(region: Region) -> Box:
+    x0, y0, x1, y1 = region.box
+    return int(x0), int(y0), int(x1), int(y1)
+
+
 def detect(models: Models, gray: Image.Image, boxes: list[Box] | None = None) -> Detections:
     pixels = np.asarray(gray)
     if boxes is None:
         boxes = models.lines.detect(pixels)
     regions = models.layout.detect(gray.convert("RGB"))
-    texts, visuals, english = _read(models, pixels, boxes)
-    return Detections(boxes, texts, visuals, english, regions)
+    crops = [line_crop(pixels, b, neighbors=boxes) for b in boxes]
+    reads = models.reader.recognize(crops, crop=False, split=False) if crops else []
+    det = _read(models, boxes, regions, crops, reads)
+    if not any(r.label == "table" and r.score >= ASSET_MIN_SCORE for r in regions):
+        return det
+    return _table_readings(models.reader, pixels, det, crops, reads)
 
 
 def build_page(
@@ -171,18 +210,9 @@ def build_page(
     tables: TableModel | None = None,
 ) -> AnalyzedPage:
     width, height = gray.size
-    texty = _text_pictures(det.regions, det.boxes, det.texts)
-    tabular = (
-        _tables_seen_as_pictures(det.regions, det.boxes, det.texts)
-        | _covered_by_text(det.regions, det.boxes, det.texts, np.asarray(gray))
-        | _prose_seen_as_tables(det.regions, det.boxes)
-    )
-    regions = [
-        r
-        for r in det.regions
-        if not (id(r) in texty and area(r.box) >= WHOLE_PAGE * width * height) and id(r) not in tabular
-    ]
-    layout = structure(det.boxes, det.texts, regions, np.asarray(gray), couplets)
+    pixels = np.asarray(gray)
+    regions, texty = _filtered_regions(det, pixels)
+    layout = structure(det.boxes, det.texts, regions, pixels, couplets)
     roles = _page_numbers(layout.roles, det.texts)
     lines = [
         Line(
@@ -195,7 +225,7 @@ def build_page(
         )
         for i, (b, t, v, r) in enumerate(zip(det.boxes, det.texts, det.visuals, roles))
     ]
-    assets, crops = _assets(name, gray, regions, det.boxes, det.texts, texty, tables)
+    assets, crops = _assets(name, gray, regions, det.boxes, det.texts, texty, tables, det.marks)
     # Every line suppressed as TABLE or FIGURE_TEXT must belong to a retained asset.
     asset_boxes = {
         Role.TABLE: [a.box for a in assets if a.label == "table"],
@@ -310,47 +340,9 @@ def _couplets(
     return [] if rules.is_verse(pairs, texts) is False else pairs
 
 
-def line_crop(gray: np.ndarray, b: Box, neighbors: list[Box] | None = None) -> np.ndarray:
-    """Line crop with training-matched margins, clamped vertically against overlapping neighbor lines."""
-    height, width = gray.shape
-    x0, y0, x1, y1 = b
-    h = max(4.0, y1 - y0)
-
-    top_limit, bot_limit = 0.0, float(height)
-    if neighbors:
-        cy_b = 0.5 * (y0 + y1)
-        for nb in neighbors:
-            if nb == b or min(x1, nb[2]) - max(x0, nb[0]) <= 0:
-                continue
-            cy_n = 0.5 * (nb[1] + nb[3])
-            if cy_n < cy_b:
-                top_limit = max(top_limit, min(0.5 * (nb[3] + y0), y0 + 0.12 * h))
-            elif cy_n > cy_b:
-                bot_limit = min(bot_limit, max(0.5 * (y1 + nb[1]), y1 - 0.12 * h))
-
-    sx0, sx1 = max(0, round(x0 - 0.25 * h)), min(width, round(x1 + 0.25 * h))
-    sy0, sy1 = max(0, round(max(top_limit, y0 - 0.14 * h))), min(height, round(min(bot_limit, y1 + 0.14 * h)))
-    if sy1 <= sy0:
-        sy0, sy1 = max(0, round(y0)), min(height, round(y1))
-    if sx1 <= sx0:
-        sx0, sx1 = max(0, round(x0)), min(width, round(x1))
-    crop = gray[sy0:sy1, sx0:sx1]
-    if not crop.size:
-        return crop
-
-    pad_t = max(0, sy0 - round(y0 - 0.18 * h))
-    pad_b = max(0, round(y1 + 0.18 * h) - sy1)
-    pad_l = max(0, sx0 - round(x0 - 0.35 * h))
-    pad_r = max(0, round(x1 + 0.35 * h) - sx1)
-    if pad_t or pad_b or pad_l or pad_r:
-        paper = int(np.percentile(crop, 90))
-        crop = cv2.copyMakeBorder(crop, pad_t, pad_b, pad_l, pad_r, cv2.BORDER_CONSTANT, value=paper)
-    return crop
-
-
-def _read(models: Models, gray: np.ndarray, boxes: list[Box]) -> tuple[list[str], list[str], set[int]]:
-    crops = [line_crop(gray, b, neighbors=boxes) for b in boxes]
-    reads = models.reader.recognize(crops, crop=False, split=False) if crops else []
+def _read(
+    models: Models, boxes: list[Box], regions: list[Region], crops: list[np.ndarray], reads: list[Recognition]
+) -> Detections:
     texts = [r.text for r in reads]
     visuals = [r.visual for r in reads]
     english: set[int] = set()
@@ -367,7 +359,49 @@ def _read(models: Models, gray: np.ndarray, boxes: list[Box]) -> tuple[list[str]
                 elif looks_english(text) and confidence >= max(0.78, r.confidence + 0.15):
                     texts[i] = visuals[i] = text
                     english.add(i)
-    return texts, visuals, english
+    return Detections(boxes, texts, visuals, english, regions)
+
+
+def _table_readings(
+    reader: Waraqa,
+    gray: np.ndarray,
+    det: Detections,
+    crops: list[np.ndarray],
+    reads: list[Recognition],
+) -> Detections:
+    kept, texty = _filtered_regions(det, gray)
+    tables = [_asset_box(r) for r in _asset_regions(kept) if r.label == "table"]
+    if not tables:
+        return det
+    indices = []
+    for i, b in enumerate(det.boxes):
+        if i in det.english or _hint(b, kept) != Role.TABLE:
+            continue
+        owners = [t for t in tables if contains_center(t, b)]
+        if len(owners) == 1 and contains_center(owners[0], tuple(map(round, b))):
+            indices.append(i)
+    attempts = decimals.decisions(reader, [crops[i] for i in indices], [reads[i] for i in indices])
+    replacements = {i: d.reading for i, d in zip(indices, attempts, strict=True) if d.reading}
+    # Use the original readings so a decimal retry cannot supply evidence for a dash.
+    additions = [
+        (mark, r)
+        for mark, r in read_dashes(reader, gray, tables, det.boxes, det.texts)
+        if _hint(mark.box, kept) == Role.TABLE
+    ]
+    if not replacements and not additions:
+        return det
+    updated = Detections(
+        det.boxes + [mark.box for mark, _ in additions],
+        det.texts + [r.text for _, r in additions],
+        det.visuals + [r.visual for _, r in additions],
+        det.english,
+        det.regions,
+        marks={i: mark for i, (mark, _) in enumerate(additions, len(det.boxes))},
+    )
+    for i, r in replacements.items():
+        updated.texts[i], updated.visuals[i] = r.text, r.visual
+    # Text coverage and prose filters can change after recognition.
+    return updated if _filtered_regions(updated, gray) == (kept, texty) else det
 
 
 def _hint(box: Box, regions: list[Region]) -> Role:
@@ -503,33 +537,36 @@ def _assets(
     texts: list[str],
     texty: frozenset[int] | set[int] = frozenset(),
     table_model: TableModel | None = None,
+    marks: dict[int, TableMark] | None = None,
 ):
     width, height = gray.size
     stem = _safe_asset_stem(name)
-    kept: list[Region] = []
-    for r in sorted(
-        (r for r in regions if r.label in ASSET_LABELS and r.score >= ASSET_MIN_SCORE), key=lambda r: -r.score
-    ):
-        if not any(iou(k.box, r.box) > 0.6 for k in kept):
-            kept.append(r)
     assets: list[Asset] = []
     crops: dict[str, Image.Image] = {}
-    for r in sorted(kept, key=lambda r: r.box[1]):
-        x0, y0, x1, y1 = (int(v) for v in r.box)
+    pixels = None
+    for r in _asset_regions(regions):
+        x0, y0, x1, y1 = _asset_box(r)
         file = f"{stem}_{len(assets):02d}_{r.label}.png"
         crops[file] = gray.crop(asset_crop_box((x0, y0, x1, y1), (width, height)))
         asset = Asset(label=r.label, box=(x0, y0, x1, y1), file=file, score=round(r.score, 3), text=id(r) in texty)
         if r.label == "table":
             inside = [i for i, b in enumerate(boxes) if contains_center(asset.box, b)]
+            line_boxes = [boxes[i] for i in inside]
+            line_texts = [texts[i] for i in inside]
             found = None
             if table_model is not None:
-                cells = table_model.cells(np.asarray(gray), asset.box)
-                found = grid_table(cells, [boxes[i] for i in inside], [texts[i] for i in inside])
+                if pixels is None:
+                    pixels = np.asarray(gray)
+                cells = table_model.cells(pixels, asset.box)
+                active = [b for b, t in zip(line_boxes, line_texts) if t.strip()]
+                cells = reconcile_cells(cells, pixels, asset.box, active)
+                found = grid_table(cells, line_boxes, line_texts, gray=pixels, table_box=asset.box, table_id=file)
             if found is not None:
                 asset.cells = found.rows
                 asset.spans = [[list(s) for s in row] for row in found.spans]
             else:
-                asset.cells = table_cells([boxes[i] for i in inside], [texts[i] for i in inside])
+                recovered = local_marks(marks, inside) if marks else None
+                asset.cells = table_cells(line_boxes, line_texts, marks=recovered)
         assets.append(asset)
     return assets, crops
 

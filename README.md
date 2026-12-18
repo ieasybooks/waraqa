@@ -174,6 +174,8 @@ Waraqa v1 is specialized for **printed Arabic books**. It is currently weaker on
 
 ---
 
+[Run the synthetic Arabic table benchmark](eval/tables/README.md) to measure table structure, line placement, reading order, recognition and export independently.
+
 ## Architecture & Reproducibility
 
 <details>

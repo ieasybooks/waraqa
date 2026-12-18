@@ -13,6 +13,8 @@ import sys
 import tempfile
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 
 import pikepdf
@@ -861,6 +863,180 @@ def _next_font_key(used: set[str], prefix: str) -> str:
     return key
 
 
+# Advances are in thousandths of an em. A positive mark width keeps PDFKit
+# from dropping the next glyph at the same position.
+_BASE_ADVANCE = 500
+_MARK_ADVANCE = 140
+_SPACE_ADVANCE = 330
+_MARKED_SPACE_ADVANCE = 160
+
+
+@dataclass(slots=True)
+class _Cluster:
+    text: str
+    marks: str
+    width: int
+    padding: int = 0
+    mark_advance: int = _MARK_ADVANCE
+
+    @property
+    def rewind(self) -> int:
+        return self.mark_advance * len(self.marks)
+
+    @property
+    def advance(self) -> int:
+        return self.width + self.padding + self.rewind
+
+
+def _line_geometry(box: list[float]) -> tuple[float, float, float]:
+    x0, y0, x1, y1 = box
+    height = y1 - y0
+    return max(1.0, x1 - x0), max(1.0, height * 0.85), y1 - 0.15 * height
+
+
+def _arabic_run(text: str) -> bool:
+    return any(unicodedata.bidirectional(c) in ("AL", "AN") for c in text) and not any(
+        ord(c) > 0xFFFF or unicodedata.category(c) == "Cf" or unicodedata.bidirectional(c) in ("L", "EN") for c in text
+    )
+
+
+def _marked_clusters(text: str) -> list[_Cluster] | None:
+    """Plan placement in visual order, where a mark appears before its logical base.
+
+    A cluster reserves room for marks of the letter to its right on the page.
+    """
+    # Reserve up to one CID per character. A single Identity-H string can
+    # hold at most 32,767 two-byte codes.
+    if len(text) > 32767 or not any(
+        unicodedata.category(c) == "Mn" and unicodedata.name(c, "").startswith("ARABIC ") for c in text
+    ):
+        return None
+    # Poppler can join a hyphen to the next word across repeated spaces.
+    # Longer gaps can also cost PDFKit a mark on compressed lines.
+    if "  -" in text or "-  " in text or "   " in text:
+        return None
+    clusters = []
+    i = 0
+    while i < len(text):
+        # A separate minus can reverse a heading in MuPDF.
+        if text.startswith(" -", i):
+            base = " -"
+        elif unicodedata.category(text[i]) == "Mn":
+            base = ""
+        else:
+            base = text[i]
+        i += len(base)
+        start = i
+        while i < len(text) and unicodedata.category(text[i]) == "Mn":
+            i += 1
+        marks = text[start:i]
+        if len(marks) > 7:
+            return None
+        width = _BASE_ADVANCE * len(base)
+        if not clusters and marks and base in ("", " "):
+            # At the left edge PDF.js moves bare marks to the previous
+            # line. Reuse a trailing space if present. Inside the line
+            # Foxit needs separate glyphs for spaces and final marks.
+            clusters.append(_Cluster(" " + marks, "", width + _MARK_ADVANCE * len(marks)))
+            continue
+        if base == " " and not marks:
+            # Prefer a symmetric separator for readers that reverse whole
+            # glyphs. A mark needs its own space or MuPDF selects the
+            # hyphen with the word. Each consecutive hyphen needs one too.
+            if clusters and clusters[-1].text == " -" and not clusters[-1].marks:
+                clusters[-1].text += " "
+                clusters[-1].width += _SPACE_ADVANCE
+                continue
+            width = _SPACE_ADVANCE
+        clusters.append(_Cluster(base, marks, width))
+    return clusters
+
+
+def _fit_marked_clusters(clusters: list[_Cluster], stretch: float) -> bool:
+    # PDFKit loses marks after wide spaces. Move part of the space into
+    # the preceding advance, keeping its outline and the mark origins fixed.
+    # Poppler still needs a gap of just over 0.03 em on compressed lines.
+    space = max(_MARKED_SPACE_ADVANCE, math.ceil(32 / stretch))
+    transfer = max(0, _BASE_ADVANCE - space)
+    for i, c in enumerate(clusters):
+        if not c.marks:
+            continue
+        if c.text == " " and i and not clusters[i - 1].marks:
+            clusters[i - 1].padding = transfer
+            c.width -= transfer
+
+        # A half-em overlap split words in Poppler. At word boundaries
+        # shorten the marks and return the excess to the space. MuPDF
+        # ignores mark advances, so leaving a gap breaks its highlights.
+        if c.text == " ":
+            step = min(_MARK_ADVANCE, int(499 / (stretch * len(c.marks))))
+            if not step:
+                return False
+            c.width += (_MARK_ADVANCE - step) * len(c.marks)
+            c.mark_advance = step
+        elif c.rewind * stretch >= 500:
+            return False
+    return True
+
+
+def _upright_marked_ops(
+    box: list[float],
+    text: str,
+    visible_box: list[float],
+    get_font: Callable[[int], tuple[str, _VarWidthFontBuilder]],
+) -> str | None:
+    clusters = _marked_clusters(text)
+    if not clusters:
+        return None
+    span, size, baseline = _line_geometry(box)
+    total = sum(c.advance for c in clusters)
+    unit = span / total
+    stretch = 1000 * unit / size
+    if not _fit_marked_clusters(clusters, stretch):
+        return None
+
+    font_key, font = get_font(len(text))
+    x, y = _view_to_user_point(box[0], baseline, visible_box, 0)
+    ops = [f"/{font_key} {size:.3f} Tf"]
+    after_marked_space = False
+    last_scale = None
+    origin = 0
+    offset = 0
+    codes = []
+    for i, c in enumerate(clusters):
+        codes.append(f"{font.add(c.text, c.width, c.advance):04X}")
+        offset += c.advance
+        if c.marks:
+            codes.append(f"> {c.rewind} <")
+            # Overlap the two 2-unit insets so PDFium keeps sparse text
+            # horizontal. Distinct outlines within a stack prevent PDFKit
+            # from dropping a mark as a duplicate. Advances stay unchanged.
+            for index, mark in enumerate(c.marks):
+                codes.append(f"{font.add(mark, c.mark_advance + 6 + index, c.mark_advance):04X}")
+        next_space = i + 1 < len(clusters) and clusters[i + 1].text == " "
+        if not c.marks and offset < total and not (after_marked_space and next_space):
+            continue
+
+        # PDF.js infers a space at 0.102 em. Keep ordinary spaces just
+        # above it (330 × 32%), but the skipped space and marks below it
+        # (at most (500 + 7 × 140) × 5%). Compensate in Tm so the physical
+        # positions and selection widths stay unchanged.
+        scale = 5 if after_marked_space else 32
+        if scale != last_scale:
+            ops.append(f"{scale} Tz")
+            last_scale = scale
+        matrix_x = 100 * stretch / scale
+        ops.append(f"{matrix_x:.6f} 0 0 1 {x + unit * origin:.4f} {y:.4f} Tm [<{''.join(codes)}>] TJ")
+        codes.clear()
+        origin = offset
+
+        # Two actual spaces clear PDF.js's pending word break. Keep
+        # their full gap so the reader can still separate the words.
+        repeated = i > 0 and clusters[i - 1].text == " " and not clusters[i - 1].marks
+        after_marked_space = c.text == " " and bool(c.marks) and not repeated and not next_space
+    return " ".join(ops)
+
+
 def _add_text_layer(
     pdf: pikepdf.Pdf,
     page: pikepdf.Page,
@@ -881,11 +1057,15 @@ def _add_text_layer(
         ]
     ] = (),
 ):
-    need_glyphless = bool(runs) or any(len(item) < 4 or not item[3] or len(item[3]) < 2 for item in prefix_runs)
-    font_key = FONT_KEY
-    if need_glyphless:
-        font = font or _glyphless_font(pdf)
-        font_key = _allocate_font_key(page, font)
+    font_key = None
+
+    def _plain_font() -> str:
+        nonlocal font, font_key
+        if font_key is None:
+            font = font or _glyphless_font(pdf)
+            font_key = _allocate_font_key(page, font)
+        return font_key
+
     used_keys = _existing_font_keys(page)
     var_builders: list[tuple[str, _VarWidthFontBuilder]] = []
 
@@ -918,13 +1098,35 @@ def _add_text_layer(
                     )
                 )
             else:
-                prefix_parts.append(_run_oriented(box, text, visible_box, basis, font_key=font_key))
+                prefix_parts.append(_run_oriented(box, text, visible_box, basis, font_key=_plain_font()))
         elif len(item) == 3:
             box, text, basis = item
-            prefix_parts.append(_run_oriented(box, text, visible_box, basis, font_key=font_key))
+            prefix_parts.append(_run_oriented(box, text, visible_box, basis, font_key=_plain_font()))
         else:
             box, text = item
-            prefix_parts.append(_run(box, text, visible_box, 0, font_key=font_key, pdf_rotation=0))
+            prefix_parts.append(f"BT 3 Tr {_line_ops(box, text, visible_box, 0, _plain_font(), 0)} ET\n")
+
+    def eligible(run: tuple[list[float], str]) -> bool:
+        # Preserve the existing selection geometry on rotated baselines.
+        return not (rotation or pdf_rotation) and _arabic_run(run[1])
+
+    body = []
+    for rtl, lines in groupby(runs, key=eligible):
+        parts = []
+        marked = False
+        for box, text in lines:
+            ops = _upright_marked_ops(box, text, visible_box, _get_var_builder) if rtl else None
+            if ops is None:
+                ops = _line_ops(box, text, visible_box, rotation, _plain_font(), pdf_rotation)
+            else:
+                marked = True
+            parts.append(ops)
+        # BT resets MuPDF's direction to LTR. Share one text object across
+        # consecutive Arabic lines to keep leading neutrals on the RTL side.
+        if marked:
+            parts = ["\n".join(parts)]
+        body.extend(f"BT 3 Tr {ops} ET\n" for ops in parts)
+
     if var_builders:
         raw_res = page.obj.get(Name.Resources)
         if raw_res is None:
@@ -938,11 +1140,7 @@ def _add_text_layer(
             fonts[Name("/" + vkey)] = vbuilder.build_pdf_font(pdf)
         resources[Name.Font] = fonts
         page.obj[Name.Resources] = resources
-    prefix_body = "".join(prefix_parts)
-    body = "".join(
-        _run(box, text, visible_box, rotation, font_key=font_key, pdf_rotation=pdf_rotation) for box, text in runs
-    )
-    content = (header + prefix_body + body + "Q\n").encode()
+    content = (header + "".join(prefix_parts) + "".join(body) + "Q\n").encode()
     page.contents_add(Stream(pdf, content), prepend=False)
     return font
 
@@ -1858,7 +2056,7 @@ def _run_oriented(
     return f"BT 3 Tr /{font_key} {size:.2f} Tf {stretch:.2f} Tz {tm} Tm <{hex_text}> Tj ET\n"
 
 
-def _run(
+def _line_ops(
     box: list[float],
     text: str,
     visible_box: list[float],
@@ -1866,11 +2064,10 @@ def _run(
     font_key: str = FONT_KEY,
     pdf_rotation: int = 0,
 ) -> str:
-    """Emit a PDF invisible text run mapped through CropBox, PDF /Rotate, and auto-rotation."""
-    x0, y0, x1, y1 = box
-    size = max(1.0, (y1 - y0) * 0.85)
-    stretch = 100.0 * max(1.0, x1 - x0) / (len(text) * 0.5 * size)
-    y_base = y1 - 0.15 * (y1 - y0)
+    """Position and show a fixed-width line inside the caller's text object."""
+    x0 = box[0]
+    span, size, y_base = _line_geometry(box)
+    stretch = 100.0 * span / (len(text) * 0.5 * size)
     vx0, vy0, vx1, vy1 = visible_box
     vw, vh = vx1 - vx0, vy1 - vy0
     view_w, view_h = (vh, vw) if pdf_rotation in (90, 270) else (vw, vh)
@@ -1895,7 +2092,7 @@ def _run(
     if a == 0.0 and d == 0.0:
         a = d = 0.0001
     tm = f"{a:g} {b:g} {c:g} {d:g} {px:.2f} {py:.2f}"
-    return f"BT 3 Tr /{font_key} {size:.2f} Tf {stretch:.2f} Tz {tm} Tm <{hex_text}> Tj ET\n"
+    return f"/{font_key} {size:.2f} Tf {stretch:.2f} Tz {tm} Tm <{hex_text}> Tj"
 
 
 def _ttf_checksum(data: bytes) -> int:
@@ -2161,30 +2358,30 @@ def _build_varwidth_ttf(metrics: Sequence[tuple[int, int] | tuple[int, int, int,
 
 
 class _VarWidthFontBuilder:
-    """Collects per-glyph ``(char, glyf_width, adv_width, y_lo, y_hi)`` entries for an invisible Type 0 CIDFontType2."""
+    """Collects per-glyph ``(text, glyf_width, adv_width, y_lo, y_hi)`` entries for an invisible Type 0 CIDFontType2."""
 
     def __init__(self) -> None:
         self._metric_to_gid: dict[tuple[int, int, int, int], int] = {}
         self._metrics: list[tuple[int, int, int, int]] = []
         self._cid_map: dict[tuple[str, int], int] = {}
-        self._cids: list[tuple[str, int, int]] = []  # (ch, gid, adv_1000)
+        self._cids: list[tuple[str, int, int]] = []  # (text, gid, adv_1000)
 
     def can_fit(self, count: int) -> bool:
         return len(self._cids) + count <= 65534
 
-    def add(self, ch: str, gw_1000: int, adv_1000: int, y_lo_1000: int = 0, y_hi_1000: int = 800) -> int:
+    def add(self, text: str, gw_1000: int, adv_1000: int, y_lo_1000: int = 0, y_hi_1000: int = 800) -> int:
         metric = (gw_1000, adv_1000, y_lo_1000, y_hi_1000)
         gid = self._metric_to_gid.get(metric)
         if gid is None:
             gid = len(self._metrics) + 1
             self._metric_to_gid[metric] = gid
             self._metrics.append(metric)
-        key = (ch, gid)
+        key = (text, gid)
         cid = self._cid_map.get(key)
         if cid is None:
             cid = len(self._cids) + 1
             self._cid_map[key] = cid
-            self._cids.append((ch, gid, adv_1000))
+            self._cids.append((text, gid, adv_1000))
         return cid
 
     def build_pdf_font(self, pdf: pikepdf.Pdf):
@@ -2195,10 +2392,10 @@ class _VarWidthFontBuilder:
         cid_to_gid = bytearray(b"\x00\x00")
         w_list: list[int] = []
         bf_lines: list[str] = []
-        for cid, (ch, gid, adv_1000) in enumerate(self._cids, start=1):
+        for cid, (text, gid, adv_1000) in enumerate(self._cids, start=1):
             cid_to_gid.extend(struct.pack(">H", gid))
             w_list.append(adv_1000)
-            uhex = ch.encode("utf-16-be").hex().upper()
+            uhex = text.encode("utf-16-be").hex().upper()
             bf_lines.append(f"<{cid:04X}> <{uhex}>")
         cmap_chunks: list[str] = []
         for i in range(0, len(bf_lines), 100):

@@ -1,0 +1,36 @@
+name: Table evaluation on CPU
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install pinned renderer and CPU dependencies
+        run: |
+          uv venv --python 3.12
+          uv pip install -c eval/tables/constraints.txt -e '.[table-eval]'
+      - name: Download the pinned font and models
+        run: .venv/bin/python -m eval.tables fetch out/resources
+      - name: Generate and score synthetic tables
+        env:
+          HF_HUB_OFFLINE: "1"
+        run: |
+          .venv/bin/python -m eval.tables generate out/fixtures --font out/resources/Amiri-Regular.ttf
+          echo '47ff6901b15beeed614abfa83596936e389fe9007f2347dec444f8a8e2780191  out/fixtures/truth.json' | sha256sum --check
+          .venv/bin/python -m eval.tables score out/fixtures --models out/resources --out out/scores.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: table-evaluation
+          path: |
+            out/fixtures/truth.json
+            out/scores.json
+          if-no-files-found: error

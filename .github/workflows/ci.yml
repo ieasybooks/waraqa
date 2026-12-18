@@ -33,7 +33,7 @@ jobs:
           .venv/bin/ruff check .
           .venv/bin/ruff format --check .
 
-      - name: Run unit tests
+      - name: Run tests including offline table replay (model evaluation runs on manual dispatch; scorer acceptance runs below)
         run: .venv/bin/pytest -q -k "not acceptance"
 
   eval-acceptance:

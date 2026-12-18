@@ -13,7 +13,6 @@ import stat
 import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from html import escape
 from pathlib import Path
 
 from ..ocr import AUX_HUB_REPO, DEFAULT_VERSION, HUB_REPO, Waraqa, hub_config
@@ -42,7 +41,7 @@ from .epub import write_epub
 from .export import DEFAULT_PAGE_SEPARATOR, write_docx, write_jsonl, write_markdown, write_text
 from .layout_detector import LayoutDetector
 from .page import SCHEMA_VERSION, Page
-from .render import CSS, BookRenderer
+from .render import BookRenderer, html_document
 from .searchable_pdf import write_searchable_pdf
 from .source import IMAGE_SUFFIXES, iter_pages
 from .tables import TableModel
@@ -886,10 +885,6 @@ def build_outputs(
                 assets[name] = asset_path.read_bytes()
 
         write_epub(stage / "book.epub", title, chunks, toc, assets)
-        html = (
-            f'<html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>{escape(title)}</title>'
-            f"<style>{CSS}</style></head><body>"
-        )
         if page_breaks:
             body_html = "".join(
                 f'<div class="page-marker" data-page="{pnum}">صفحة {pnum}</div>\n{chunk}'
@@ -897,7 +892,7 @@ def build_outputs(
             )
         else:
             body_html = "<hr/>".join(chunks)
-        (stage / "book.html").write_text(html + body_html + "</body></html>", encoding="utf-8")
+        (stage / "book.html").write_text(html_document(title, body_html), encoding="utf-8")
         write_markdown(stage / "book.md", chunks, toc, title, page_breaks=page_breaks, page_numbers=page_numbers)
         write_docx(
             stage / "book.docx", chunks, toc, title, asset_root, page_breaks=page_breaks, page_numbers=page_numbers

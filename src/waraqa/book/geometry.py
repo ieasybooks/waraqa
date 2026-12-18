@@ -22,10 +22,15 @@ def area(b: Sequence[float]) -> float:
     return max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
 
 
+def intersection_area(a: Sequence[float], b: Sequence[float]) -> float:
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    if h <= 0:
+        return 0.0
+    return h * max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+
+
 def iou(a: Sequence[float], b: Sequence[float]) -> float:
-    w = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
-    h = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
-    inter = w * h
+    inter = intersection_area(a, b)
     union = area(a) + area(b) - inter
     return inter / union if union > 0 else 0.0
 

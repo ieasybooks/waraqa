@@ -57,6 +57,13 @@ CSS = (
 )
 
 
+def html_document(title: str, body: str) -> str:
+    return (
+        f'<html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>{escape(title)}</title>'
+        f"<style>{CSS}</style></head><body>{body}</body></html>"
+    )
+
+
 @dataclass
 class Heading:
     text: str
