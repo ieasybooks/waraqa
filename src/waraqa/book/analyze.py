@@ -142,7 +142,7 @@ def analyze_page(
     gray, rows, angle = _auto_orient(models, gray, options)
     det = detect(models, gray, boxes=rows.boxes)
     result = build_page(name, gray, det, models.couplets, source, models.tables, crop_assets=not scaled)
-    if options.dense_lines or rows.weak or (options.deskew_lines and rows.quads):
+    if options.dense_lines or options.recover_lines or (options.deskew_lines and rows.quads):
         _retry_lines(result.page, models.reader, np.asarray(gray), rows, det, options)
     result.page.rotation = angle
     _restore_image(result, image)
@@ -158,7 +158,7 @@ def _retry_lines(
         # A recovered line can shift the median height used to protect
         # headers in unrelated columns. Preserve the initial edges.
         top, bottom, _ = edge_rows(page)
-    if rows.weak:
+    if options.recover_lines:
         # Layout filters only discard assets. Their raw bounds still veto retries.
         labels = [(r.box, REGION_ROLE.get(r.label, Role.OTHER)) for r in det.regions if r.label not in ASSET_LABELS]
         additions = recover_lines(page, reader, gray, boxes, rows.weak, excluded, labels)
