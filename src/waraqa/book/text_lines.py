@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
@@ -35,6 +35,7 @@ class DBSettings:
 class PageLines:
     boxes: list[Box]
     weak: list[Box]
+    quads: list[np.ndarray] = field(default_factory=list, compare=False)
 
 
 class TextLineDetector:
@@ -62,19 +63,24 @@ class TextLineDetector:
                 boxes.append((x0, y0, x1, y1))
         return boxes
 
-    def detect_page(self, gray: np.ndarray) -> PageLines:
-        """Keep lower-scoring contours for a separate recovery pass on full pages."""
+    def detect_page(self, gray: np.ndarray, *, recover: bool = True) -> PageLines:
+        """Keep primary quadrilaterals and optional recovery proposals from one contour pass."""
+        cutoff = self.settings.box_threshold
         floor = self.settings.recovery_threshold
-        if not 0 < floor <= 1:
+        if recover and not 0 < floor <= 1:
             raise ValueError("recovery_threshold must be in (0, 1]")
-        if floor >= self.settings.box_threshold or gray.shape[0] < SMALL:
+        if gray.shape[0] < SMALL:
             return PageLines(self.detect(gray), [])
         height, width = gray.shape
-        reliable, weak = [], []
-        for quad, score in _scored_boxes(self._map(gray), width, height, self.settings, floor):
-            group = reliable if score >= self.settings.box_threshold else weak
-            group.append(_axis_box(quad))
-        return PageLines(reliable, weak)
+        reliable, weak, quads = [], [], []
+        threshold = min(floor, cutoff) if recover else cutoff
+        for quad, score in _scored_boxes(self._map(gray), width, height, self.settings, threshold):
+            if score >= cutoff:
+                reliable.append(axis_box(quad))
+                quads.append(quad)
+            else:
+                weak.append(axis_box(quad))
+        return PageLines(reliable, weak, quads)
 
     def _map(self, gray: np.ndarray) -> np.ndarray:
         return self.session.run(None, {self.input_name: preprocess(gray, self.settings.long_side)})[0][0, 0]
@@ -82,7 +88,7 @@ class TextLineDetector:
     def _detect(self, gray: np.ndarray) -> list[Box]:
         height, width = gray.shape
         prob = self._map(gray)
-        return [_axis_box(q) for q in boxes_from_map(prob, width, height, self.settings)]
+        return [axis_box(q) for q in boxes_from_map(prob, width, height, self.settings)]
 
 
 def preprocess(gray: np.ndarray, long_side: int) -> np.ndarray:
@@ -120,7 +126,7 @@ def _scored_boxes(prob: np.ndarray, width: int, height: int, settings: DBSetting
         yield points.astype(np.int32), score
 
 
-def _axis_box(quad: np.ndarray) -> Box:
+def axis_box(quad: np.ndarray) -> Box:
     xs, ys = quad[:, 0].astype(float), quad[:, 1].astype(float)
     return (float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max()))
 

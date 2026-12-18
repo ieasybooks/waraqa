@@ -309,6 +309,9 @@ def test_detector_partitions_one_probability_map_without_changing_primary_boxes(
     groups = detector.detect_page(pixels)
     assert len(calls) == 1 and len(groups.boxes) == 2 and len(groups.weak) == 1
     assert groups.boxes == detector.detect(pixels)
+    only_skew = detector.detect_page(pixels, recover=False)
+    assert only_skew.boxes == groups.boxes and not only_skew.weak
+    assert len(only_skew.quads) == 2
     custom, _ = _detector(monkeypatch, settings=DBSettings(box_threshold=0.9, recovery_threshold=0.5))
     more = custom.detect_page(pixels)
     assert len(more.boxes) == 1 and len(more.weak) == 2
@@ -321,6 +324,7 @@ def test_custom_primary_cutoff_below_the_recovery_band_keeps_all_primary_boxes(m
     pixels = np.zeros((320, 320), np.uint8)
     rows = detector.detect_page(pixels)
     assert len(calls) == 1 and not rows.weak
+    assert len(rows.quads) == len(rows.boxes) > 0
     assert rows.boxes == detector.detect(pixels)
 
 
@@ -330,6 +334,7 @@ def test_invalid_floor_does_not_lower_the_reliable_cutoff(monkeypatch, floor):
     with pytest.raises(ValueError, match="recovery_threshold"):
         detector.detect_page(np.zeros((320, 320), np.uint8))
     assert not calls
+    assert detector.detect_page(np.zeros((320, 320), np.uint8), recover=False).boxes
 
 
 @pytest.mark.parametrize("angle,turn", [(90, Image.Transpose.ROTATE_270), (270, Image.Transpose.ROTATE_90)])
@@ -503,7 +508,7 @@ def test_short_image_uses_the_usual_padded_detector_without_weak_rows(monkeypatc
     detector, calls = _detector(monkeypatch)
     pixels = np.zeros((100, 320), np.uint8)
     result = detector.detect_page(pixels)
-    assert len(calls) == 1 and not result.weak
+    assert len(calls) == 1 and not result.weak and not result.quads
     assert result.boxes == detector.detect(pixels)
 
 

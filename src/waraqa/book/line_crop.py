@@ -8,9 +8,9 @@ import numpy as np
 from .geometry import Box, center, intersection_area
 
 
-def line_crop(gray: np.ndarray, b: Box, neighbors: list[Box] | None = None) -> np.ndarray:
-    """Line crop with training-matched margins, clamped vertically against overlapping neighbor lines."""
-    height, width = gray.shape
+def crop_bounds(shape: tuple[int, int], b: Box, neighbors: list[Box] | None = None) -> tuple[int, int, int, int]:
+    """Pixels sampled from the page, excluding synthetic paper margins."""
+    height, width = shape
     x0, y0, x1, y1 = b
     h = max(4.0, y1 - y0)
 
@@ -32,6 +32,18 @@ def line_crop(gray: np.ndarray, b: Box, neighbors: list[Box] | None = None) -> n
         sy0, sy1 = max(0, round(y0)), min(height, round(y1))
     if sx1 <= sx0:
         sx0, sx1 = max(0, round(x0)), min(width, round(x1))
+    return sx0, sy0, sx1, sy1
+
+
+def line_crop(gray: np.ndarray, b: Box, neighbors: list[Box] | None = None) -> np.ndarray:
+    """Line crop with training-matched margins, clamped vertically against overlapping neighbor lines."""
+    return padded_crop(gray, b, crop_bounds(gray.shape, b, neighbors))
+
+
+def padded_crop(gray: np.ndarray, b: Box, bounds: tuple[int, int, int, int]) -> np.ndarray:
+    x0, y0, x1, y1 = b
+    h = max(4.0, y1 - y0)
+    sx0, sy0, sx1, sy1 = bounds
     crop = gray[sy0:sy1, sx0:sx1]
     if not crop.size:
         return crop

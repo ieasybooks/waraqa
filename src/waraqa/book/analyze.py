@@ -22,6 +22,7 @@ from . import decimals, rules
 from .book_rules import edge_rows
 from .couplets import CoupletModel
 from .dense import retry_dense_lines
+from .deskew import page_skew, retry_deskewed_lines
 from .english import EnglishReader, looks_english, maybe_english
 from .footnotes import apply_separator_rule
 from .geometry import Box, area, contains_center, iou, line_height
@@ -84,6 +85,7 @@ class PageOptions:
     dense_lines: bool = False
     max_image_side: int | None = None
     recover_lines: bool = False
+    deskew_lines: bool = False
 
     def __post_init__(self) -> None:
         limit = self.max_image_side
@@ -137,27 +139,40 @@ def analyze_page(
     scaled = limit is not None and max(gray.size) > limit
     if scaled:
         gray.thumbnail((limit, limit))
-    gray, rows, angle = _auto_orient(models, gray, options.recover_lines)
+    gray, rows, angle = _auto_orient(models, gray, options)
     det = detect(models, gray, boxes=rows.boxes)
     result = build_page(name, gray, det, models.couplets, source, models.tables, crop_assets=not scaled)
-    if options.dense_lines or options.recover_lines:
-        excluded = [r.box for r in det.regions if r.score >= ASSET_MIN_SCORE and r.label in ASSET_LABELS | {"code"}]
-        pixels = np.asarray(gray)
-        boxes = det.boxes
-        if options.dense_lines:
-            # A recovered line can shift the median height used to protect
-            # headers in unrelated columns. Preserve the initial edges.
-            top, bottom, _ = edge_rows(result.page)
-        if options.recover_lines:
-            # Layout filters only discard assets. Their raw bounds still veto retries.
-            labels = [(r.box, REGION_ROLE.get(r.label, Role.OTHER)) for r in det.regions if r.label not in ASSET_LABELS]
-            additions = recover_lines(result.page, models.reader, pixels, boxes, rows.weak, excluded, labels)
-            boxes = boxes + additions
-        if options.dense_lines:
-            retry_dense_lines(result.page, models.reader, pixels, boxes, det.primary, excluded, top | bottom)
+    if options.dense_lines or options.recover_lines or (options.deskew_lines and rows.quads):
+        _retry_lines(result.page, models.reader, np.asarray(gray), rows, det, options)
     result.page.rotation = angle
     _restore_image(result, image)
     return result
+
+
+def _retry_lines(
+    page: Page, reader: Waraqa, gray: np.ndarray, rows: PageLines, det: Detections, options: PageOptions
+) -> None:
+    excluded = [r.box for r in det.regions if r.score >= ASSET_MIN_SCORE and r.label in ASSET_LABELS | {"code"}]
+    boxes = det.boxes
+    if options.dense_lines:
+        # A recovered line can shift the median height used to protect
+        # headers in unrelated columns. Preserve the initial edges.
+        top, bottom, _ = edge_rows(page)
+    if options.recover_lines:
+        # Layout filters only discard assets. Their raw bounds still veto retries.
+        labels = [(r.box, REGION_ROLE.get(r.label, Role.OTHER)) for r in det.regions if r.label not in ASSET_LABELS]
+        additions = recover_lines(page, reader, gray, boxes, rows.weak, excluded, labels)
+        boxes = boxes + additions
+
+    # Near upright, an accepted dense crop takes priority. Both retries leave changed readings alone.
+    slope = page_skew(rows, page.width) if options.deskew_lines else 0.0
+    dense_first = options.dense_lines and abs(slope) < 1.5
+    if dense_first:
+        retry_dense_lines(page, reader, gray, boxes, det.primary, excluded, top | bottom)
+    if slope:
+        retry_deskewed_lines(page, reader, gray, rows, det.primary, excluded, slope)
+    if options.dense_lines and not dense_first:
+        retry_dense_lines(page, reader, gray, boxes, det.primary, excluded, top | bottom)
 
 
 def _restore_image(result: AnalyzedPage, image: Image.Image) -> None:
@@ -198,12 +213,14 @@ def _restore_image(result: AnalyzedPage, image: Image.Image) -> None:
     result.crops = {a.file: original.crop(asset_crop_box(a.box, original.size)) for a in page.assets}
 
 
-def _auto_orient(models: Models, gray: Image.Image, recover: bool) -> tuple[Image.Image, PageLines, int]:
+def _auto_orient(models: Models, gray: Image.Image, options: PageOptions) -> tuple[Image.Image, PageLines, int]:
     """Detect 90°/270° sideways pages when initial line detection finds vertical/missing lines."""
 
     def find(pixels: np.ndarray) -> PageLines:
-        if recover:
+        if options.recover_lines:
             return models.lines.detect_page(pixels)
+        if options.deskew_lines:
+            return models.lines.detect_page(pixels, recover=False)
         return PageLines(models.lines.detect(pixels), [])
 
     pixels = np.asarray(gray)
