@@ -1040,7 +1040,7 @@ def build_outputs(
 
 
 def load_pages(out_dir: str | Path) -> list[Page]:
-    """Load cached pages in manifest order, strictly validating schema v1 without probing source PDFs."""
+    """Validate the v1 manifest and load v1 or scaled v2 pages in order without probing source PDFs."""
     out = Path(out_dir)
     manifest_path = out / "manifest.json"
     try:

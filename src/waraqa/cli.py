@@ -33,6 +33,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--dense-lines", action="store_true", help="books: retry uncertain Arabic text in tightly spaced rows"
     )
+    parser.add_argument(
+        "--max-image-side",
+        type=int,
+        metavar="PIXELS",
+        help="limit the longer side for page image analysis only (no effect on PDFs or single lines)",
+    )
     parser.add_argument("--title", help="book title in the EPUB/DOCX (default: file name)")
     parser.add_argument(
         "--version",
@@ -61,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-V", action="version", version=f"waraqa {__version__}")
     args = parser.parse_args(argv)
 
+    if args.max_image_side is not None and args.max_image_side < 1:
+        parser.error("--max-image-side must be positive")
     is_book = args.page or any(Path(p).suffix.lower() == ".pdf" for p in args.inputs)
     if is_book:
         return _book(args)
@@ -116,7 +124,7 @@ def _book(args: argparse.Namespace) -> int:
         out,
         pages=pages,
         title=args.title,
-        options=PageOptions(dense_lines=args.dense_lines),
+        options=PageOptions(dense_lines=args.dense_lines, max_image_side=args.max_image_side),
         model_paths=model_paths,
         workers=max(1, args.workers),
         page_breaks=args.page_breaks,

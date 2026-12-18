@@ -43,7 +43,7 @@ def test_assets_use_printed_rows_when_predictions_favor_next_year(row, line, upp
             return cells
 
     image = Image.fromarray(ruled_page(xs, ys))
-    assets, _ = _assets("page", image, [Region("table", layout, 0.99)], [line], ["ratio"], table_model=Model())
+    assets, _, _ = _assets("page", image, [Region("table", layout, 0.99)], [line], ["ratio"], table_model=Model())
     assert assets[0].cells[row] == ["", "", "", "ratio"]
     assert assets[0].cells[row + 1] == [""] * 4
 
@@ -101,7 +101,7 @@ def test_separate_tables_use_page_coordinates_and_identify_the_affected_asset(ca
 
     page = np.vstack([ruled_page([20, 220], [20, 120, 220]), ruled_page([20, 220], [20, 80, 220])])
     regions = [Region("table", LAYOUT, 0.99), Region("table", (20, 244, 220, 444), 0.99)]
-    assets, _ = _assets(
+    assets, _, _ = _assets(
         "page", Image.fromarray(page), regions, [LINE, (90, 314, 110, 334)], ["a", "b"], table_model=Model()
     )
     assert [a.cells for a in assets] == [[["a"], [""]], [[""], ["b"]]]

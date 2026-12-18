@@ -87,7 +87,7 @@ def boxes_from_map(prob: np.ndarray, width: int, height: int, settings: DBSettin
             continue
         points[:, 0] = np.clip(np.round(points[:, 0] * sx), 0, width)
         points[:, 1] = np.clip(np.round(points[:, 1] * sy), 0, height)
-        out.append(points.astype(np.int16))
+        out.append(points.astype(np.int32))
     return out
 
 

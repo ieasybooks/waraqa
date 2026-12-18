@@ -46,11 +46,16 @@ def letters_key(text: str) -> str:
 
 
 def fix_book(pages: Sequence[Page]) -> None:
-    fix_roles(pages)
-    mark_credits(pages)
-    mark_running_headers(pages)
-    mark_section_numbers(pages)
-    for p in pages:
+    layout = [p.layout_page() for p in pages]
+    fix_roles(layout)
+    mark_credits(layout)
+    mark_running_headers(layout)
+    mark_section_numbers(layout)
+    for p, view in zip(pages, layout, strict=True):
+        if view is not p:
+            # The rules above only change roles and paragraph starts. Keep native boxes.
+            for line, classified in zip(p.lines, view.lines, strict=True):
+                line.role, line.start = classified.role, classified.start
         p.pairs = [(a, b) for a, b in p.pairs if p.lines[a].role == Role.POETRY and p.lines[b].role == Role.POETRY]
 
 

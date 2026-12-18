@@ -26,7 +26,7 @@ from .footnotes import apply_separator_rule
 from .geometry import Box, area, contains_center, iou, line_height
 from .layout_detector import LayoutDetector, Region
 from .line_crop import line_crop
-from .page import Asset, Line, Page, Source
+from .page import AnalysisFrame, Asset, AssetPlacement, Line, Page, Source
 from .roles import Role
 from .table_marks import local_marks, read_dashes
 from .table_structure import reconcile_cells
@@ -80,6 +80,12 @@ BARE_NUMBER = re.compile(rf"^[\s\-–—]*{DIGITS}[\s\-–—]*$")
 @dataclass(frozen=True)
 class PageOptions:
     dense_lines: bool = False
+    max_image_side: int | None = None
+
+    def __post_init__(self) -> None:
+        limit = self.max_image_side
+        if limit is not None and (type(limit) is not int or limit < 1):
+            raise ValueError("max_image_side must be a positive integer")
 
 
 DEFAULT_OPTIONS = PageOptions()
@@ -99,6 +105,7 @@ class Models:
 class AnalyzedPage:
     page: Page
     crops: dict[str, Image.Image]
+    asset_bounds: dict[str, Box] = field(default_factory=dict)
 
 
 @dataclass
@@ -122,22 +129,58 @@ def analyze_page(
 ) -> AnalyzedPage:
     image = flatten_alpha(image)
     gray = to_luma_image(image)
+    # PDF rendering already applies its own limit and records the scale for the text layer.
+    limit = options.max_image_side if source is None else None
+    scaled = limit is not None and max(gray.size) > limit
+    if scaled:
+        gray.thumbnail((limit, limit))
     gray, boxes, angle = _auto_orient(models, gray)
     det = detect(models, gray, boxes=boxes)
-    result = build_page(name, gray, det, models.couplets, source, models.tables)
+    result = build_page(name, gray, det, models.couplets, source, models.tables, crop_assets=not scaled)
     if options.dense_lines:
         excluded = [r.box for r in det.regions if r.score >= ASSET_MIN_SCORE and r.label in ASSET_LABELS | {"code"}]
         retry_dense_lines(result.page, models.reader, np.asarray(gray), det.boxes, det.primary, excluded)
     result.page.rotation = angle
-    is_grayscale = image.mode in ("1", "L", "I", "F") or image.mode.startswith("I;16")
-    if not is_grayscale:
-        colour = image.convert("RGB")
-        if angle == 90:
-            colour = colour.transpose(Image.Transpose.ROTATE_90)
-        elif angle == 270:
-            colour = colour.transpose(Image.Transpose.ROTATE_270)
-        result.crops = {a.file: colour.crop(asset_crop_box(a.box, colour.size)) for a in result.page.assets}
+    _restore_image(result, image)
     return result
+
+
+def _restore_image(result: AnalyzedPage, image: Image.Image) -> None:
+    """Keep saved geometry and asset pixels in the original, auto-oriented image frame."""
+    page = result.page
+    width, height = image.size[::-1] if page.rotation else image.size
+    scaled = (width, height) != (page.width, page.height)
+    if scaled:
+        sx, sy = width / page.width, height / page.height
+        frame = AnalysisFrame(page.width, page.height)
+        page.analysis = frame
+        page.width, page.height = width, height
+        for line in page.lines:
+            x, y, right, bottom = line.box
+            line.box = round(x * sx), round(y * sy), round(right * sx), round(bottom * sy)
+        # Layout uses integer asset edges. Projecting those would throw away
+        # up to a whole analysis pixel before enlargement and shift the crop.
+        for asset in page.assets:
+            x, y, right, bottom = result.asset_bounds[asset.file]
+            x0 = max(0, min(width - 1, round(x * sx)))
+            y0 = max(0, min(height - 1, round(y * sy)))
+            native = x0, y0, min(width, max(x0 + 1, round(right * sx))), min(height, max(y0 + 1, round(bottom * sy)))
+            if frame.project(native, page) != asset.box:
+                grid = (width, height, frame.width, frame.height)
+                asset.placement = AssetPlacement(grid, native, asset.box)
+            asset.box = native
+
+    is_grayscale = image.mode in ("1", "L", "I", "F") or image.mode.startswith("I;16")
+    if not page.assets or (is_grayscale and not scaled):
+        return
+    original = image
+    if image.mode not in ("L", "RGB"):
+        original = to_luma_image(image) if is_grayscale else image.convert("RGB")
+    if page.rotation == 90:
+        original = original.transpose(Image.Transpose.ROTATE_90)
+    elif page.rotation == 270:
+        original = original.transpose(Image.Transpose.ROTATE_270)
+    result.crops = {a.file: original.crop(asset_crop_box(a.box, original.size)) for a in page.assets}
 
 
 def _auto_orient(models: Models, gray: Image.Image) -> tuple[Image.Image, list[Box], int]:
@@ -229,6 +272,8 @@ def build_page(
     couplets: CoupletModel,
     source: Source | None = None,
     tables: TableModel | None = None,
+    *,
+    crop_assets: bool = True,
 ) -> AnalyzedPage:
     width, height = gray.size
     pixels = np.asarray(gray)
@@ -246,7 +291,9 @@ def build_page(
         )
         for i, (b, t, v, r) in enumerate(zip(det.boxes, det.texts, det.visuals, roles))
     ]
-    assets, crops = _assets(name, gray, regions, det.boxes, det.texts, texty, tables, det.marks)
+    assets, crops, bounds = _assets(
+        name, gray, regions, det.boxes, det.texts, texty, tables, det.marks, crop_assets=crop_assets
+    )
     # Every line suppressed as TABLE or FIGURE_TEXT must belong to a retained asset.
     asset_boxes = {
         Role.TABLE: [a.box for a in assets if a.label == "table"],
@@ -268,7 +315,7 @@ def build_page(
         assets=assets,
         source=source,
     )
-    return AnalyzedPage(page, crops)
+    return AnalyzedPage(page, crops, bounds)
 
 
 @dataclass
@@ -559,16 +606,21 @@ def _assets(
     texty: frozenset[int] | set[int] = frozenset(),
     table_model: TableModel | None = None,
     marks: dict[int, TableMark] | None = None,
+    *,
+    crop_assets: bool = True,
 ):
     width, height = gray.size
     stem = _safe_asset_stem(name)
     assets: list[Asset] = []
     crops: dict[str, Image.Image] = {}
+    bounds: dict[str, Box] = {}
     pixels = None
     for r in _asset_regions(regions):
         x0, y0, x1, y1 = _asset_box(r)
         file = f"{stem}_{len(assets):02d}_{r.label}.png"
-        crops[file] = gray.crop(asset_crop_box((x0, y0, x1, y1), (width, height)))
+        bounds[file] = r.box
+        if crop_assets:
+            crops[file] = gray.crop(asset_crop_box((x0, y0, x1, y1), (width, height)))
         asset = Asset(label=r.label, box=(x0, y0, x1, y1), file=file, score=round(r.score, 3), text=id(r) in texty)
         if r.label == "table":
             inside = [i for i, b in enumerate(boxes) if contains_center(asset.box, b)]
@@ -589,7 +641,7 @@ def _assets(
                 recovered = local_marks(marks, inside) if marks else None
                 asset.cells = table_cells(line_boxes, line_texts, marks=recovered)
         assets.append(asset)
-    return assets, crops
+    return assets, crops, bounds
 
 
 def asset_crop_box(box: Box, size: tuple[int, int]) -> tuple[int, int, int, int]:

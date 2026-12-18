@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from ._paths import _is_valid_sha256_hex
@@ -12,6 +12,9 @@ from .geometry import contains_center
 from .roles import OUT_OF_FLOW, Role
 
 SCHEMA_VERSION = 1
+# Earlier readers would silently recompute layout on the wrong grid.
+SCALED_PAGE_VERSION = 2
+_Bounds = tuple[int, int, int, int]
 _GlyphSlot = tuple[str, float, float, float, float]
 
 
@@ -803,6 +806,23 @@ class Line:
     reader: str = "waraqa"  # "english" when the English fallback reader's text was kept
 
 
+@dataclass(frozen=True)
+class AssetPlacement:
+    """Retain a layout rectangle only when native rounding would lose it."""
+
+    grid: tuple[int, int, int, int]  # native and analysis dimensions
+    native: _Bounds
+    layout: _Bounds
+
+    def matches(self, page: Page, box: _Bounds) -> bool:
+        frame = page.analysis
+        return (
+            frame is not None
+            and box == self.native
+            and self.grid == (page.width, page.height, frame.width, frame.height)
+        )
+
+
 @dataclass
 class Asset:
     label: str  # picture, table, formula, ornament
@@ -813,6 +833,22 @@ class Asset:
     spans: list[list[list[int]]] = field(default_factory=list)  # tables: [rowspan, colspan] per cell
     caption_lines: list[int] = field(default_factory=list)
     text: bool = False  # picture made mostly of text lines (chart of labelled boxes)
+    placement: AssetPlacement | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Asset:
+        fields = dict(data)
+        placement = fields.pop("placement", None)
+        asset = cls(**{**fields, "box": tuple(fields["box"])})
+        if placement is not None:
+            if not isinstance(placement, Mapping):
+                raise ValueError("Invalid asset placement")
+            values = [placement.get(k) for k in ("grid", "native", "layout")]
+            for value in values:
+                if not isinstance(value, (list, tuple)) or len(value) != 4 or any(type(n) is not int for n in value):
+                    raise ValueError("Invalid asset placement")
+            asset.placement = AssetPlacement(*(tuple(v) for v in values))
+        return asset
 
 
 @dataclass(frozen=True)
@@ -859,6 +895,34 @@ class Source:
         return cls(pdf=pdf, index=index, scale=float(scale), has_text=has_text, scan=scan, sha256=sha256)
 
 
+@dataclass(frozen=True)
+class AnalysisFrame:
+    """Geometry used by the layout engine before a page was restored to native resolution."""
+
+    width: int
+    height: int
+
+    def project(self, box: _Bounds, page: Page) -> _Bounds:
+        # Rounding from an integer grid to a finer grid is reversible on both axes.
+        x, y, right, bottom = box
+        sx, sy = self.width / page.width, self.height / page.height
+        return round(x * sx), round(y * sy), round(right * sx), round(bottom * sy)
+
+    def asset_box(self, asset: Asset, page: Page) -> _Bounds:
+        if asset.placement and asset.placement.matches(page, asset.box):
+            return asset.placement.layout
+        return self.project(asset.box, page)
+
+    @classmethod
+    def from_dict(cls, data, width: int, height: int) -> AnalysisFrame:
+        if not isinstance(data, Mapping):
+            raise ValueError("Invalid page analysis frame")
+        w, h = data.get("width"), data.get("height")
+        if type(w) is not int or type(h) is not int or not 0 < w <= width or not 0 < h <= height:
+            raise ValueError("Invalid page analysis size")
+        return cls(w, h)
+
+
 @dataclass
 class Page:
     name: str
@@ -873,6 +937,7 @@ class Page:
     rotation: int = 0  # CCW degrees applied by auto-orientation (0, 90, or 270)
     source_name: str | None = None  # original input stem or PDF page label preserved separately from artifact ID
     image_path: str | None = None  # canonical path for standalone image pages (None for PDF/synthetic pages)
+    analysis: AnalysisFrame | None = None
 
     def __post_init__(self) -> None:
         if self.source is not None and self.image_path is not None:
@@ -882,6 +947,21 @@ class Page:
     def source_path(self) -> str | None:
         """Canonical source file path derived from ``source.pdf`` or ``image_path``."""
         return self.source.pdf if self.source is not None else self.image_path
+
+    def layout_page(self) -> Page:
+        """Use the exact analysis grid for role thresholds, line containment and reading flow."""
+        frame = self.analysis
+        if frame is None:
+            return self
+
+        return replace(
+            self,
+            width=frame.width,
+            height=frame.height,
+            lines=[replace(line, box=frame.project(line.box, self)) for line in self.lines],
+            assets=[replace(a, box=frame.asset_box(a, self), placement=None) for a in self.assets],
+            analysis=None,
+        )
 
     def in_order(self) -> list[Line]:
         order = self.order if self.order else list(range(len(self.lines)))
@@ -905,6 +985,8 @@ class Page:
 
     def plain_text(self, *, include_headers: bool = False) -> str:
         """Reading-order plain text of this exact physical page."""
+        if self.analysis is not None:
+            return self.layout_page().plain_text(include_headers=include_headers)
         order = self.order if self.order else list(range(len(self.lines)))
         partner = {a: b for a, b in self.pairs} | {b: a for a, b in self.pairs}
         done: set[int] = set()
@@ -1259,10 +1341,14 @@ class Page:
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
+        for asset, raw in zip(self.assets, d["assets"], strict=True):
+            if not asset.placement or not asset.placement.matches(self, asset.box):
+                del raw["placement"]
         for line in d["lines"]:
             line["role"] = str(line["role"])
         return {
-            "schema_version": SCHEMA_VERSION,
+            "schema_version": SCALED_PAGE_VERSION if self.analysis else SCHEMA_VERSION,
+            **({"analysis": d["analysis"]} if self.analysis is not None else {}),
             "name": d["name"],
             "width": d["width"],
             "height": d["height"],
@@ -1282,9 +1368,10 @@ class Page:
         if not isinstance(d, Mapping):
             raise ValueError("page record must be a JSON object")
         version = d.get("schema_version")
-        if type(version) is not int or version != SCHEMA_VERSION:
+        expected = SCALED_PAGE_VERSION if "analysis" in d else SCHEMA_VERSION
+        if type(version) is not int or version != expected:
             raise ValueError(
-                f"unsupported page schema_version {version!r} (expected {SCHEMA_VERSION}); "
+                f"unsupported page schema_version {version!r} (expected {expected}); "
                 "regenerate into a fresh output directory"
             )
         name = d.get("name")
@@ -1327,7 +1414,8 @@ class Page:
             lines=[Line(**{**x, "box": tuple(x["box"]), "role": Role(x["role"])}) for x in raw_lines],
             order=list(raw_order),
             pairs=[tuple(p) for p in raw_pairs],  # type: ignore[misc]
-            assets=[Asset(**{**a, "box": tuple(a["box"])}) for a in raw_assets],
+            assets=[Asset.from_dict(a) for a in raw_assets],
+            analysis=AnalysisFrame.from_dict(d["analysis"], width, height) if "analysis" in d else None,
             source=source,
             entries=[tuple(e) for e in raw_entries],  # type: ignore[misc]
             rotation=rotation,

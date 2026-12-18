@@ -103,7 +103,7 @@ class BookRenderer:
                 self._close()
             self._source = source
             self._page_index = page_index
-            self.chunks.append(self._page(page))
+            self.chunks.append(self._page(page.layout_page()))
             if self.page_breaks:
                 self._close()
         self._close()

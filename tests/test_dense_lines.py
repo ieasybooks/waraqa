@@ -261,3 +261,12 @@ def test_book_rules_use_corrected_interior_text_when_identifying_headers():
 
     assert all(page.lines[0].role == "body" for page in book(False))
     assert all(page.lines[0].role == "header" for page in book(True))
+
+
+def test_dense_crops_use_the_scaled_frame_before_export():
+    models, image, crops = _fixture()
+    result = analyze_page(
+        models, "scan", image.resize((720, 480)), options=PageOptions(dense_lines=True, max_image_side=360)
+    )
+    assert crops[-1][0].shape == (40, 280)
+    assert result.page.lines[1].text == RETRY.text and result.page.lines[1].box == (40, 180, 600, 280)

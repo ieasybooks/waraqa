@@ -51,7 +51,7 @@ def totals():
 def test_totals_round_trip_as_a_span_in_rtl_exports():
     predicted = predictions(XS, YS)
     model = SimpleNamespace(cells=lambda gray, box: predicted)
-    assets, _ = _assets(
+    assets, _, _ = _assets(
         "sample",
         Image.fromarray(totals()),
         [Region("table", BOX, 0.99)],
