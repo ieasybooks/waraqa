@@ -5,6 +5,7 @@ revisions in `eval/datasets.lock.json`, using two vendored, unchanged scorers: K
 scorer (`eval/vendor/kitab_official.py`) and Nuqta's implementation of the Misraj-DocOCR / Baseer
 metrics (`eval/vendor/nuqta_score.py`; Misraj published no scoring code). Plain exact-letter CER is an
 extra metric this harness adds.
+Waraqa v1 was run as package version `0.1.2` at commit `03920c5`; later versions may score differently.
 
 Per-item outputs (reference text removed), every `run_config.json`, all score files and the
 byte-identical as-run scripts are in the [release asset](https://github.com/ieasybooks/waraqa/releases/tag/benchmarks-2026-12-18); the competitor
@@ -30,6 +31,10 @@ runners are in [`eval/competitors/`](eval/competitors/). To re-run or re-score a
 
 > On full machine-printed Arabic benchmarks (KITAB printed 5 sets, `n = 1,750`), Waraqa (`224.1 MB` complete CPU pipeline) achieves **2.22% CER** — **0.38 pp ahead of** Nuqta-4B (`2.60%`, `9.75 GB GPU`; 95% CI [-0.67, -0.12] pp). On handwriting, medieval manuscripts, antique print, and street signs (KITAB out-of-scope 8 sets, `n = 2,010`), Nuqta-4B scores lower (Nuqta-4B `26.13%` vs Waraqa `39.93%`) but the gap is **not statistically significant**; Δ = `+13.79 pp`, 95% CI [-3.62, +25.23] pp.
 
+The verdict compares Waraqa with Nuqta-4B only, the pair fixed before the runs (paired bootstrap p = 0.0033). Waraqa has the lowest KITAB Printed-5 error of all seven systems, but with Holm correction across the 21 row tests that lead is not significant (adjusted p = 0.056), so it is not bolded. The official KITAB macro, which rounds each set's CER to a whole percent before averaging, gives 2.40% vs 2.60%. Most of the lead comes from one set: per set, Waraqa minus Nuqta-4B is -2.01 (ArabicOCR), -0.89 (Hindawi), -0.30 (SynthesizeAr), +0.51 (PATS-OCR), +0.78 (ISI-PPT) points, and without ArabicOCR (50 items) the average is 2.77% vs 2.75%. Waraqa's development checks evaluated every item of ArabicOCR, Hindawi and PATS-OCR, plus 100 of 500 SynthesizeAr items (and 9 more with identical references) and 149 of 500 ISI-PPT items, and 50 Hindawi pages come from books sampled into its training corpus; see [CONTAMINATION.md](CONTAMINATION.md). On the items it never saw during development, it scores 3.59% vs 3.84% for Nuqta-4B on SynthesizeAr and 4.28% vs 3.56% on ISI-PPT.
+
+Out of scope, Waraqa (39.93%) is clearly behind Nuqta-0.8B (17.77%; Δ = +22.15 pp, 95% CI [+20.36, +24.31] pp, p = 0.0001). Nuqta-4B's interval is wide because two of its 2,010 outputs (one on KHATT-Para and one on HistoryAr) repeat until its token limit; with the optional clip rule in Nuqta's scorer, its out-of-scope average is 15.73%.
+
 ## Track 1A — Machine-Printed Arabic (KITAB Printed, 5 Sets)
 
 | Dataset | Domain | n | Waraqa v1 (CPU) | Nuqta-0.8B (GPU) | Nuqta-4B (GPU) | Qari-0.4.0 (GPU) | Gemini 3.8 Flash (cloud) | Tahweel (cloud) | Tesseract 5 (CPU) | Tesseract 5, 2.4 MP router ◇ | Tesseract 5, 2.4 MP psm 6 ◇ |
@@ -39,7 +44,7 @@ runners are in [`eval/competitors/`](eval/competitors/). To re-run or re-score a
 | KITAB SynthesizeAr | Printed synthetic lines | 500 | 3.51% | 4.00% | 3.82% | 70.32% | 123.21% (59 err) | 3.71% | 30.00% | 30.00% | 30.00% |
 | KITAB PATS-OCR | Printed 8-font lines | 500 | 1.57% | 1.35% | **1.06%** | 3.48% | 79.39% (9 err) | 1.58% | 9.74% | 9.74% | 9.74% |
 | KITAB ISI-PPT | Printed slide crops | 500 | 3.96% | 3.53% | **3.18%** | 5.04% | 206.97% (58 err) | 5.01% | 12.82% | 12.82% | 12.82% |
-| **5-Set Printed Avg (derived subgroup)** | official 2dp (unrounded) | 1750 | 2.40% (2.22%) | 3.00% (3.03%) | 2.60% (2.60%) | 23.40% (23.44%) | 91.80% (91.87%) | 3.00% (2.84%) | 16.80% (16.74%) | 13.00% (12.86%) | 12.80% (12.75%) |
+| **5-Set Printed Avg (derived subgroup)** | official, sets rounded to whole % (unrounded) | 1750 | 2.40% (2.22%) | 3.00% (3.03%) | 2.60% (2.60%) | 23.40% (23.44%) | 91.80% (91.87%) | 3.00% (2.84%) | 16.80% (16.74%) | 13.00% (12.86%) | 12.80% (12.75%) |
 
 ## Track 1B — Out-of-Scope (Handwriting, Manuscripts, Antique Print, Scene Text, 8 Sets)
 
@@ -53,8 +58,8 @@ runners are in [`eval/competitors/`](eval/competitors/). To re-run or re-score a
 | KITAB HistoryAr | Medieval manuscripts | 200 | 30.10% | 18.87% | 62.40% |
 | KITAB HistoricalBooks | Antique print | 10 | 47.80% | 23.66% | 11.55% |
 | KITAB EvArEST | Scene text | 800 | 28.26% | 15.55% | 13.38% |
-| **8-Set Out-of-Scope Avg (derived)** | official 2dp (unrounded) | 2010 | 39.88% (39.93%) | 18.00% (17.77%) | 26.12% (26.13%) |
-| **All-13 Official KITAB-Bench Macro** | official 2dp (unrounded) | 3760 | 25.46% (25.42%) | 12.23% (12.10%) | 17.08% (17.08%) |
+| **8-Set Out-of-Scope Avg (derived)** | official, sets rounded to whole % (unrounded) | 2010 | 39.88% (39.93%) | 18.00% (17.77%) | 26.12% (26.13%) |
+| **All-13 Official KITAB-Bench Macro** | official, sets rounded to whole % (unrounded) | 3760 | 25.46% (25.42%) | 12.23% (12.10%) | 17.08% (17.08%) |
 
 ## Track 2 — Mixed Real Documents & Complex Tables
 
@@ -84,7 +89,7 @@ and MARS = (chrF + TEDS) / 2 is about half its text score. Compare these engines
 Exact-Letter CER, Plain Median CER and Token-Multiset F1, not on MARS. The Misraj text chrF also
 removes reference tables but keeps an engine's table-cell text, which biases plain-text chrF down.*
 
-## Track 3 (Phase 1) — Classical Turath Case Study (`Al-Ghayah-50`, 1 Book)
+## Track 3 — Classical Turath Case Study (`Al-Ghayah-50`, 1 Book)
 
 > **Scope note:** Single classical work (`freococo/ocr_arabic_books`, CC BY-NC-ND 4.0 — retrieved by
 > deterministic stride `range(30, 1991, 40)`, never redistributed; all 50 pages come from a v1
@@ -311,7 +316,7 @@ removes reference tables but keeps an engine's table-cell text, which biases pla
 
 ## Sensitivity — Qari-0.4.0 With Its Model Card's Sampling Settings
 
-> The headline harness decodes Nuqta and Qari greedily (Gemini runs with its API defaults). Qari's card calls
+> The headline harness decodes Nuqta and Qari greedily (Gemini uses the API's default sampling). Qari's card calls
 > `generate(max_new_tokens=2048)`, which inherits the base model's sampling settings (temperature 0.7, top_p 0.8,
 > top_k 20, repetition penalty 1.0). This diagnostic re-runs all 2,262 headline items with those settings and a
 > fixed seed per item.
@@ -695,7 +700,7 @@ Runner, wrapper and launcher scripts named in this section (`stage3b_resume.sh`,
    - Pending the owner's decision (paid / extra GPU time): Gemini re-run of the 33 cap-limited rows at 65,536 tokens; Qari with its card's sampling settings and a fixed seed on all 2,262 items.
 6. **Contamination additions.** `eval/audit_contamination.py --qari-seemorg-dir` screens all items against `seemorg/books-ocr@ca9e2ab0` (49,084 pages, the corpus Qari's card cites) with the same 5-gram / Shingle-50 rules as Waraqa's sources; flags feed a new `unflagged_qari_text` slice and the "available screens" union. Without the new flag the audit reproduces every field of the pre-Gate-3 `contamination_audit.json` exactly; it only adds the new Qari fields, which are then empty. `CONTAMINATION.md` also reports Gemini's `RECITATION` refusals (82/200 KITAB Hindawi) as a memorisation signal: answered pages of those sets may be flattered too.
 7. **Reporting rules for Step 4.** Headline scoring stays uncapped and unclipped. `BENCHMARKS.md` adds a long-tail section per dataset and model (page median, upstream `nuqta_score` clip at `2 × reference + 20`, answered-only, output-cap hits, refusals, blank outputs), shows the pre-registered enlarged-Tesseract variants as non-ranked `◇` columns in the main tables, keeps archival Nuqta files and other companions in the Appendix, and takes all speed numbers from the latency track. `eval/score_suite.py` now also treats `IMAGE_SAFETY` and `OTHER` as refusal reasons when the output is empty, matching the Gemini runner (no existing row is affected).
-8. **Verdict wording (after seeing results).** The pre-committed README verdict already printed "statistically tied" for the Printed-5 clause when the paired bootstrap CI includes 0, but its out-of-scope clause always printed "N× lower error". It now uses the same rule: when the Waraqa vs Nuqta-4B out-of-scope CI includes 0 it says the gap is not statistically significant. Numbers and the comparison pair are unchanged.
+8. **Verdict wording (after seeing results).** The pre-committed README verdict already printed "statistically tied" for the Printed-5 clause when the paired bootstrap CI includes 0, but its out-of-scope clause always printed "N× lower error". It now uses the same rule: when the Waraqa vs Nuqta-4B out-of-scope CI includes 0 it says the gap is not statistically significant. Numbers and the comparison pair are unchanged. Because that wording alone can make Waraqa look close out of scope, the notes printed right after the verdict (in this file and the README) also give its out-of-scope gap to Nuqta-0.8B, which is significant, and explain that Nuqta-4B's interval is wide because of two outputs that repeat until the token limit.
 9. **Gate 4 notes (2026-12-18).** The first `diag_wrap.py` (SHA-256 `370d41e8…`, kept as `diag_wrap_v1.py`) produced only the Qari enlarged-Hindawi run. Its ID filter also filtered the Nuqta runner's up-front full-stream check, so both Nuqta out-of-scope runs stopped before loading a model. The second version (`81a31b96…`, published as `diag_wrap_v2.py`) filters only the main loop; it produced both Qari no-cap runs and the repeated Nuqta out-of-scope runs (05:20–05:23 UTC, `gate3_followup.sh`, which logged no load sidecar; `sar`: 1-min load 1.45 at 05:20, 0.03 at 05:30, no other heavy job). In the Qari no-cap run, 10 of the 145 shrunk Misraj pages (5.5–26 MP) fail at full size with an image-token count mismatch in the transformers 5.27.1 Qwen3-VL processing path (input truncated at about 5,120 tokens; the limit's source was not traced); the sensitivity table keeps their capped outputs and says so.
 10. **Gate 4 additions (after seeing results).** README notes now report: the pairwise vs Holm-adjusted significance of the Printed-5 lead; Waraqa's development exposure (and its never-seen SynthesizeAr / ISI-PPT numbers); the official two-decimal KITAB macros; clipped scores for Nuqta-4B, Qari and Gemini; Qari with Hindawi page enlargement; and the Nuqta-4B Misraj engine effect (one page that loops under transformers but not in Salah's vLLM file, shown in a new sensitivity table). The paired-bootstrap table labels its verdict column as unadjusted. No score, configuration or Holm family changed.
 11. **Owner-approved extra checks and publication (2026-12-18).** (a) **Gemini:** the 33 rows cut short under the 8,192-token limit (the 32 cap hits plus `kitab_synthesizear:136`, which ended `STOP` with no output after 7,862 thinking tokens, cause unconfirmed) were re-sent with `maxOutputTokens = 65536` (the API default) and nothing else changed, reusing the frozen runner's own request code (`step4/gemini_rerun_rows.py`, cost $0.88 at the introductory rate). None hit the new limit; one returned a `SAFETY` refusal, scored as empty like every headline refusal. (b) **Qari:** all 2,262 headline items were re-run with its card's sampling settings, i.e. the base model's `generation_config.json` (temperature 0.7, top_p 0.8, top_k 20, repetition penalty 1.0), seeding torch before each `generate()` from SHA-256 of seed, dataset and item ID (`diag_wrap_v3.py`, `gate4_qari_sampling.sh`; this launcher waits only for free GPU memory, because CPU load cannot change seeded outputs and no timing from this run is reported). Both are sensitivity tables only; headline numbers keep the pre-registered settings. (c) **Publication:** the rebuilt side-by-side page is published at a new URL (the old page is left untouched); the competitor runners are published in `eval/competitors/` with only machine-path lines changed (as-run and published SHA-256s in its `MANIFEST.md`); per-item outputs with reference text removed, every run config, all score files and the byte-identical as-run scripts go into the `benchmarks-2026-12-18` release asset.

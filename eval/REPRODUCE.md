@@ -86,6 +86,21 @@ cp runs/eval_v1/step4/final/benchmarks_pareto.svg assets/benchmarks_pareto.svg
 git status --short   # prints nothing: BENCHMARKS.md, the chart and README.md are unchanged
 ```
 
+CONTAMINATION.md is rendered from the saved audit, which needs none of the training sources:
+
+```bash
+.venv/bin/python - <<'PY'
+import json
+from pathlib import Path
+from eval.audit_contamination import count_refusal_finish_reasons, render_contamination_markdown
+R = Path("runs/eval_v1")
+audit = json.loads((R / "contamination_audit.json").read_text(encoding="utf-8"))
+recitation = {"model": "Gemini 3.8 Flash", "datasets": count_refusal_finish_reasons(R / "gemini_3_8_flash")}
+Path("CONTAMINATION.md").write_text(render_contamination_markdown(audit, recitation), encoding="utf-8")
+PY
+git status --short CONTAMINATION.md   # prints nothing
+```
+
 ## 5. Re-run Waraqa
 
 Run from the `03920c5` worktree, which holds the Waraqa code that made the published runs. The full headline run
@@ -239,6 +254,7 @@ Score a new run with the step 3 command, giving its folder in place of the publi
 ## What stays local
 
 - **Training-data overlap.** [`eval/audit_contamination.py`](audit_contamination.py) compares every test item
-  with Waraqa's training sources, which are not published. CONTAMINATION.md lists the SHA-256 of each source it read.
+  with Waraqa's training sources, which are not published. CONTAMINATION.md lists the SHA-256 of each source it read;
+  re-rendering it from the saved audit (step 4) needs none of them.
 - **Speed.** [`eval/latency_track.py`](latency_track.py) rebuilds the published speed table from the timed runs.
   New timings depend on your hardware and on other load on the machine.

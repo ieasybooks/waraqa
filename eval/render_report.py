@@ -288,6 +288,154 @@ def render_precommitted_verdict(
     )
 
 
+DEFAULT_DEV_IDS_PATH = REPO_ROOT / "eval" / "dev_ids.json"
+
+
+def _load_dev_ids_summary(path: Path = DEFAULT_DEV_IDS_PATH) -> dict[str, Any] | None:
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+_SMALL_NUMBER_WORDS = {
+    1: "one",
+    2: "two",
+    3: "three",
+    4: "four",
+    5: "five",
+    6: "six",
+    7: "seven",
+    8: "eight",
+    9: "nine",
+    10: "ten",
+}
+
+
+def _short_set_name(ds: str) -> str:
+    return DATASET_LABELS.get(ds, (ds, ""))[0].removeprefix("KITAB ").split(" (")[0]
+
+
+def _short_model_name(display_names: dict[str, str], key: str) -> str:
+    return display_names.get(key, key).split(" (")[0]
+
+
+def _join_words(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def render_verdict_notes(
+    scores: dict[str, Any],
+    *,
+    waraqa_key: str,
+    nuqta4b_key: str,
+    display_names: dict[str, str],
+    contamination: dict[str, Any] | None = None,
+    dev_ids: dict[str, Any] | None = None,
+) -> str:
+    """Caveats printed right after the pre-committed verdict, in BENCHMARKS.md and README.md.
+
+    The verdict compares one pre-registered pair; this adds what a reader needs to weigh it: the Holm-corrected
+    result across all systems, where the Printed-5 lead comes from, which items Waraqa saw during development,
+    and how far behind Waraqa is out of scope. Returns "" when ``scores`` lack the comparisons (draft inputs).
+    Raises when the measured results no longer fit a sentence, so the text cannot silently go wrong.
+    """
+    models = scores["models"]
+    w, n4 = models[waraqa_key], models[nuqta4b_key]
+    w_name, n4_name = _short_model_name(display_names, waraqa_key), _short_model_name(display_names, nuqta4b_key)
+    printed = list(DATASET_GROUPS["kitab_printed"])
+    oos = list(DATASET_GROUPS["kitab_oos"])
+    pair = _find_macro_comparison(scores, waraqa_key, nuqta4b_key, "kitab_printed_5")
+    p5_rw = scores.get("row_winners", {}).get("kitab_macro", {}).get("kitab_printed_5")
+    headline = scores.get("row_winners", {}).get("headline_models") or []
+    if pair is None or p5_rw is None or not all(d in w["datasets"] and d in n4["datasets"] for d in printed):
+        return ""
+
+    def pct(x: float) -> str:
+        return f"{100 * x:.2f}%"
+
+    if p5_rw.get("best") != waraqa_key or p5_rw.get("bold_winner") is not None:
+        raise ValueError("verdict notes assume Waraqa has the lowest Printed-5 CER without a Holm-significant lead")
+    wa, nu = w["datasets"], n4["datasets"]
+    gaps = {d: wa[d]["cer"] - nu[d]["cer"] for d in printed}
+    driver = min(gaps, key=lambda d: gaps[d])
+    rest = [d for d in printed if d != driver]
+    w_rest = sum(wa[d]["cer"] for d in rest) / len(rest)
+    n_rest = sum(nu[d]["cer"] for d in rest) / len(rest)
+    gap_txt = ", ".join(f"{100 * gaps[d]:+.2f} ({_short_set_name(d)})" for d in printed)
+    w_off = w["kitab_summary"]["kitab_printed_5"]["cer_official_2dp"]
+    n_off = n4["kitab_summary"]["kitab_printed_5"]["cer_official_2dp"]
+    n_systems = _SMALL_NUMBER_WORDS.get(len(headline), str(len(headline)))
+    printed_txt = (
+        f"The verdict compares {w_name.split()[0]} with {n4_name} only, the pair fixed before the runs (paired "
+        f"bootstrap p = {pair['p_value']:.4f}). {w_name.split()[0]} has the lowest KITAB Printed-5 error of all "
+        f"{n_systems} systems, but with Holm correction across the {p5_rw['holm_family_size']} row tests that lead "
+        f"is not significant (adjusted p = {p5_rw['p_holm']:.3f}), so it is not bolded. The official KITAB macro, "
+        f"which rounds each set's CER to a whole percent before averaging, gives {pct(w_off)} vs {pct(n_off)}. Most "
+        f"of the lead comes from one set: per set, {w_name.split()[0]} minus {n4_name} is {gap_txt} points, and "
+        f"without {_short_set_name(driver)} ({wa[driver]['samples']} items) the average is {pct(w_rest)} vs "
+        f"{pct(n_rest)}."
+    )
+
+    if dev_ids is not None and contamination is not None:
+        dev = dev_ids["datasets"]
+        full_dev = [
+            _short_set_name(d) for d in printed if dev[d]["previously_evaluated_count"] == dev[d]["total_items"]
+        ]
+        part_dev = []
+        for d in printed:
+            n_eval, n_dup = dev[d]["previously_evaluated_count"], dev[d]["same_book_or_cluster_exposed_count"]
+            if 0 < n_eval < dev[d]["total_items"]:
+                dup = f" (and {n_dup} more with identical references)" if n_dup else ""
+                part_dev.append(f"{n_eval} of {dev[d]['total_items']} {_short_set_name(d)} items{dup}")
+        same_book = contamination["datasets"]["kitab_hindawi"]["waraqa_same_book_training_count"]
+        unseen = [
+            d for d in printed if w.get("sensitivity", {}).get(d, {}).get("never_seen", {}).get("cer") is not None
+        ]
+        unseen_txt = " and ".join(
+            f"{pct(w['sensitivity'][d]['never_seen']['cer'])} vs {pct(n4['sensitivity'][d]['never_seen']['cer'])}"
+            f"{f' for {n4_name}' if i == 0 else ''} on {_short_set_name(d)}"
+            for i, d in enumerate(unseen)
+        )
+        printed_txt += (
+            f" {w_name.split()[0]}'s development checks evaluated every item of {_join_words(full_dev)}, plus "
+            f"{_join_words(part_dev)}, and {same_book} Hindawi pages come from books sampled into its training corpus; "
+            f"see [CONTAMINATION.md](CONTAMINATION.md)."
+            + (f" On the items it never saw during development, it scores {unseen_txt}." if unseen else "")
+        )
+
+    # Out of scope: the pre-registered pair can look close; say who is clearly ahead and why the CI is wide.
+    oos_parts = []
+    for key in headline:
+        comp = _find_macro_comparison(scores, waraqa_key, key, "kitab_oos_8") if key != waraqa_key else None
+        if comp and comp.get("ci_reliable") and comp.get("significant") and comp["diff_a_minus_b"] > 0:
+            lo, hi = comp["ci95"]
+            oos_parts.append(
+                f"{_short_model_name(display_names, key)} "
+                f"({pct(models[key]['kitab_summary']['kitab_oos_8']['cer_unrounded'])}; Δ = "
+                f"{100 * comp['diff_a_minus_b']:+.2f} pp, 95% CI [{100 * lo:+.2f}, {100 * hi:+.2f}] pp, "
+                f"p = {comp['p_value']:.4f})"
+            )
+    oos_txt = ""
+    if oos_parts:
+        oos_txt = (
+            f"Out of scope, {w_name.split()[0]} "
+            f"({pct(w['kitab_summary']['kitab_oos_8']['cer_unrounded'])}) is clearly behind "
+            f"{_join_words(oos_parts)}."
+        )
+    n4_comp = _find_macro_comparison(scores, waraqa_key, nuqta4b_key, "kitab_oos_8")
+    loops = {d: n4["datasets"][d].get("tails", {}).get("hit_max_tokens", 0) for d in oos if d in n4["datasets"]}
+    loops = {d: k for d, k in loops.items() if k}
+    if n4_comp and n4_comp.get("winner") == "tie" and loops and all(d in n4["datasets"] for d in oos):
+        n_loops = sum(loops.values())
+        n_items = sum(n4["datasets"][d]["samples"] for d in oos)
+        clipped = sum(n4["datasets"][d]["tails"]["clipped_2x"]["cer"] for d in oos) / len(oos)
+        where = _join_words([f"{_SMALL_NUMBER_WORDS.get(k, str(k))} on {_short_set_name(d)}" for d, k in loops.items()])
+        oos_txt += (
+            f" {n4_name}'s interval is wide because {_SMALL_NUMBER_WORDS.get(n_loops, str(n_loops))} of its "
+            f"{n_items:,} outputs ({where}) repeat until its token limit; with the optional clip rule in Nuqta's "
+            f"scorer, its out-of-scope average is {pct(clipped)}."
+        )
+    return printed_txt + ("\n\n" + oos_txt.strip() if oos_txt else "")
+
+
 def render_benchmarks_markdown(
     scores: dict[str, Any],
     *,
@@ -347,6 +495,17 @@ def render_benchmarks_markdown(
     n_rep = int(scores.get("bootstrap_replicates") or 0)
     b_seed = scores.get("bootstrap_seed", 0)
 
+    w_prov = models.get(waraqa_key, {}).get("provenance", {}) if waraqa_key else {}
+    version_line = (
+        [
+            f"{_short_model_name(display_names, waraqa_key)} was run as package version "
+            f"`{w_prov['waraqa_version']}` at commit `{str(w_prov['git_sha'])[:7]}`; later versions may score "
+            "differently."
+        ]
+        if waraqa_key and w_prov.get("waraqa_version") and w_prov.get("git_sha")
+        else []
+    )
+
     lines: list[str] = ["# Waraqa Reproducible Benchmarks", ""]
     if gate_failures:
         lines.extend(
@@ -365,6 +524,7 @@ def render_benchmarks_markdown(
             "scorer (`eval/vendor/kitab_official.py`) and Nuqta's implementation of the Misraj-DocOCR / Baseer",
             "metrics (`eval/vendor/nuqta_score.py`; Misraj published no scoring code). Plain exact-letter CER is an",
             "extra metric this harness adds.",
+            *version_line,
             *(
                 [
                     "",
@@ -415,6 +575,16 @@ def render_benchmarks_markdown(
                 allow_draft=allow_draft,
             )
             lines.extend(["## Headline Summary", "", f"> {verdict}", ""])
+            notes = render_verdict_notes(
+                scores,
+                waraqa_key=waraqa_key,
+                nuqta4b_key=nuqta4b_key,
+                display_names=display_names,
+                contamination=contamination,
+                dev_ids=_load_dev_ids_summary(),
+            )
+            if notes:
+                lines.extend([notes, ""])
 
     def _track_models(ds_names: list[str] | tuple[str, ...]) -> list[str]:
         """Columns for one track: only models with at least one of its datasets scored."""
@@ -468,7 +638,12 @@ def render_benchmarks_markdown(
     for ds_name in DATASET_GROUPS["kitab_printed"]:
         lines.append(_dataset_row(ds_name, cols_1a))
     lines.append(
-        _macro_row("kitab_printed_5", "5-Set Printed Avg (derived subgroup)", "official 2dp (unrounded)", cols_1a)
+        _macro_row(
+            "kitab_printed_5",
+            "5-Set Printed Avg (derived subgroup)",
+            "official, sets rounded to whole % (unrounded)",
+            cols_1a,
+        )
     )
     lines.append("")
 
@@ -483,8 +658,19 @@ def render_benchmarks_markdown(
     )
     for ds_name in DATASET_GROUPS["kitab_oos"]:
         lines.append(_dataset_row(ds_name, cols_1b))
-    lines.append(_macro_row("kitab_oos_8", "8-Set Out-of-Scope Avg (derived)", "official 2dp (unrounded)", cols_1b))
-    lines.append(_macro_row("kitab_all_13", "All-13 Official KITAB-Bench Macro", "official 2dp (unrounded)", cols_1b))
+    lines.append(
+        _macro_row(
+            "kitab_oos_8", "8-Set Out-of-Scope Avg (derived)", "official, sets rounded to whole % (unrounded)", cols_1b
+        )
+    )
+    lines.append(
+        _macro_row(
+            "kitab_all_13",
+            "All-13 Official KITAB-Bench Macro",
+            "official, sets rounded to whole % (unrounded)",
+            cols_1b,
+        )
+    )
     lines.append("")
 
     # Track 2: Mixed Documents & Tables (Official Baseer/Misraj + Symmetric Plain Exact-Letter CER)
@@ -537,7 +723,7 @@ def render_benchmarks_markdown(
     # Track 3: Al-Ghayah-50 Case Study (KITAB CER & Legacy Base CER ONLY — zero Exact-Letter/tashkeel claims!)
     lines.extend(
         [
-            "## Track 3 (Phase 1) — Classical Turath Case Study (`Al-Ghayah-50`, 1 Book)",
+            "## Track 3 — Classical Turath Case Study (`Al-Ghayah-50`, 1 Book)",
             "",
             "> **Scope note:** Single classical work (`freococo/ocr_arabic_books`, CC BY-NC-ND 4.0 — retrieved by",
             "> deterministic stride `range(30, 1991, 40)`, never redistributed; all 50 pages come from a v1",
@@ -1163,6 +1349,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--benchmarks-md", type=Path, help="output BENCHMARKS.md path")
     ap.add_argument("--pareto-svg", type=Path, help="output two-panel Pareto SVG path")
     ap.add_argument("--verdict-out", type=Path, help="optional file to write pre-committed verdict sentence")
+    ap.add_argument(
+        "--verdict-notes-out", type=Path, help="optional file to write the caveats printed after the verdict"
+    )
     ap.add_argument("--allow-draft", action="store_true", help="allow rendering partial/unverified draft reports")
     ap.add_argument("--latency", type=Path, help="latency_track.json from eval/latency_track.py")
     ap.add_argument("--sensitivity-runs", type=Path, help="diagnostic sections JSON from eval/gate3_sensitivity.py")
@@ -1275,6 +1464,19 @@ def main(argv: list[str] | None = None) -> int:
         if gate_failures and not verdict.startswith("**[DRAFT / UNVERIFIED]**"):
             verdict = f"**[DRAFT / UNVERIFIED]** {verdict}"
         prepared.append((args.verdict_out, verdict + "\n"))
+
+    if args.verdict_notes_out is not None:
+        if not waraqa_key or not nuqta4b_key:
+            raise ValueError("--verdict-notes-out requires waraqa_key and nuqta4b_key in --metadata")
+        notes = render_verdict_notes(
+            scores,
+            waraqa_key=waraqa_key,
+            nuqta4b_key=nuqta4b_key,
+            display_names=display_names,
+            contamination=contamination,
+            dev_ids=_load_dev_ids_summary(),
+        )
+        prepared.append((args.verdict_notes_out, notes + "\n"))
 
     if args.pareto_svg is not None:
         pts_printed, pts_all13 = [], []

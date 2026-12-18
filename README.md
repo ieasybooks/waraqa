@@ -86,7 +86,7 @@ for page in result.pages:
 
 ## Benchmarks
 
-Waraqa was benchmarked on the **full** public sets — all 13 KITAB-Bench OCR sets (3,760 items), all 400
+Waraqa v1 (package 0.1.2, commit `03920c5`) was benchmarked on the **full** public sets — all 13 KITAB-Bench OCR sets (3,760 items), all 400
 Misraj-DocOCR pages and all 62 reviewed KITAB-PDF pages — plus a 50-page classical-book case study
 (Al-Ghayah-50), against Nuqta-0.8B and Nuqta-4B, Qari-0.4.0, Gemini 3.8 Flash, Tahweel and Tesseract 5, using the
 unchanged upstream scorers: KITAB-Bench's official scorer and Nuqta's implementation of the Misraj-DocOCR (Baseer)
@@ -100,18 +100,9 @@ everything. A side-by-side viewer with real pages and verbatim outputs from six 
 
 > On full machine-printed Arabic benchmarks (KITAB printed 5 sets, `n = 1,750`), Waraqa (`224.1 MB` complete CPU pipeline) achieves **2.22% CER** — **0.38 pp ahead of** Nuqta-4B (`2.60%`, `9.75 GB GPU`; 95% CI [-0.67, -0.12] pp). On handwriting, medieval manuscripts, antique print, and street signs (KITAB out-of-scope 8 sets, `n = 2,010`), Nuqta-4B scores lower (Nuqta-4B `26.13%` vs Waraqa `39.93%`) but the gap is **not statistically significant**; Δ = `+13.79 pp`, 95% CI [-3.62, +25.23] pp.
 
-The verdict compares Waraqa with Nuqta-4B only, the pair fixed before the runs (paired bootstrap p =
-0.0033). Waraqa has the lowest KITAB Printed-5 error of all seven systems, but with Holm correction
-across the 21 row tests that lead is not significant (adjusted p = 0.056),
-so it is not bolded. The official KITAB macro, which rounds each set's CER to a whole percent before averaging, gives
-2.40% vs
-2.60%. Most of the lead comes from one set: per set,
-Waraqa minus Nuqta-4B is -2.01 (ArabicOCR), -0.89 (Hindawi), -0.30 (SynthesizeAr), +0.51 (PATS-OCR), +0.78 (ISI-PPT) points, and without ArabicOCR (50 items) the average is 2.77% vs 2.75%.
-Waraqa's development checks evaluated every item
-of ArabicOCR, Hindawi and PATS-OCR, plus 100 of 500 SynthesizeAr items (and 9 more with identical references) and 149 of 500 ISI-PPT items, and 50 Hindawi pages come from books sampled into its
-training corpus; see [CONTAMINATION.md](CONTAMINATION.md). On the items it never saw during development, Waraqa scores
-3.59% vs 3.84% for Nuqta-4B on
-SynthesizeAr and 4.28% vs 3.56% on ISI-PPT.
+The verdict compares Waraqa with Nuqta-4B only, the pair fixed before the runs (paired bootstrap p = 0.0033). Waraqa has the lowest KITAB Printed-5 error of all seven systems, but with Holm correction across the 21 row tests that lead is not significant (adjusted p = 0.056), so it is not bolded. The official KITAB macro, which rounds each set's CER to a whole percent before averaging, gives 2.40% vs 2.60%. Most of the lead comes from one set: per set, Waraqa minus Nuqta-4B is -2.01 (ArabicOCR), -0.89 (Hindawi), -0.30 (SynthesizeAr), +0.51 (PATS-OCR), +0.78 (ISI-PPT) points, and without ArabicOCR (50 items) the average is 2.77% vs 2.75%. Waraqa's development checks evaluated every item of ArabicOCR, Hindawi and PATS-OCR, plus 100 of 500 SynthesizeAr items (and 9 more with identical references) and 149 of 500 ISI-PPT items, and 50 Hindawi pages come from books sampled into its training corpus; see [CONTAMINATION.md](CONTAMINATION.md). On the items it never saw during development, it scores 3.59% vs 3.84% for Nuqta-4B on SynthesizeAr and 4.28% vs 3.56% on ISI-PPT.
+
+Out of scope, Waraqa (39.93%) is clearly behind Nuqta-0.8B (17.77%; Δ = +22.15 pp, 95% CI [+20.36, +24.31] pp, p = 0.0001). Nuqta-4B's interval is wide because two of its 2,010 outputs (one on KHATT-Para and one on HistoryAr) repeat until its token limit; with the optional clip rule in Nuqta's scorer, its out-of-scope average is 15.73%.
 
 | System | Model size | KITAB Printed-5 CER ↓ | KITAB All-13 CER ↓ | Misraj plain CER ↓ | KITAB-PDF plain CER ↓ | Al-Ghayah CER ↓ | Median s/page ↓ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -136,7 +127,8 @@ Printed-5 from 91.87% to 24.00%. Most of Gemini's error comes from a few answers
 reasoning text, plus 218 empty `SAFETY`/`RECITATION` refusals out of 2,262 items; its 8,192-token limit also
 counts thinking, and re-running its 33 cut-off rows with the API default of 65,536 tokens gives 59.70% unclipped. Qari's KITAB Hindawi
 CER also drops from 30.80% to 13.15% when its pages are enlarged the way
-Nuqta's are. Decoding Qari with its model card's sampling settings (temperature 0.7, top-p 0.8, top-k 20, one fixed
+Nuqta's are, and the same enlargement takes Tesseract's Printed-5 from 16.74% to 12.86%
+(KITAB Hindawi 30.94% to 11.55%). Decoding Qari with its model card's sampling settings (temperature 0.7, top-p 0.8, top-k 20, one fixed
 seed per page) instead of greedily changes its Printed-5 from 23.44% to 21.80%, mostly through outputs that
 run to the token limit (SynthesizeAr 6 → 2 such pages; PATS-OCR and ISI-PPT one new each), and its
 Misraj-DocOCR MARS from 35.66 to 36.57. **Misraj engine effect:** Salah's archived vLLM outputs for Nuqta-4B score 12.14% Baseer CER on

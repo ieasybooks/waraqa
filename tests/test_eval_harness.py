@@ -24,9 +24,11 @@ from eval.render_report import (
     render_benchmarks_markdown,
     render_pareto_svg,
     render_precommitted_verdict,
+    render_verdict_notes,
     validate_scores_for_publication,
 )
 from eval.run_waraqa import (
+    DATASET_GROUPS,
     DEFAULT_LOCK_PATH,
     is_page,
     iter_jsonl_strict,
@@ -893,7 +895,7 @@ def test_publication_gate_strict_rejections_verdict_pareto_and_appendix() -> Non
     assert "Matched Successful-Only Comparisons" in md
     assert "199/200" in md
     assert "## Appendix — Non-Headline Companions & Diagnostics" in md
-    ag_sec = md.split("## Track 3 (Phase 1)")[1].split("## Sensitivity")[0]
+    ag_sec = md.split("## Track 3 — ")[1].split("## Sensitivity")[0]
     assert "Exact-Letter" not in ag_sec
 
     svg_clean = render_pareto_svg(
@@ -1734,6 +1736,83 @@ def test_strict_scoring_checks_tesseract_psm_and_enlargement(tmp_path: Path) -> 
         load(row | {"psm": 7}, native)
     with pytest.raises(ValueError, match="lacks 'route'"):
         load({k: v for k, v in row.items() if k != "route"}, native)
+
+
+def _notes_scores() -> dict:
+    printed = list(DATASET_GROUPS["kitab_printed"])
+    oos = list(DATASET_GROUPS["kitab_oos"])
+
+    def model(p5: dict[str, float], oos_cer: float, loops: dict[str, int] | None = None) -> dict:
+        loops = loops or {}
+        datasets = {d: {"cer": c, "samples": 100} for d, c in p5.items()}
+        for d in oos:
+            clip = oos_cer - 0.3 if d in loops else oos_cer
+            datasets[d] = {
+                "cer": oos_cer,
+                "samples": 250,
+                "tails": {"hit_max_tokens": loops.get(d, 0), "clipped_2x": {"cer": clip}},
+            }
+        return {
+            "datasets": datasets,
+            "kitab_summary": {
+                "kitab_printed_5": {"cer_unrounded": sum(p5.values()) / 5, "cer_official_2dp": 0.03},
+                "kitab_oos_8": {"cer_unrounded": oos_cer},
+            },
+        }
+
+    def comp(diff: float, lo: float, hi: float, winner: str) -> dict:
+        sig = winner != "tie"
+        return {
+            "diff_a_minus_b": diff,
+            "ci95": [lo, hi],
+            "p_value": 0.0001 if sig else 0.2,
+            "ci_reliable": True,
+            "significant": sig,
+            "winner": winner,
+        }
+
+    return {
+        "models": {
+            "w": model(dict.fromkeys(printed, 0.02) | {"kitab_arabicocr": 0.01}, 0.40),
+            "n4": model(dict.fromkeys(printed, 0.03), 0.30, {"kitab_historyar": 1, "kitab_khattparagraph": 1}),
+            "n08": model(dict.fromkeys(printed, 0.03), 0.18),
+        },
+        "comparisons": {
+            "w__vs__n4": {
+                "kitab_macro": {
+                    "kitab_printed_5": comp(-0.012, -0.02, -0.001, "A") | {"p_value": 0.0033},
+                    "kitab_oos_8": comp(0.10, -0.03, 0.25, "tie"),
+                }
+            },
+            "w__vs__n08": {"kitab_macro": {"kitab_oos_8": comp(0.22, 0.20, 0.24, "B")}},
+        },
+        "row_winners": {
+            "headline_models": ["w", "n08", "n4"],
+            "kitab_macro": {
+                "kitab_printed_5": {"best": "w", "bold_winner": None, "holm_family_size": 21, "p_holm": 0.056}
+            },
+        },
+    }
+
+
+def test_verdict_notes_give_the_holm_result_and_who_leads_out_of_scope() -> None:
+    names = {"w": "Waraqa v1 (CPU)", "n4": "Nuqta-4B (GPU)", "n08": "Nuqta-0.8B (GPU)"}
+    scores = _notes_scores()
+    notes = render_verdict_notes(scores, waraqa_key="w", nuqta4b_key="n4", display_names=names)
+    printed_txt, oos_txt = notes.split("\n\n")
+    assert "lowest KITAB Printed-5 error of all three systems" in printed_txt
+    assert "(adjusted p = 0.056), so it is not bolded" in printed_txt
+    assert "without ArabicOCR (100 items) the average is 2.00% vs 3.00%" in printed_txt
+    assert oos_txt.startswith("Out of scope, Waraqa (40.00%) is clearly behind Nuqta-0.8B (18.00%; Δ = +22.00 pp")
+    assert "two of its 2,000 outputs (one on KHATT-Para and one on HistoryAr) repeat until its token limit" in oos_txt
+    assert oos_txt.endswith("its out-of-scope average is 22.50%.")
+
+    # Draft inputs without the comparisons render no notes; a result that no longer fits the text fails loudly.
+    draft = {"models": scores["models"]}
+    assert render_verdict_notes(draft, waraqa_key="w", nuqta4b_key="n4", display_names=names) == ""
+    scores["row_winners"]["kitab_macro"]["kitab_printed_5"]["best"] = "n4"
+    with pytest.raises(ValueError, match="lowest Printed-5 CER"):
+        render_verdict_notes(scores, waraqa_key="w", nuqta4b_key="n4", display_names=names)
 
 
 def test_strict_scoring_requires_the_declared_dataset_files(tmp_path: Path) -> None:

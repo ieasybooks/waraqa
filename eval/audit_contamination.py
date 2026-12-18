@@ -914,11 +914,13 @@ def _recitation_lines(recitation: dict[str, Any] | None) -> list[str]:
         f"`{ds}` {c.get('RECITATION', 0)}/{c['items']}" for ds, c in sorted(rows.items()) if c.get("RECITATION", 0)
     ]
     return [
-        f"- **Behavioural memorisation signal ({recitation['model']}):** the API returned an empty "
-        "`RECITATION` refusal (its output matched text it recognises from training or the web) on "
+        f"- **Recitation-filter refusals ({recitation['model']}):** the API returned an empty `RECITATION` "
+        "refusal (its output matched text found on the web or in training data) on "
         + ", ".join(parts)
-        + ". These pages are scored as empty outputs; the answered pages of the same sets may also be flattered "
-        "by memorisation, so cloud-model scores on them are not clean-test evidence.",
+        + ". These pages are scored as empty outputs. A correct transcription of a book that is online also "
+        "matches web text, so a refusal shows the page's text is online, not that the model memorised it; "
+        "still, the model may have seen these books, so cloud-model scores on these sets are not clean-test "
+        "evidence.",
     ]
 
 
