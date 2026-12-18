@@ -110,7 +110,25 @@ ROW_IDENTITY_KEYS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("model_commit_sha", ("hf_commit_sha", "adapter_commit_sha")),
     ("decoding_sha256", ("decoding_sha256",)),
     ("runner_sha256", ("runner_sha256",)),
+    ("base_commit_sha", ("base_commit_sha",)),
+    ("model_id", ("model_id",)),
+    ("tahweel_binary_sha256", ("tahweel_binary_sha256",)),
+    ("cli_config_sha256", ("cli_config_sha256",)),
 )
+
+# Fields each competitor runner writes on every row of a fresh run (``model_family`` in run_config.json).
+# Strict scoring requires them, so rows written by another runner, which lack them, cannot pass as this one's.
+# Runs from other families (Waraqa, which has its own checks, and the GGUF timing runs) are not covered.
+REQUIRED_ROW_IDENTITY_BY_FAMILY: dict[str, tuple[str, ...]] = {
+    "nuqta": ("competitor_key", "variant", "model_commit_sha", "decoding_sha256", "runner_sha256"),
+    "qari": ("competitor_key", "variant", "model_commit_sha", "base_commit_sha", "decoding_sha256", "runner_sha256"),
+    "gemini": ("competitor_key", "model_id", "decoding_sha256", "runner_sha256"),
+    "tahweel": ("competitor_key", "tahweel_binary_sha256", "cli_config_sha256", "runner_sha256"),
+    "tesseract": ("route",),
+}
+
+# The page segmentation mode run_tesseract.py uses for each route.
+TESSERACT_ROUTE_PSM: dict[str, int] = {"page": 3, "line-split": 6, "psm6": 6, "psm7": 7}
 
 PINNED_VENDOR_SHA256: dict[str, str] = {
     "kitab_official.py": "0b8b3bc815b3484a90fdb62538e44ec6ba2bd8d6084919afbb3fadb8545de05d",
@@ -372,6 +390,26 @@ def tashkeel_and_confusion_metrics(refs: list[str], hyps: list[str]) -> dict[str
 
 
 # --------------------------------------------------------------------------- row loading & strict validation
+def _check_tesseract_row(rec: dict[str, Any], run_config: dict[str, Any], *, context: str) -> None:
+    """Check a Tesseract row's PSM and image enlargement against the run's recorded settings.
+
+    The route itself is checked against the run's mode and the image geometry by the caller.
+    """
+    route, psm = rec.get("route"), rec.get("psm")
+    if psm != TESSERACT_ROUTE_PSM.get(str(route)):
+        raise ValueError(f"{context} psm={psm!r} does not match route={route!r}")
+    w, h = rec.get("width"), rec.get("height")
+    prep = (rec.get("prep_width"), rec.get("prep_height"))
+    if run_config.get("enlarge_24mp"):
+        if not all(isinstance(v, int) and not isinstance(v, bool) for v in prep):
+            raise ValueError(f"{context} lacks integer prep_width/prep_height, which enlarged runs record")
+    elif prep != (None, None) and prep != (w, h):
+        # Runs from before prep_* was recorded have neither field; later native runs record the original size.
+        raise ValueError(
+            f"{context} was enlarged to {prep[0]}x{prep[1]} from {w}x{h}, but run_config.json has enlarge_24mp off"
+        )
+
+
 def load_prediction_rows(
     path: Path,
     *,
@@ -457,6 +495,12 @@ def load_prediction_rows(
     cfg_force_mode = run_config.get("force_mode") if run_config else None
     cfg_git_sha = run_config.get("git_sha") if run_config else None
     cfg_waraqa_ver = run_config.get("waraqa_version") if run_config else None
+    family = (
+        run_config.get("model_family")
+        if strict and run_config and run_config.get("provenance_kind") == "fresh_run"
+        else None
+    )
+    required_row_keys = REQUIRED_ROW_IDENTITY_BY_FAMILY.get(str(family), ())
 
     rows: list[dict[str, Any]] = []
     n_errors = 0
@@ -525,6 +569,13 @@ def load_prediction_rows(
                         f"{path} ({dataset_name}): {row_key} mismatch for {sid!r} "
                         f"({rec[row_key]!r} != run_config.json {expected!r})"
                     )
+            for row_key in required_row_keys:
+                if rec.get(row_key) is None:
+                    raise ValueError(
+                        f"{path} ({dataset_name}): row {sid!r} lacks {row_key!r}, which every {family!r} run records"
+                    )
+            if family == "tesseract" and rec.get("route") != "error":
+                _check_tesseract_row(rec, run_config, context=f"{path} ({dataset_name}): row {sid!r}")
         if canonical_img_hashes and (is_fresh_waraqa or rec.get("image_sha256")):
             row_isha = _norm_sha256(rec.get("image_sha256"), field="image_sha256", context=f"{path} ({sid})")
             if row_isha != canonical_img_hashes[sid].lower():
@@ -1441,6 +1492,18 @@ def _verify_archival_file_digest(
 
 
 def _read_model_provenance(pred_dir: Path, lock_sha: str | None) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    prov, cfg = _read_run_config_provenance(pred_dir, lock_sha)
+    # Diagnostic runs made through tools/diag_wrap.py keep the runner's own run_config.json, which does not know
+    # the wrapper changed a setting; the wrapper's diag_meta.json sidecar records that instead.
+    diag_meta_path = pred_dir / "diag_meta.json"
+    if diag_meta_path.is_file():
+        meta = json.loads(diag_meta_path.read_text(encoding="utf-8"))
+        prov["diagnostic_override"] = True
+        prov["diag_meta_kind"] = meta.get("kind") if isinstance(meta, dict) else None
+    return prov, cfg
+
+
+def _read_run_config_provenance(pred_dir: Path, lock_sha: str | None) -> tuple[dict[str, Any], dict[str, Any] | None]:
     cfg_path = pred_dir / "run_config.json"
     if not cfg_path.is_file():
         return (
@@ -1936,6 +1999,12 @@ def main(argv: list[str] | None = None) -> int:
     unknown_hl = [lbl for lbl in headline_labels if lbl not in scored]
     if unknown_hl:
         raise ValueError(f"--headline-models contains unknown model labels: {unknown_hl} (available: {labels})")
+    diagnostic_hl = [lbl for lbl in headline_labels if scored[lbl].get("provenance", {}).get("diagnostic_override")]
+    if diagnostic_hl:
+        raise ValueError(
+            f"--headline-models contains diagnostic runs, which never rank: {diagnostic_hl} "
+            "(diagnostic_override in run_config.json, or a diag_meta.json sidecar)"
+        )
     excluded_from_headline = [lbl for lbl in labels if lbl not in headline_labels]
     row_winners: dict[str, Any] = {
         "headline_models": headline_labels,

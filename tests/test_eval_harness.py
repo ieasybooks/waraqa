@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from huggingface_hub.constants import HF_HUB_CACHE
 from sacrebleu import corpus_chrf
 
 from eval.audit_contamination import (
@@ -17,6 +18,7 @@ from eval.audit_contamination import (
     render_contamination_markdown,
     run_contamination_audit,
 )
+from eval.fetch_acceptance_fixtures import HF_PRED_COMMIT, HF_PRED_REPO, MISRAJ_CACHE_DIR
 from eval.render_report import (
     _resolve_verified_disk_mb,
     render_benchmarks_markdown,
@@ -1086,8 +1088,16 @@ def test_strict_provenance_schema_fresh_and_archival_and_pareto_cli(tmp_path: Pa
             )
 
     # 2c. Legitimate non-Waraqa competitor fresh_run (no Waraqa keys or model_reader_sha256) passes cleanly!
+    comp_ident = {
+        "competitor_key": "nuqta-4b",
+        "variant": "recommended",
+        "model_commit_sha": "fc8aea83",
+        "decoding_sha256": "d586",
+        "runner_sha256": "b2b6",
+    }
     comp_rows = [
-        {"id": sid, "dataset": "kitab_historicalbooks", "image_sha256": hb_imgs[sid], "hyp": "نص"} for sid in hb_refs
+        {"id": sid, "dataset": "kitab_historicalbooks", "image_sha256": hb_imgs[sid], "hyp": "نص", **comp_ident}
+        for sid in hb_refs
     ]
     comp_jsonl = tmp_path / "comp.jsonl"
     comp_jsonl.write_text("\n".join(json.dumps(r) for r in comp_rows) + "\n", encoding="utf-8")
@@ -1125,6 +1135,28 @@ def test_strict_provenance_schema_fresh_and_archival_and_pareto_cli(tmp_path: Pa
     assert score_main([str(int8_dir), "--bootstrap", "0", "--json", str(scores_int8_json)]) == 0
     s_int8 = json.loads(scores_int8_json.read_text(encoding="utf-8"))
     assert "waraqa_fp16_spoof" not in s_int8["row_winners"]["headline_models"]
+
+    # 3b. A diag_meta.json sidecar (written by tools/diag_wrap.py) marks a run diagnostic: it is left out of the
+    #     default headline models, and naming it in --headline-models fails.
+    fp16_dir, diag_dir = tmp_path / "waraqa_fp16", tmp_path / "waraqa_diag"
+    for d in (fp16_dir, diag_dir):
+        d.mkdir()
+        (d / "kitab_historicalbooks.jsonl").write_text(
+            "\n".join(json.dumps(r) for r in base_rows) + "\n", encoding="utf-8"
+        )
+        (d / "run_config.json").write_text(json.dumps(fresh_cfg), encoding="utf-8")
+    (diag_dir / "diag_meta.json").write_text(json.dumps({"kind": "gate3_diagnostic"}), encoding="utf-8")
+    scores_diag_json = tmp_path / "scores_diag.json"
+    assert score_main([str(fp16_dir), str(diag_dir), "--bootstrap", "0", "--json", str(scores_diag_json)]) == 0
+    s_diag = json.loads(scores_diag_json.read_text(encoding="utf-8"))
+    assert s_diag["row_winners"]["headline_models"] == ["waraqa_fp16"]
+    assert s_diag["models"]["waraqa_diag"]["provenance"]["diagnostic_override"] is True
+    assert s_diag["models"]["waraqa_diag"]["provenance"]["diag_meta_kind"] == "gate3_diagnostic"
+    assert "diag_meta_kind" not in s_diag["models"]["waraqa_fp16"]["provenance"]
+    with pytest.raises(ValueError, match=r"diagnostic runs, which never rank: \['waraqa_diag'\]"):
+        score_main(
+            [str(fp16_dir), str(diag_dir), "--headline-models", "waraqa_fp16", "waraqa_diag", "--bootstrap", "0"]
+        )
 
     # 4. Unflagged slice with contamination_sha256=None MUST fail (no None==None bypass!), and n=0 slice keeps '*'!
     scores_unfl = _make_clean_pub_scores(lock_sha)
@@ -1253,11 +1285,10 @@ def test_direct_script_execution_help() -> None:
 
 
 # --------------------------------------------------------------------------- Exact Acceptance Tests
-_NUQTA_MISRAJ_CACHE = Path.home() / ".cache/review-nuqta/misraj_dococr"
+_NUQTA_MISRAJ_CACHE = MISRAJ_CACHE_DIR
+# Where eval/fetch_acceptance_fixtures.py's snapshot_download puts the files, honouring HF_HOME / HF_HUB_CACHE.
 _SALAH_WARAQA_V1_CACHE = (
-    Path.home()
-    / ".cache/huggingface/hub/datasets--SalahALHaismawi--Arabic-OCR-benchmark-predictions/snapshots"
-    / "85f609220fdbd4e843b509730622f153d4d63a59/waraqa-v1"
+    Path(HF_HUB_CACHE) / f"datasets--{HF_PRED_REPO.replace('/', '--')}" / "snapshots" / HF_PRED_COMMIT / "waraqa-v1"
 )
 _REQUIRE_ACCEPTANCE = os.environ.get("WARAQA_REQUIRE_ACCEPTANCE") == "1"
 
@@ -1624,6 +1655,85 @@ def test_strict_scoring_rejects_rows_from_another_model_or_setting(tmp_path: Pat
             load_prediction_rows(p, strict=True, run_config=cfg)
         # Drafts scored with --allow-partial keep the old behaviour.
         load_prediction_rows(p, strict=False, run_config=cfg)
+
+
+def test_strict_scoring_requires_each_runners_identity_fields(tmp_path: Path) -> None:
+    rows = {
+        "nuqta": {
+            "competitor_key": "nuqta-4b",
+            "variant": "recommended",
+            "model_commit_sha": "fc8aea83",
+            "decoding_sha256": "d586",
+            "runner_sha256": "b2b6",
+        },
+        "qari": {
+            "competitor_key": "qari-0.4.0",
+            "variant": "native_cap_2.4mp",
+            "model_commit_sha": "aa65b4a4",
+            "base_commit_sha": "252d592b",
+            "decoding_sha256": "00da",
+            "runner_sha256": "8596",
+        },
+        "gemini": {
+            "competitor_key": "gemini",
+            "model_id": "gemini-3.8-flash",
+            "decoding_sha256": "7c79",
+            "runner_sha256": "01ce",
+        },
+        "tahweel": {
+            "competitor_key": "tahweel",
+            "tahweel_binary_sha256": "0c4c",
+            "cli_config_sha256": "d503",
+            "runner_sha256": "4647",
+        },
+    }
+    p = tmp_path / "preds.jsonl"
+    for family, ident in rows.items():
+        cfg = {"provenance_kind": "fresh_run", "model_family": family}
+        p.write_text(json.dumps({"id": "a:0", "ref": "نص", "hyp": "نص", **ident}) + "\n", encoding="utf-8")
+        assert load_prediction_rows(p, strict=True, run_config=cfg)[0][0]["hyp"] == "نص"
+        for key in ident:
+            # A row written by another runner (e.g. a Tesseract file dropped into a Nuqta folder) lacks these.
+            partial = {k: v for k, v in ident.items() if k != key}
+            p.write_text(json.dumps({"id": "a:0", "ref": "نص", "hyp": "نص", **partial}) + "\n", encoding="utf-8")
+            with pytest.raises(ValueError, match=f"lacks '{key}', which every '{family}' run records"):
+                load_prediction_rows(p, strict=True, run_config=cfg)
+            load_prediction_rows(p, strict=False, run_config=cfg)
+            # Archival imports are checked against pinned file digests instead.
+            load_prediction_rows(p, strict=True, run_config=cfg | {"provenance_kind": "verified_archival"})
+        # The new identity fields must also agree with run_config.json when it records them.
+        for key in ("base_commit_sha", "model_id", "tahweel_binary_sha256", "cli_config_sha256"):
+            if key in ident:
+                p.write_text(json.dumps({"id": "a:0", "ref": "نص", "hyp": "نص", **ident}) + "\n", encoding="utf-8")
+                with pytest.raises(ValueError, match=f"{key} mismatch"):
+                    load_prediction_rows(p, strict=True, run_config=cfg | {key: "other"})
+
+
+def test_strict_scoring_checks_tesseract_psm_and_enlargement(tmp_path: Path) -> None:
+    native = {"provenance_kind": "fresh_run", "model_family": "tesseract", "force_mode": "psm6"}
+    enlarged = native | {"enlarge_24mp": True}
+    row = {"id": "a:0", "ref": "نص", "hyp": "نص", "route": "psm6", "psm": 6, "width": 100, "height": 40}
+    p = tmp_path / "preds.jsonl"
+
+    def load(rec: dict, cfg: dict) -> None:
+        p.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+        load_prediction_rows(p, strict=True, run_config=cfg)
+
+    load(row, native)  # rows from before prep_* was recorded
+    load(row | {"prep_width": 100, "prep_height": 40}, native)  # later native rows record the original size
+    load(row | {"prep_width": 400, "prep_height": 160}, enlarged)
+    load({"id": "a:0", "ref": "نص", "hyp": "<<ERROR: bad image>>", "route": "error", "psm": None}, enlarged)
+
+    with pytest.raises(
+        ValueError, match="was enlarged to 400x160 from 100x40, but run_config.json has enlarge_24mp off"
+    ):
+        load(row | {"prep_width": 400, "prep_height": 160}, native)
+    with pytest.raises(ValueError, match="lacks integer prep_width/prep_height"):
+        load(row, enlarged)
+    with pytest.raises(ValueError, match="psm=7 does not match route='psm6'"):
+        load(row | {"psm": 7}, native)
+    with pytest.raises(ValueError, match="lacks 'route'"):
+        load({k: v for k, v in row.items() if k != "route"}, native)
 
 
 def test_strict_scoring_requires_the_declared_dataset_files(tmp_path: Path) -> None:

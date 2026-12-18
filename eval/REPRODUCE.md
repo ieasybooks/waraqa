@@ -72,7 +72,9 @@ of `eval/cluster_maps.json`, so that one field shows your own path.
 `bash runs/eval_v1/step4/run_appendix_scoring.sh` re-scores the appendix tables. Its archival step needs Salah's
 original Misraj files, because the copies in the release have reference text removed and fail the scorer's
 SHA-256 check; re-import the originals with
-[`eval/competitors/import_nuqta_archival.py`](competitors/import_nuqta_archival.py) first.
+[`eval/competitors/import_nuqta_archival.py`](competitors/import_nuqta_archival.py) first. The script is kept as
+it ran: it prints `exit <code>` after each step and carries on after a failure, leaving that step's old JSON in
+place, so check that every step printed `exit 0`.
 
 ## 4. Rebuild the report
 
