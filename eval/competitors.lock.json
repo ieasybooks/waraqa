@@ -1,0 +1,186 @@
+{
+  "schema_version": 2,
+  "frozen_date": "2026-12-16",
+  "policy": {
+    "no_loop_killer": "Mid-generation heuristic loop detectors are forbidden for ALL models. Runaways are measured post-hoc via len(hyp) > 2*len(ref) + 20.",
+    "failure_scoring": "Complete API/runtime errors and empty safety refusals are scored as '' in headline all-items metrics AND reported alongside matched successful-only diagnostics and failure/refusal rates.",
+    "khattparagraph_split": "All fresh competitor runs MUST evaluate ONLY data/train-00000-of-00001.parquet (200 rows, IDs train-00000-of-00001:0..199), excluding obsolete old-00000-of-00001.parquet.",
+    "provenance_contract": "Every competitor output directory (fresh or verified archival import) MUST ship a run_config.json with status='complete', provenance_kind in {'fresh_run','verified_archival'}, total_model_bytes (null only for cloud APIs), lock_sha256, and per-row dataset + image_sha256 (or pinned upstream blob SHA-256s for archival imports)."
+  },
+  "competitors": {
+    "nuqta-0.8b": {
+      "tier": "recurring_core",
+      "hf_repo": "SalahALHaismawi/Nuqta-Arabic-OCR-0.8B",
+      "commit_sha": "a82bd43ace70f6bc3139a65e671541b6245a7ca6",
+      "total_model_bytes": 1820351288,
+      "weight_files": {
+        "model.safetensors": 1779443960,
+        "mtp.safetensors": 40907328
+      },
+      "official_runner": {
+        "upstream_repo": "SalahALHaismawi/nuqta-ocr",
+        "upstream_commit": "9274f2a9b2aa95cb99bb1e7b4d4cc0de90a277c6",
+        "loader_policy": "Locked wrapper invokes verbatim upstream nuqta PROMPTS, prepare(), clean(), and OpenAI/vLLM parameters while loading images strictly via eval/run_waraqa.iter_locked_samples (train-only kitab_khattparagraph, deterministic al_ghayah_50) and emitting run_config.json with provenance_kind='fresh_run', status='complete', lock_sha256, and total_model_bytes."
+      },
+      "decoding": {
+        "temperature": 0.0,
+        "repetition_penalty": 1.0,
+        "enable_thinking": false,
+        "max_tokens": 8192,
+        "max_image_pixels": 2400000,
+        "loop_killer": false
+      },
+      "variants": ["as-given", "recommended (page-enlarging via nuqta.preprocess.is_page)"],
+      "misraj_archival_reuse": {
+        "source": "SalahALHaismawi/nuqta-ocr@9274f2a9b2aa95cb99bb1e7b4d4cc0de90a277c6:benchmarks/predictions/misraj_dococr/",
+        "file_sha256": {
+          "nuqta-ocr-0.8b_as-given.jsonl": "5bf72fdd86391d3e26f3a5838c2714bd88c0d168e9fb79694e7b5d1fe7061f46",
+          "nuqta-ocr-0.8b_recommended.jsonl": "92007afdd3b9cbf051eb384e518aec6701e6cec435625ccdfb6d7f5379853104"
+        },
+        "import_contract": "Importer verifies exact upstream file SHA-256 and writes run_config.json with provenance_kind='verified_archival', status='complete', diagnostic_override=false, total_model_bytes=1820351288, lock_sha256, and source_files_sha256; never infer speed from archival files."
+      }
+    },
+    "nuqta-4b": {
+      "tier": "recurring_core",
+      "hf_repo": "SalahALHaismawi/Nuqta-Arabic-OCR-4B",
+      "commit_sha": "fc8aea831e4280bbe6bd34418ad7d4bcd321e516",
+      "total_model_bytes": 9749762832,
+      "weight_files": {
+        "model.safetensors": 9508562096,
+        "mtp.safetensors": 241200736
+      },
+      "official_runner": {
+        "upstream_repo": "SalahALHaismawi/nuqta-ocr",
+        "upstream_commit": "9274f2a9b2aa95cb99bb1e7b4d4cc0de90a277c6",
+        "loader_policy": "Locked wrapper invokes verbatim upstream nuqta PROMPTS, prepare(), clean(), and OpenAI/vLLM parameters while loading images strictly via eval/run_waraqa.iter_locked_samples (train-only kitab_khattparagraph, deterministic al_ghayah_50) and emitting run_config.json with provenance_kind='fresh_run', status='complete', lock_sha256, and total_model_bytes."
+      },
+      "decoding": {
+        "temperature": 0.0,
+        "repetition_penalty": 1.0,
+        "enable_thinking": false,
+        "max_tokens": 8192,
+        "max_image_pixels": 2400000,
+        "loop_killer": false
+      },
+      "variants": ["as-given", "recommended (page-enlarging via nuqta.preprocess.is_page)"],
+      "hardware_gate": "Run 5-page 2.4 MP exact BF16 VRAM pilot on main-pc RTX 4070 (12 GB) first; if OOM or CPU offloading occurs, run exact BF16 on a 24 GB GPU rather than quantizing.",
+      "misraj_archival_reuse": {
+        "source": "SalahALHaismawi/nuqta-ocr@9274f2a9b2aa95cb99bb1e7b4d4cc0de90a277c6:benchmarks/predictions/misraj_dococr/",
+        "file_sha256": {
+          "nuqta-ocr-4b_as-given.jsonl": "6485908aaa7e00b3fede113937555babc13bdaf15653ebd44737b8b7741253be",
+          "nuqta-ocr-4b_recommended.jsonl": "0f4c5fb1222c6b2c32d4b4389ee85d3a5c3b89cf7dea1a8d0519a669c43a89a8"
+        },
+        "import_contract": "Importer verifies exact upstream file SHA-256 and writes run_config.json with provenance_kind='verified_archival', status='complete', diagnostic_override=false, total_model_bytes=9749762832, lock_sha256, and source_files_sha256; never infer speed from archival files."
+      }
+    },
+    "nuqta-0.8b-gguf-cpu": {
+      "tier": "deployment_timing_check",
+      "hf_repo": "SalahALHaismawi/Nuqta-Arabic-OCR-0.8B-GGUF",
+      "commit_sha": "65f1372ac46f891145b453606af0659fd87e5913",
+      "selected_quant": "Q8_0",
+      "gguf_file": "nuqta-ocr-0.8b-Q8_0.gguf",
+      "mmproj_file": "nuqta-ocr-0.8b-mmproj-f16.gguf",
+      "total_model_bytes": 1077594432,
+      "weight_files": {
+        "nuqta-ocr-0.8b-Q8_0.gguf": 872607744,
+        "nuqta-ocr-0.8b-mmproj-f16.gguf": 204986688
+      },
+      "timing_subset": {
+        "kitab_hindawi": "train-00000-of-00001:0 through train-00000-of-00001:49 (first 50 pages)",
+        "misraj_dococr": "train-00000-of-00002:0 through train-00000-of-00002:49 (first 50 pages)"
+      },
+      "preprocessing": {
+        "primary_cpu_timing": "as-given (no upscaling; capped at max_image_pixels=2400000 matching nuqta as-given)",
+        "secondary_cpu_timing": "recommended (nuqta.preprocess.prepare 2.4 MP page enlargement; reported alongside as-given because 98/100 pages enlarge)"
+      },
+      "prompts": {
+        "kitab_hindawi": "Verbatim nuqta.text.PROMPTS['as-written'] from SalahALHaismawi/nuqta-ocr@9274f2a9 (src/nuqta/text.py)",
+        "misraj_dococr": "Verbatim nuqta.text.PROMPTS['markdown'] from SalahALHaismawi/nuqta-ocr@9274f2a9 (src/nuqta/text.py)"
+      },
+      "runtime": {
+        "engine": "llama.cpp llama-mtmd-cli / llama-server (log exact release tag & git commit in run_config.json)",
+        "threads": 4,
+        "n_gpu_layers": 0,
+        "ctx_size": 16384,
+        "image_max_tokens": "model_default_dynamic_projector (Qwen3-VL mmproj default, no custom cap)"
+      },
+      "decoding": {
+        "temperature": 0.0,
+        "enable_thinking": false,
+        "max_tokens": 8192,
+        "loop_killer": false
+      }
+    },
+    "qari-0.4.0": {
+      "tier": "one_time_dated_baseline",
+      "adapter_hf_repo": "NAMAA-Space/Qari-OCR-0.4.0-VL-4B-Instruct",
+      "adapter_commit_sha": "aa65b4a46336c6cc608e7da5a015f8e71472a68b",
+      "base_hf_repo": "unsloth/Qwen3-VL-4B-Instruct",
+      "base_commit_sha": "252d592b59b0233b226875a44ac135cfa1d3f755",
+      "total_model_bytes": 9190394104,
+      "weight_files": {
+        "base_safetensors_total": 8875719344,
+        "adapter_model.safetensors": 314674760
+      },
+      "prompt": "Free OCR.",
+      "decoding": {
+        "temperature": 0.0,
+        "max_tokens": 2048,
+        "loop_killer": false,
+        "log_hit_max_tokens": true
+      },
+      "hardware_gate": "Run 5-page 2.4 MP exact BF16 VRAM pilot on main-pc RTX 4070 (12 GB) first; move to 24 GB GPU if OOM.",
+      "contamination_note": "Trained on ~45,000 Seemorg examples; Seemorg-20 excluded from headline comparisons."
+    },
+    "tesseract-5": {
+      "tier": "recurring_core",
+      "language": "ara",
+      "oem": 1,
+      "tessdata_model": {
+        "repo": "https://github.com/tesseract-ocr/tessdata_best",
+        "commit_sha": "9ddc24e750eec0994223a9edc3fcb434a2244f3b",
+        "file": "ara.traineddata",
+        "size_bytes": 12603724,
+        "sha256": "ab9d157d8e38ca00e7e39c7d5363a5239e053f5b0dbdb3167dde9d8124335896"
+      },
+      "total_model_bytes": 12603724,
+      "psm_router": {
+        "policy": "Mirrors Waraqa's exact two-branch geometry router (nuqta.preprocess.is_page); avoids routing multiline ArabicOCR blocks to single-line --psm 7.",
+        "page": "is_page(w, h) -> --psm 3 (fully automatic page segmentation)",
+        "non_page": "not is_page(w, h) -> --psm 6 (single uniform block of text; handles both single lines and multiline crops)",
+        "appendix_fixed_psm": "Also report fixed --psm 6 (all) and --psm 7 (single-line crops) in the Appendix, symmetric with Waraqa's fixed modes."
+      },
+      "scope": "KITAB Printed-5 + Misraj-DocOCR + KITAB-PDF + Al-Ghayah-50 (log exact tesseract binary version in run_config.json)"
+    },
+    "tahweel": {
+      "tier": "one_time_dated_baseline",
+      "cloud": true,
+      "total_model_bytes": null,
+      "upstream_repo": "https://github.com/ieasybooks/tahweel-rs",
+      "release_tag": "v0.2.0",
+      "commit_sha": "abb2d4f00ded5ec323718b1e195508c4877ef2a6",
+      "cli_command": "tahweel convert <input_image> --recognizer drive-service-account -l ar -f txt --output-mode flat -o <out_dir> --drive-concurrency 8 --drive-attempts 5 --quiet",
+      "auth_fallback": "If service-account quota fails, --recognizer drive-oauth hits the identical Google Drive OCR API and is logged in run_config.json.",
+      "preprocessing": "tahweel-rs v0.2.0 defaults (grayscale PNG, max 2,339 px long edge without enlargement, JPEG fallback > 2,000,000 bytes).",
+      "scope": "KITAB Printed-5 + Misraj-DocOCR + KITAB-PDF + Al-Ghayah-50"
+    },
+    "gemini": {
+      "tier": "one_time_dated_baseline",
+      "cloud": true,
+      "total_model_bytes": null,
+      "model_id": "gemini-3.8-flash",
+      "prompt_kitab": "Transcribe the Arabic text in this image exactly as written. Include only the diacritics (tashkeel) that are visible in the image.",
+      "prompt_markdown": "Convert this document to Markdown: headings, paragraphs, lists and tables in reading order. Include only the diacritics visible in the image.",
+      "decoding": {
+        "thinking_level": "LOW",
+        "temperature": null,
+        "temperature_note": "Omitted per Gemini 3.8 Flash documentation (temperature/top_p/top_k and thinking_budget are deprecated/unsupported on gemini-3.8-flash; LOW is the lowest supported thinking_level).",
+        "max_output_tokens": 8192,
+        "media_resolution": "default",
+        "loop_killer": false
+      },
+      "scope": "KITAB Printed-5 + Misraj-DocOCR + KITAB-PDF + Al-Ghayah-50",
+      "logging": "Log finish_reason, safety_ratings, input/output token usage, latency, failure/refusal %, and exact USD / 1,000 pages."
+    }
+  }
+}

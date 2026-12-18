@@ -1,0 +1,46 @@
+# Exact package versions of the environment that ran every Waraqa benchmark run (CPU, Python 3.12.13).
+# Use as constraints:  uv pip install -e ".[dev,data,bench]" -c eval/env/cpu.txt
+# Scoring ran in a second environment that differed only in filelock, PyYAML, regex, ruff and tqdm.
+Distance==0.1.3
+Levenshtein==0.27.6
+PyYAML==6.0.5
+Pygments==2.21.0
+RapidFuzz==3.14.7
+anyio==4.16.0
+apted==1.1.0
+beautifulsoup4==4.15.0
+click==8.5.1
+colorama==0.4.6
+filelock==4.6.1
+flatbuffers==26.12.11
+fonttools==4.69.1
+fsspec==2026.9.0
+h11==0.16.0
+hf-xet==1.8.2
+httpcore2==2.18.1
+httpx2==2.18.1
+huggingface_hub==2.7.0
+idna==3.22
+iniconfig==2.3.1
+lxml==6.2.1
+numpy==2.5.5
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
+packaging==26.4
+pikepdf==10.18.4
+pillow==13.0.0
+pluggy==1.7.0
+portalocker==4.5.0
+protobuf==7.37.0
+pyarrow==26.0.1
+pyclipper==1.4.0
+pypdfium2==5.15.2
+pytest==9.2.0
+regex==2026.12.10
+ruff==0.17.7
+sacrebleu==2.6.0
+soupsieve==4.1.5
+tabulate==0.10.0
+tqdm==4.70.2
+truststore==0.10.5
+typing_extensions==4.16.0

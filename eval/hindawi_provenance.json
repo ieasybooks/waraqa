@@ -1,0 +1,2041 @@
+{
+  "schema_version": 2,
+  "corpus_txt_sha256": "59401893693afae537247bfd3535ff38747526e2687e1f867f3443d472766ee5",
+  "hindawi_repo": "alielfilali01/Hindawi-Books-dataset",
+  "hindawi_revision": "3887016abbe64a46fb0f4aa2448f411dcafd561e",
+  "hindawi_shards_sha256": {
+    "data/train-00000-of-00003-66985de4ae5a39e3.parquet": "3cb4337f657e58a3589a84dbab7e7084147703598037ccd4d73d1c1d9e7964c6",
+    "data/train-00001-of-00003-eb5652255f7d127f.parquet": "df860f43fcb9641295f3e3037c02b643cae67afc99f8aca073e5f6cfaff5769b",
+    "data/train-00002-of-00003-f1338085f46215df.parquet": "8c9ff88de9c8af9503ebbc91240c615cbfa891d06651949eb3f9e2b6db6fadb7"
+  },
+  "stage1_inputs_sha256": {
+    "data/train-00000-of-00008-c5f0411c0d575a99.parquet": "6189390588c986af5a8fa96e4fbf62f48ed0a7491821cd5bde91229837b3b3a5",
+    "data/test-00000-of-00001-ffd46a42fa4bfebf.parquet": "8dae1004342649f98d0606bd50a2659c02fea63cd933fe51150065f4224e075b",
+    "data/train-00000-of-00003-66985de4ae5a39e3.parquet": "3cb4337f657e58a3589a84dbab7e7084147703598037ccd4d73d1c1d9e7964c6"
+  },
+  "sampled_chapters_count": 354,
+  "sampled_books_count": 258,
+  "kitab_hindawi": {
+    "total_pages": 200,
+    "attributed_pages": 200,
+    "unique_books": 29,
+    "books_per_shard": {
+      "data/train-00000-of-00003-66985de4ae5a39e3.parquet": 12,
+      "data/train-00001-of-00003-eb5652255f7d127f.parquet": 10,
+      "data/train-00002-of-00003-f1338085f46215df.parquet": 7
+    },
+    "exact_sampled_chapter_ids": [
+      "train-00000-of-00001:2",
+      "train-00000-of-00001:12",
+      "train-00000-of-00001:115",
+      "train-00000-of-00001:158"
+    ],
+    "sampled_book_ids": [
+      "train-00000-of-00001:2",
+      "train-00000-of-00001:3",
+      "train-00000-of-00001:10",
+      "train-00000-of-00001:12",
+      "train-00000-of-00001:16",
+      "train-00000-of-00001:36",
+      "train-00000-of-00001:38",
+      "train-00000-of-00001:39",
+      "train-00000-of-00001:47",
+      "train-00000-of-00001:49",
+      "train-00000-of-00001:52",
+      "train-00000-of-00001:54",
+      "train-00000-of-00001:55",
+      "train-00000-of-00001:58",
+      "train-00000-of-00001:71",
+      "train-00000-of-00001:73",
+      "train-00000-of-00001:74",
+      "train-00000-of-00001:80",
+      "train-00000-of-00001:81",
+      "train-00000-of-00001:95",
+      "train-00000-of-00001:97",
+      "train-00000-of-00001:100",
+      "train-00000-of-00001:102",
+      "train-00000-of-00001:104",
+      "train-00000-of-00001:115",
+      "train-00000-of-00001:117",
+      "train-00000-of-00001:120",
+      "train-00000-of-00001:121",
+      "train-00000-of-00001:131",
+      "train-00000-of-00001:135",
+      "train-00000-of-00001:139",
+      "train-00000-of-00001:142",
+      "train-00000-of-00001:143",
+      "train-00000-of-00001:145",
+      "train-00000-of-00001:147",
+      "train-00000-of-00001:149",
+      "train-00000-of-00001:153",
+      "train-00000-of-00001:157",
+      "train-00000-of-00001:158",
+      "train-00000-of-00001:159",
+      "train-00000-of-00001:160",
+      "train-00000-of-00001:162",
+      "train-00000-of-00001:163",
+      "train-00000-of-00001:164",
+      "train-00000-of-00001:171",
+      "train-00000-of-00001:173",
+      "train-00000-of-00001:178",
+      "train-00000-of-00001:188",
+      "train-00000-of-00001:197",
+      "train-00000-of-00001:198"
+    ],
+    "unsampled_book_ids": [
+      "train-00000-of-00001:0",
+      "train-00000-of-00001:1",
+      "train-00000-of-00001:4",
+      "train-00000-of-00001:5",
+      "train-00000-of-00001:6",
+      "train-00000-of-00001:7",
+      "train-00000-of-00001:8",
+      "train-00000-of-00001:9",
+      "train-00000-of-00001:11",
+      "train-00000-of-00001:13",
+      "train-00000-of-00001:14",
+      "train-00000-of-00001:15",
+      "train-00000-of-00001:17",
+      "train-00000-of-00001:18",
+      "train-00000-of-00001:19",
+      "train-00000-of-00001:20",
+      "train-00000-of-00001:21",
+      "train-00000-of-00001:22",
+      "train-00000-of-00001:23",
+      "train-00000-of-00001:24",
+      "train-00000-of-00001:25",
+      "train-00000-of-00001:26",
+      "train-00000-of-00001:27",
+      "train-00000-of-00001:28",
+      "train-00000-of-00001:29",
+      "train-00000-of-00001:30",
+      "train-00000-of-00001:31",
+      "train-00000-of-00001:32",
+      "train-00000-of-00001:33",
+      "train-00000-of-00001:34",
+      "train-00000-of-00001:35",
+      "train-00000-of-00001:37",
+      "train-00000-of-00001:40",
+      "train-00000-of-00001:41",
+      "train-00000-of-00001:42",
+      "train-00000-of-00001:43",
+      "train-00000-of-00001:44",
+      "train-00000-of-00001:45",
+      "train-00000-of-00001:46",
+      "train-00000-of-00001:48",
+      "train-00000-of-00001:50",
+      "train-00000-of-00001:51",
+      "train-00000-of-00001:53",
+      "train-00000-of-00001:56",
+      "train-00000-of-00001:57",
+      "train-00000-of-00001:59",
+      "train-00000-of-00001:60",
+      "train-00000-of-00001:61",
+      "train-00000-of-00001:62",
+      "train-00000-of-00001:63",
+      "train-00000-of-00001:64",
+      "train-00000-of-00001:65",
+      "train-00000-of-00001:66",
+      "train-00000-of-00001:67",
+      "train-00000-of-00001:68",
+      "train-00000-of-00001:69",
+      "train-00000-of-00001:70",
+      "train-00000-of-00001:72",
+      "train-00000-of-00001:75",
+      "train-00000-of-00001:76",
+      "train-00000-of-00001:77",
+      "train-00000-of-00001:78",
+      "train-00000-of-00001:79",
+      "train-00000-of-00001:82",
+      "train-00000-of-00001:83",
+      "train-00000-of-00001:84",
+      "train-00000-of-00001:85",
+      "train-00000-of-00001:86",
+      "train-00000-of-00001:87",
+      "train-00000-of-00001:88",
+      "train-00000-of-00001:89",
+      "train-00000-of-00001:90",
+      "train-00000-of-00001:91",
+      "train-00000-of-00001:92",
+      "train-00000-of-00001:93",
+      "train-00000-of-00001:94",
+      "train-00000-of-00001:96",
+      "train-00000-of-00001:98",
+      "train-00000-of-00001:99",
+      "train-00000-of-00001:101",
+      "train-00000-of-00001:103",
+      "train-00000-of-00001:105",
+      "train-00000-of-00001:106",
+      "train-00000-of-00001:107",
+      "train-00000-of-00001:108",
+      "train-00000-of-00001:109",
+      "train-00000-of-00001:110",
+      "train-00000-of-00001:111",
+      "train-00000-of-00001:112",
+      "train-00000-of-00001:113",
+      "train-00000-of-00001:114",
+      "train-00000-of-00001:116",
+      "train-00000-of-00001:118",
+      "train-00000-of-00001:119",
+      "train-00000-of-00001:122",
+      "train-00000-of-00001:123",
+      "train-00000-of-00001:124",
+      "train-00000-of-00001:125",
+      "train-00000-of-00001:126",
+      "train-00000-of-00001:127",
+      "train-00000-of-00001:128",
+      "train-00000-of-00001:129",
+      "train-00000-of-00001:130",
+      "train-00000-of-00001:132",
+      "train-00000-of-00001:133",
+      "train-00000-of-00001:134",
+      "train-00000-of-00001:136",
+      "train-00000-of-00001:137",
+      "train-00000-of-00001:138",
+      "train-00000-of-00001:140",
+      "train-00000-of-00001:141",
+      "train-00000-of-00001:144",
+      "train-00000-of-00001:146",
+      "train-00000-of-00001:148",
+      "train-00000-of-00001:150",
+      "train-00000-of-00001:151",
+      "train-00000-of-00001:152",
+      "train-00000-of-00001:154",
+      "train-00000-of-00001:155",
+      "train-00000-of-00001:156",
+      "train-00000-of-00001:161",
+      "train-00000-of-00001:165",
+      "train-00000-of-00001:166",
+      "train-00000-of-00001:167",
+      "train-00000-of-00001:168",
+      "train-00000-of-00001:169",
+      "train-00000-of-00001:170",
+      "train-00000-of-00001:172",
+      "train-00000-of-00001:174",
+      "train-00000-of-00001:175",
+      "train-00000-of-00001:176",
+      "train-00000-of-00001:177",
+      "train-00000-of-00001:179",
+      "train-00000-of-00001:180",
+      "train-00000-of-00001:181",
+      "train-00000-of-00001:182",
+      "train-00000-of-00001:183",
+      "train-00000-of-00001:184",
+      "train-00000-of-00001:185",
+      "train-00000-of-00001:186",
+      "train-00000-of-00001:187",
+      "train-00000-of-00001:189",
+      "train-00000-of-00001:190",
+      "train-00000-of-00001:191",
+      "train-00000-of-00001:192",
+      "train-00000-of-00001:193",
+      "train-00000-of-00001:194",
+      "train-00000-of-00001:195",
+      "train-00000-of-00001:196",
+      "train-00000-of-00001:199"
+    ],
+    "unattributed_ids": [],
+    "page_attributions": {
+      "train-00000-of-00001:0": {
+        "book_name": "في حياتنا العقلية",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 5987,
+        "matched_9grams": 154,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:1": {
+        "book_name": "من حديث الشعر والنثر",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 5016,
+        "matched_9grams": 124,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:2": {
+        "book_name": "عاشق الليل: صور قلمية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6527,
+        "matched_9grams": 158,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": true
+      },
+      "train-00000-of-00001:3": {
+        "book_name": "مسرح توفيق الحكيم",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14956,
+        "matched_9grams": 157,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:4": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14312,
+        "matched_9grams": 119,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:5": {
+        "book_name": "مغامرة في هامبورج",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6056,
+        "matched_9grams": 131,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:6": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14315,
+        "matched_9grams": 118,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:7": {
+        "book_name": "فيض الخاطر (الجزء الرابع)",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 12599,
+        "matched_9grams": 125,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:8": {
+        "book_name": "لغز الرجل الأزرق",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 7988,
+        "matched_9grams": 4,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:9": {
+        "book_name": "في حياتنا العقلية",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 5992,
+        "matched_9grams": 170,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:10": {
+        "book_name": "عاشق الليل: صور قلمية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6518,
+        "matched_9grams": 139,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:11": {
+        "book_name": "لغز الرجل الأزرق",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 7992,
+        "matched_9grams": 114,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:12": {
+        "book_name": "حكايات شاعرية: قصائد قصصية من الأدب الألماني الحديث",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 10591,
+        "matched_9grams": 233,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": true
+      },
+      "train-00000-of-00001:13": {
+        "book_name": "وجهة نظر",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 2785,
+        "matched_9grams": 243,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:14": {
+        "book_name": "الدبلوماسية: مقدمة قصيرة جدًّا",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 15657,
+        "matched_9grams": 123,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:15": {
+        "book_name": "جزيرة كومورو الغامضة",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 7141,
+        "matched_9grams": 42,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:16": {
+        "book_name": "عاشق الليل: صور قلمية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6518,
+        "matched_9grams": 193,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:17": {
+        "book_name": "اليهود في تاريخ الحضارات الأولى",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 9876,
+        "matched_9grams": 120,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:18": {
+        "book_name": "فيض الخاطر (الجزء الرابع)",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 12597,
+        "matched_9grams": 121,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:19": {
+        "book_name": "مدينة النحاس",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 14560,
+        "matched_9grams": 118,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:20": {
+        "book_name": "وجهة نظر",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 2786,
+        "matched_9grams": 199,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:21": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14314,
+        "matched_9grams": 111,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:22": {
+        "book_name": "وجهة نظر",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 2800,
+        "matched_9grams": 210,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:23": {
+        "book_name": "لغز قصر الصبار",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 10975,
+        "matched_9grams": 154,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:24": {
+        "book_name": "القوة الخفية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 9778,
+        "matched_9grams": 131,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:25": {
+        "book_name": "في حياتنا العقلية",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 5980,
+        "matched_9grams": 265,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:26": {
+        "book_name": "الكواكب: مقدمة قصيرة جدًّا",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 10415,
+        "matched_9grams": 134,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:27": {
+        "book_name": "جزيرة كومورو الغامضة",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 7144,
+        "matched_9grams": 117,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:28": {
+        "book_name": "وجهة نظر",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 2785,
+        "matched_9grams": 155,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:29": {
+        "book_name": "وجهة نظر",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 2785,
+        "matched_9grams": 270,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:30": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14313,
+        "matched_9grams": 186,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:31": {
+        "book_name": "من حديث الشعر والنثر",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 5016,
+        "matched_9grams": 144,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:32": {
+        "book_name": "اليهود في تاريخ الحضارات الأولى",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 9877,
+        "matched_9grams": 165,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:33": {
+        "book_name": "وجهة نظر",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 2786,
+        "matched_9grams": 141,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:34": {
+        "book_name": "مغامرة في هامبورج",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6052,
+        "matched_9grams": 131,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:35": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14313,
+        "matched_9grams": 158,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:36": {
+        "book_name": "حكايات شاعرية: قصائد قصصية من الأدب الألماني الحديث",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 10582,
+        "matched_9grams": 130,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:37": {
+        "book_name": "من حديث الشعر والنثر",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 5014,
+        "matched_9grams": 154,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:38": {
+        "book_name": "مسرح توفيق الحكيم",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14970,
+        "matched_9grams": 57,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:39": {
+        "book_name": "مسرح توفيق الحكيم",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14957,
+        "matched_9grams": 183,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:40": {
+        "book_name": "من حديث الشعر والنثر",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 5016,
+        "matched_9grams": 114,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:41": {
+        "book_name": "الكواكب: مقدمة قصيرة جدًّا",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 10417,
+        "matched_9grams": 122,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:42": {
+        "book_name": "لغز قصر الصبار",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 10974,
+        "matched_9grams": 124,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:43": {
+        "book_name": "حافظ وشوقي",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 3780,
+        "matched_9grams": 150,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:44": {
+        "book_name": "في حياتنا العقلية",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 5980,
+        "matched_9grams": 265,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:45": {
+        "book_name": "أغنية الأسماك الطائرة : سر الأب براون (٣٦)",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 15909,
+        "matched_9grams": 201,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:46": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14315,
+        "matched_9grams": 176,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:47": {
+        "book_name": "مسرح توفيق الحكيم",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14970,
+        "matched_9grams": 176,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:48": {
+        "book_name": "أبيض الناب",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 14177,
+        "matched_9grams": 123,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:49": {
+        "book_name": "حكايات شاعرية: قصائد قصصية من الأدب الألماني الحديث",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 10585,
+        "matched_9grams": 147,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:50": {
+        "book_name": "لغز عين السمكة",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 9309,
+        "matched_9grams": 126,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:51": {
+        "book_name": "جزيرة كومورو الغامضة",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 7143,
+        "matched_9grams": 164,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:52": {
+        "book_name": "حكايات شاعرية: قصائد قصصية من الأدب الألماني الحديث",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 10588,
+        "matched_9grams": 121,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:53": {
+        "book_name": "وجهة نظر",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 2794,
+        "matched_9grams": 244,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:54": {
+        "book_name": "عاشق الليل: صور قلمية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6535,
+        "matched_9grams": 196,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:55": {
+        "book_name": "مسرح توفيق الحكيم",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14955,
+        "matched_9grams": 36,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:56": {
+        "book_name": "الكواكب: مقدمة قصيرة جدًّا",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 10418,
+        "matched_9grams": 228,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:57": {
+        "book_name": "في حياتنا العقلية",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 5988,
+        "matched_9grams": 155,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:58": {
+        "book_name": "عاشق الليل: صور قلمية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6520,
+        "matched_9grams": 179,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:59": {
+        "book_name": "أغنية الأسماك الطائرة : سر الأب براون (٣٦)",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 15909,
+        "matched_9grams": 135,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:60": {
+        "book_name": "من حديث الشعر والنثر",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 5014,
+        "matched_9grams": 140,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:61": {
+        "book_name": "لغز الرجل الأزرق",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 7995,
+        "matched_9grams": 140,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:62": {
+        "book_name": "لغز قصر الصبار",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 10974,
+        "matched_9grams": 151,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:63": {
+        "book_name": "الكواكب: مقدمة قصيرة جدًّا",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 10416,
+        "matched_9grams": 161,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:64": {
+        "book_name": "الدبلوماسية: مقدمة قصيرة جدًّا",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 15656,
+        "matched_9grams": 53,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:65": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14315,
+        "matched_9grams": 194,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:66": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14307,
+        "matched_9grams": 182,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:67": {
+        "book_name": "وجهة نظر",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 2786,
+        "matched_9grams": 148,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:68": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14311,
+        "matched_9grams": 196,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:69": {
+        "book_name": "القوة الخفية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 9779,
+        "matched_9grams": 116,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:70": {
+        "book_name": "مدينة النحاس",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 14560,
+        "matched_9grams": 77,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:71": {
+        "book_name": "المدائح النبوية في الأدب العربي",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 9283,
+        "matched_9grams": 127,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:72": {
+        "book_name": "من حديث الشعر والنثر",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 5016,
+        "matched_9grams": 162,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:73": {
+        "book_name": "عاشق الليل: صور قلمية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6535,
+        "matched_9grams": 123,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:74": {
+        "book_name": "مسرح توفيق الحكيم",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14958,
+        "matched_9grams": 197,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:75": {
+        "book_name": "حافظ وشوقي",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 3778,
+        "matched_9grams": 142,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:76": {
+        "book_name": "اليهود في تاريخ الحضارات الأولى",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 9879,
+        "matched_9grams": 160,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:77": {
+        "book_name": "لغز عين السمكة",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 9313,
+        "matched_9grams": 145,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:78": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14314,
+        "matched_9grams": 111,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:79": {
+        "book_name": "وَرْدَةُ اليَازجِي",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 15604,
+        "matched_9grams": 114,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:80": {
+        "book_name": "مسرح توفيق الحكيم",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14983,
+        "matched_9grams": 140,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:81": {
+        "book_name": "عاشق الليل: صور قلمية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6535,
+        "matched_9grams": 82,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:82": {
+        "book_name": "فيض الخاطر (الجزء الرابع)",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 12597,
+        "matched_9grams": 132,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:83": {
+        "book_name": "آفاق الفلسفة",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 3159,
+        "matched_9grams": 120,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:84": {
+        "book_name": "لغز قصر الصبار",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 10976,
+        "matched_9grams": 203,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:85": {
+        "book_name": "مدينة النحاس",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 14558,
+        "matched_9grams": 99,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:86": {
+        "book_name": "وجهة نظر",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 2785,
+        "matched_9grams": 137,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:87": {
+        "book_name": "فيض الخاطر (الجزء الرابع)",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 12602,
+        "matched_9grams": 111,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:88": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14312,
+        "matched_9grams": 119,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:89": {
+        "book_name": "لغز قصر الصبار",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 10972,
+        "matched_9grams": 166,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:90": {
+        "book_name": "الكواكب: مقدمة قصيرة جدًّا",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 10416,
+        "matched_9grams": 163,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:91": {
+        "book_name": "معضلة الزنزانة رقم ١٣",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 1048,
+        "matched_9grams": 118,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:92": {
+        "book_name": "مدينة النحاس",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 14556,
+        "matched_9grams": 88,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:93": {
+        "book_name": "في حياتنا العقلية",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 5981,
+        "matched_9grams": 213,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:94": {
+        "book_name": "القوة الخفية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 9780,
+        "matched_9grams": 119,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:95": {
+        "book_name": "مسرح توفيق الحكيم",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14970,
+        "matched_9grams": 57,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:96": {
+        "book_name": "لِمَ الفلسفة: مع لوحة زمنية بمعالم تاريخ الفلسفة",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 585,
+        "matched_9grams": 118,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:97": {
+        "book_name": "المدائح النبوية في الأدب العربي",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 9281,
+        "matched_9grams": 140,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:98": {
+        "book_name": "الدبلوماسية: مقدمة قصيرة جدًّا",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 15658,
+        "matched_9grams": 121,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:99": {
+        "book_name": "من حديث الشعر والنثر",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 5017,
+        "matched_9grams": 109,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:100": {
+        "book_name": "عاشق الليل: صور قلمية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6532,
+        "matched_9grams": 168,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:101": {
+        "book_name": "السَّعيدُ حَسَن",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 13560,
+        "matched_9grams": 75,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:102": {
+        "book_name": "مسرح توفيق الحكيم",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14974,
+        "matched_9grams": 174,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:103": {
+        "book_name": "من حديث الشعر والنثر",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 5022,
+        "matched_9grams": 156,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:104": {
+        "book_name": "حكايات شاعرية: قصائد قصصية من الأدب الألماني الحديث",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 10584,
+        "matched_9grams": 118,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:105": {
+        "book_name": "الدبلوماسية: مقدمة قصيرة جدًّا",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 15660,
+        "matched_9grams": 179,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:106": {
+        "book_name": "السَّعيدُ حَسَن",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 13560,
+        "matched_9grams": 78,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:107": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14308,
+        "matched_9grams": 200,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:108": {
+        "book_name": "لغز الرجل الأزرق",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 7991,
+        "matched_9grams": 111,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:109": {
+        "book_name": "لِمَ الفلسفة: مع لوحة زمنية بمعالم تاريخ الفلسفة",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 584,
+        "matched_9grams": 221,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:110": {
+        "book_name": "في حياتنا العقلية",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 5980,
+        "matched_9grams": 211,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:111": {
+        "book_name": "فيض الخاطر (الجزء الرابع)",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 12603,
+        "matched_9grams": 144,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:112": {
+        "book_name": "السَّعيدُ حَسَن",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 13560,
+        "matched_9grams": 79,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:113": {
+        "book_name": "مغامرة في هامبورج",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6053,
+        "matched_9grams": 128,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:114": {
+        "book_name": "لغز الرجل الأزرق",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 7992,
+        "matched_9grams": 120,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:115": {
+        "book_name": "حكايات شاعرية: قصائد قصصية من الأدب الألماني الحديث",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 10591,
+        "matched_9grams": 115,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": true
+      },
+      "train-00000-of-00001:116": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14310,
+        "matched_9grams": 212,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:117": {
+        "book_name": "عاشق الليل: صور قلمية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6521,
+        "matched_9grams": 133,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:118": {
+        "book_name": "حافظ وشوقي",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 3776,
+        "matched_9grams": 222,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:119": {
+        "book_name": "وجهة نظر",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 2790,
+        "matched_9grams": 151,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:120": {
+        "book_name": "مسرح توفيق الحكيم",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14978,
+        "matched_9grams": 184,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:121": {
+        "book_name": "عاشق الليل: صور قلمية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6532,
+        "matched_9grams": 168,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:122": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14311,
+        "matched_9grams": 175,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:123": {
+        "book_name": "حربنا مع إمارة موناكو",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 881,
+        "matched_9grams": 123,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:124": {
+        "book_name": "آفاق الفلسفة",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 3159,
+        "matched_9grams": 197,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:125": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14315,
+        "matched_9grams": 126,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:126": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14309,
+        "matched_9grams": 173,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:127": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14314,
+        "matched_9grams": 173,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:128": {
+        "book_name": "في حياتنا العقلية",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 5985,
+        "matched_9grams": 153,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:129": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14314,
+        "matched_9grams": 154,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:130": {
+        "book_name": "الدبلوماسية: مقدمة قصيرة جدًّا",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 15661,
+        "matched_9grams": 129,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:131": {
+        "book_name": "عاشق الليل: صور قلمية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6535,
+        "matched_9grams": 188,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:132": {
+        "book_name": "لغز عين السمكة",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 9315,
+        "matched_9grams": 114,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:133": {
+        "book_name": "من حديث الشعر والنثر",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 5023,
+        "matched_9grams": 239,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:134": {
+        "book_name": "لغز عين السمكة",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 9308,
+        "matched_9grams": 176,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:135": {
+        "book_name": "مسرح توفيق الحكيم",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14970,
+        "matched_9grams": 57,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:136": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14316,
+        "matched_9grams": 124,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:137": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14311,
+        "matched_9grams": 158,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:138": {
+        "book_name": "لِمَ الفلسفة: مع لوحة زمنية بمعالم تاريخ الفلسفة",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 586,
+        "matched_9grams": 75,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:139": {
+        "book_name": "حكايات شاعرية: قصائد قصصية من الأدب الألماني الحديث",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 10583,
+        "matched_9grams": 145,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:140": {
+        "book_name": "الجوانب الفكرية في مختلف النُّظُم الاجتماعية",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 3850,
+        "matched_9grams": 125,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:141": {
+        "book_name": "القوة الخفية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 9778,
+        "matched_9grams": 238,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:142": {
+        "book_name": "مسرح توفيق الحكيم",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14961,
+        "matched_9grams": 143,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:143": {
+        "book_name": "عاشق الليل: صور قلمية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6525,
+        "matched_9grams": 137,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:144": {
+        "book_name": "بلا قيود: تقنيات حرَّرت البشر ودفعتهم لحافة الهاوية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14315,
+        "matched_9grams": 137,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:145": {
+        "book_name": "مسرح توفيق الحكيم",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14973,
+        "matched_9grams": 9,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:146": {
+        "book_name": "من حديث الشعر والنثر",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 5020,
+        "matched_9grams": 222,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:147": {
+        "book_name": "عاشق الليل: صور قلمية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6517,
+        "matched_9grams": 185,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:148": {
+        "book_name": "آفاق الفلسفة",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 3159,
+        "matched_9grams": 203,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:149": {
+        "book_name": "مسرح توفيق الحكيم",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14958,
+        "matched_9grams": 235,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:150": {
+        "book_name": "لِمَ الفلسفة: مع لوحة زمنية بمعالم تاريخ الفلسفة",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 582,
+        "matched_9grams": 137,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:151": {
+        "book_name": "لغز عين السمكة",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 9309,
+        "matched_9grams": 130,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:152": {
+        "book_name": "وجهة نظر",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 2785,
+        "matched_9grams": 240,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:153": {
+        "book_name": "عاشق الليل: صور قلمية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6534,
+        "matched_9grams": 89,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:154": {
+        "book_name": "أبيض الناب",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 14175,
+        "matched_9grams": 133,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:155": {
+        "book_name": "من حديث الشعر والنثر",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 5015,
+        "matched_9grams": 136,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:156": {
+        "book_name": "معضلة الزنزانة رقم ١٣",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 1048,
+        "matched_9grams": 213,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:157": {
+        "book_name": "عاشق الليل: صور قلمية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6525,
+        "matched_9grams": 91,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:158": {
+        "book_name": "المدائح النبوية في الأدب العربي",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 9287,
+        "matched_9grams": 100,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": true
+      },
+      "train-00000-of-00001:159": {
+        "book_name": "عاشق الليل: صور قلمية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6535,
+        "matched_9grams": 153,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:160": {
+        "book_name": "المدائح النبوية في الأدب العربي",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 9279,
+        "matched_9grams": 128,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:161": {
+        "book_name": "فيض الخاطر (الجزء الرابع)",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 12591,
+        "matched_9grams": 144,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:162": {
+        "book_name": "مسرح توفيق الحكيم",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14986,
+        "matched_9grams": 139,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:163": {
+        "book_name": "حكايات شاعرية: قصائد قصصية من الأدب الألماني الحديث",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 10585,
+        "matched_9grams": 146,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:164": {
+        "book_name": "مسرح توفيق الحكيم",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14970,
+        "matched_9grams": 198,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:165": {
+        "book_name": "حافظ وشوقي",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 3780,
+        "matched_9grams": 162,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:166": {
+        "book_name": "معضلة الزنزانة رقم ١٣",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 1048,
+        "matched_9grams": 137,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:167": {
+        "book_name": "في حياتنا العقلية",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 5985,
+        "matched_9grams": 219,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:168": {
+        "book_name": "الدبلوماسية: مقدمة قصيرة جدًّا",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 15659,
+        "matched_9grams": 188,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:169": {
+        "book_name": "اليهود في تاريخ الحضارات الأولى",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 9877,
+        "matched_9grams": 165,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:170": {
+        "book_name": "مدينة النحاس",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 14555,
+        "matched_9grams": 143,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:171": {
+        "book_name": "عاشق الليل: صور قلمية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6532,
+        "matched_9grams": 139,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:172": {
+        "book_name": "القوة الخفية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 9783,
+        "matched_9grams": 140,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:173": {
+        "book_name": "عاشق الليل: صور قلمية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6514,
+        "matched_9grams": 84,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:174": {
+        "book_name": "آفاق الفلسفة",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 3159,
+        "matched_9grams": 199,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:175": {
+        "book_name": "فيض الخاطر (الجزء الرابع)",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 12597,
+        "matched_9grams": 121,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:176": {
+        "book_name": "حافظ وشوقي",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 3780,
+        "matched_9grams": 177,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:177": {
+        "book_name": "في حياتنا العقلية",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 5980,
+        "matched_9grams": 265,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:178": {
+        "book_name": "مسرح توفيق الحكيم",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14960,
+        "matched_9grams": 162,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:179": {
+        "book_name": "لغز قصر الصبار",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 10976,
+        "matched_9grams": 208,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:180": {
+        "book_name": "أبيض الناب",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 14181,
+        "matched_9grams": 120,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:181": {
+        "book_name": "لغز قصر الصبار",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 10975,
+        "matched_9grams": 19,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:182": {
+        "book_name": "أغنية الأسماك الطائرة : سر الأب براون (٣٦)",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 15909,
+        "matched_9grams": 182,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:183": {
+        "book_name": "حافظ وشوقي",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 3776,
+        "matched_9grams": 147,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:184": {
+        "book_name": "في حياتنا العقلية",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 5984,
+        "matched_9grams": 185,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:185": {
+        "book_name": "الجوانب الفكرية في مختلف النُّظُم الاجتماعية",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 3849,
+        "matched_9grams": 142,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:186": {
+        "book_name": "وجهة نظر",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 2800,
+        "matched_9grams": 123,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:187": {
+        "book_name": "الجوانب الفكرية في مختلف النُّظُم الاجتماعية",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 3850,
+        "matched_9grams": 186,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:188": {
+        "book_name": "مسرح توفيق الحكيم",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14976,
+        "matched_9grams": 128,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:189": {
+        "book_name": "لغز قصر الصبار",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 10978,
+        "matched_9grams": 119,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:190": {
+        "book_name": "مدينة النحاس",
+        "shard": "data/train-00002-of-00003-f1338085f46215df.parquet",
+        "shard_row": 14561,
+        "matched_9grams": 92,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:191": {
+        "book_name": "الكواكب: مقدمة قصيرة جدًّا",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 10421,
+        "matched_9grams": 252,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:192": {
+        "book_name": "لغز عين السمكة",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 9314,
+        "matched_9grams": 130,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:193": {
+        "book_name": "جزيرة كومورو الغامضة",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 7142,
+        "matched_9grams": 220,
+        "book_in_shard0": true,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:194": {
+        "book_name": "معضلة الزنزانة رقم ١٣",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 1048,
+        "matched_9grams": 122,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:195": {
+        "book_name": "الكواكب: مقدمة قصيرة جدًّا",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 10419,
+        "matched_9grams": 170,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:196": {
+        "book_name": "الجوانب الفكرية في مختلف النُّظُم الاجتماعية",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 3850,
+        "matched_9grams": 203,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:197": {
+        "book_name": "مسرح توفيق الحكيم",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 14981,
+        "matched_9grams": 146,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:198": {
+        "book_name": "عاشق الليل: صور قلمية",
+        "shard": "data/train-00000-of-00003-66985de4ae5a39e3.parquet",
+        "shard_row": 6532,
+        "matched_9grams": 139,
+        "book_in_shard0": true,
+        "sampled_book": true,
+        "exact_sampled_chapter": false
+      },
+      "train-00000-of-00001:199": {
+        "book_name": "الدبلوماسية: مقدمة قصيرة جدًّا",
+        "shard": "data/train-00001-of-00003-eb5652255f7d127f.parquet",
+        "shard_row": 15660,
+        "matched_9grams": 164,
+        "book_in_shard0": false,
+        "sampled_book": false,
+        "exact_sampled_chapter": false
+      }
+    }
+  }
+}

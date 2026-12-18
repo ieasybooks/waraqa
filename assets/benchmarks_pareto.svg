@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 480" width="1120" height="480" style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#ffffff">
+<text x="560.0" y="34" text-anchor="middle" font-size="18" font-weight="700" fill="#111827">Waraqa Accuracy vs. Complete Local Disk Footprint</text>
+<text x="560.0" y="54" text-anchor="middle" font-size="12" fill="#4b5563">Lower CER and smaller footprint are better · Cloud APIs shown as dashed horizontal lines (no local footprint)</text>
+<rect x="70" y="85" width="450" height="310" fill="#f9fafb" stroke="#d1d5db" stroke-width="1"/>
+<text x="295.0" y="73" text-anchor="middle" font-size="13.5" font-weight="600" fill="#1f2937">Printed Arabic (KITAB 5 sets, n = 1,750)</text>
+<line x1="70.0" y1="85" x2="70.0" y2="395" stroke="#e5e7eb" stroke-width="1"/>
+<text x="70.0" y="413" text-anchor="middle" font-size="10.5" fill="#4b5563">10 MB</text>
+<line x1="135.0" y1="85" x2="135.0" y2="395" stroke="#e5e7eb" stroke-width="1"/>
+<text x="135.0" y="413" text-anchor="middle" font-size="10.5" fill="#4b5563">30 MB</text>
+<line x1="206.3" y1="85" x2="206.3" y2="395" stroke="#e5e7eb" stroke-width="1"/>
+<text x="206.3" y="413" text-anchor="middle" font-size="10.5" fill="#4b5563">100 MB</text>
+<line x1="271.4" y1="85" x2="271.4" y2="395" stroke="#e5e7eb" stroke-width="1"/>
+<text x="271.4" y="413" text-anchor="middle" font-size="10.5" fill="#4b5563">300 MB</text>
+<line x1="342.6" y1="85" x2="342.6" y2="395" stroke="#e5e7eb" stroke-width="1"/>
+<text x="342.6" y="413" text-anchor="middle" font-size="10.5" fill="#4b5563">1 GB</text>
+<line x1="407.7" y1="85" x2="407.7" y2="395" stroke="#e5e7eb" stroke-width="1"/>
+<text x="407.7" y="413" text-anchor="middle" font-size="10.5" fill="#4b5563">3 GB</text>
+<line x1="479.0" y1="85" x2="479.0" y2="395" stroke="#e5e7eb" stroke-width="1"/>
+<text x="479.0" y="413" text-anchor="middle" font-size="10.5" fill="#4b5563">10 GB</text>
+<line x1="70" y1="395.0" x2="520" y2="395.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="62" y="399.0" text-anchor="end" font-size="10.5" fill="#4b5563">0%</text>
+<line x1="70" y1="333.0" x2="520" y2="333.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="62" y="337.0" text-anchor="end" font-size="10.5" fill="#4b5563">6%</text>
+<line x1="70" y1="271.0" x2="520" y2="271.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="62" y="275.0" text-anchor="end" font-size="10.5" fill="#4b5563">12%</text>
+<line x1="70" y1="209.0" x2="520" y2="209.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="62" y="213.0" text-anchor="end" font-size="10.5" fill="#4b5563">18%</text>
+<line x1="70" y1="147.0" x2="520" y2="147.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="62" y="151.0" text-anchor="end" font-size="10.5" fill="#4b5563">24%</text>
+<line x1="70" y1="85.0" x2="520" y2="85.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="62" y="89.0" text-anchor="end" font-size="10.5" fill="#4b5563">30%</text>
+<text x="295.0" y="433" text-anchor="middle" font-size="11.5" fill="#374151">Complete Local Disk Footprint (log scale)</text>
+<text x="26" y="240.0" text-anchor="middle" font-size="11.5" fill="#374151" transform="rotate(-90 26 240.0)">KITAB Macro CER (%)</text>
+<line x1="70" y1="365.6" x2="520" y2="365.6" stroke="#15803d" stroke-width="1.5" stroke-dasharray="6,4"/>
+<text x="74" y="361.6" text-anchor="start" font-size="10.5" font-weight="600" fill="#15803d">Tahweel (2.84% · Cloud)</text>
+<text x="516" y="99" text-anchor="end" font-size="10.5" font-weight="600" fill="#0f766e">↑ Gemini 3.8 Flash (91.87% · Cloud, above scale)</text>
+<circle cx="254.1" cy="372.0" r="6.5" fill="#c2410c" stroke="#ffffff" stroke-width="1.5"/>
+<text x="263.1" y="388.0" text-anchor="start" font-size="11" font-weight="700" fill="#111827">Waraqa v1 (2.22%)</text>
+<circle cx="378.1" cy="363.7" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="1.5"/>
+<text x="387.1" y="353.7" text-anchor="start" font-size="11" font-weight="500" fill="#111827">Nuqta-0.8B (3.03%)</text>
+<circle cx="477.5" cy="368.1" r="5.5" fill="#1d4ed8" stroke="#ffffff" stroke-width="1.5"/>
+<text x="468.5" y="384.1" text-anchor="end" font-size="11" font-weight="500" fill="#111827">Nuqta-4B (2.60%)</text>
+<circle cx="474.0" cy="152.8" r="5.5" fill="#7c3aed" stroke="#ffffff" stroke-width="1.5"/>
+<text x="465.0" y="148.8" text-anchor="end" font-size="11" font-weight="500" fill="#111827">Qari-0.4.0 (23.44%)</text>
+<circle cx="83.7" cy="222.0" r="5.5" fill="#4b5563" stroke="#ffffff" stroke-width="1.5"/>
+<text x="92.7" y="218.0" text-anchor="start" font-size="11" font-weight="500" fill="#111827">Tesseract 5 (16.74%)</text>
+<rect x="600" y="85" width="450" height="310" fill="#f9fafb" stroke="#d1d5db" stroke-width="1"/>
+<text x="825.0" y="73" text-anchor="middle" font-size="13.5" font-weight="600" fill="#1f2937">All-13 KITAB-Bench mean CER (n = 3,760)</text>
+<line x1="600.0" y1="85" x2="600.0" y2="395" stroke="#e5e7eb" stroke-width="1"/>
+<text x="600.0" y="413" text-anchor="middle" font-size="10.5" fill="#4b5563">10 MB</text>
+<line x1="665.0" y1="85" x2="665.0" y2="395" stroke="#e5e7eb" stroke-width="1"/>
+<text x="665.0" y="413" text-anchor="middle" font-size="10.5" fill="#4b5563">30 MB</text>
+<line x1="736.3" y1="85" x2="736.3" y2="395" stroke="#e5e7eb" stroke-width="1"/>
+<text x="736.3" y="413" text-anchor="middle" font-size="10.5" fill="#4b5563">100 MB</text>
+<line x1="801.4" y1="85" x2="801.4" y2="395" stroke="#e5e7eb" stroke-width="1"/>
+<text x="801.4" y="413" text-anchor="middle" font-size="10.5" fill="#4b5563">300 MB</text>
+<line x1="872.6" y1="85" x2="872.6" y2="395" stroke="#e5e7eb" stroke-width="1"/>
+<text x="872.6" y="413" text-anchor="middle" font-size="10.5" fill="#4b5563">1 GB</text>
+<line x1="937.7" y1="85" x2="937.7" y2="395" stroke="#e5e7eb" stroke-width="1"/>
+<text x="937.7" y="413" text-anchor="middle" font-size="10.5" fill="#4b5563">3 GB</text>
+<line x1="1009.0" y1="85" x2="1009.0" y2="395" stroke="#e5e7eb" stroke-width="1"/>
+<text x="1009.0" y="413" text-anchor="middle" font-size="10.5" fill="#4b5563">10 GB</text>
+<line x1="600" y1="395.0" x2="1050" y2="395.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="592" y="399.0" text-anchor="end" font-size="10.5" fill="#4b5563">0%</text>
+<line x1="600" y1="333.0" x2="1050" y2="333.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="592" y="337.0" text-anchor="end" font-size="10.5" fill="#4b5563">7%</text>
+<line x1="600" y1="271.0" x2="1050" y2="271.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="592" y="275.0" text-anchor="end" font-size="10.5" fill="#4b5563">14%</text>
+<line x1="600" y1="209.0" x2="1050" y2="209.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="592" y="213.0" text-anchor="end" font-size="10.5" fill="#4b5563">21%</text>
+<line x1="600" y1="147.0" x2="1050" y2="147.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="592" y="151.0" text-anchor="end" font-size="10.5" fill="#4b5563">28%</text>
+<line x1="600" y1="85.0" x2="1050" y2="85.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="592" y="89.0" text-anchor="end" font-size="10.5" fill="#4b5563">35%</text>
+<text x="825.0" y="433" text-anchor="middle" font-size="11.5" fill="#374151">Complete Local Disk Footprint (log scale)</text>
+<text x="556" y="240.0" text-anchor="middle" font-size="11.5" fill="#374151" transform="rotate(-90 556 240.0)">KITAB Macro CER (%)</text>
+<circle cx="784.1" cy="169.8" r="6.5" fill="#c2410c" stroke="#ffffff" stroke-width="1.5"/>
+<text x="793.1" y="165.8" text-anchor="start" font-size="11" font-weight="700" fill="#111827">Waraqa v1 (25.42%)</text>
+<circle cx="908.1" cy="287.8" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="1.5"/>
+<text x="917.1" y="283.8" text-anchor="start" font-size="11" font-weight="500" fill="#111827">Nuqta-0.8B (12.10%)</text>
+<circle cx="1007.5" cy="243.7" r="5.5" fill="#1d4ed8" stroke="#ffffff" stroke-width="1.5"/>
+<text x="998.5" y="239.7" text-anchor="end" font-size="11" font-weight="500" fill="#111827">Nuqta-4B (17.08%)</text>
+</svg>
