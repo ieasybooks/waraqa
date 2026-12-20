@@ -408,10 +408,40 @@ STYLES = (
         '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/><w:sz w:val="20"/>',
     )
     + _style("TableText", "Table text", '<w:spacing w:after="0"/><w:jc w:val="center"/>')
+    + _style(
+        "FootnoteText",
+        "footnote text",
+        '<w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="both"/>',
+        '<w:sz w:val="20"/><w:szCs w:val="24"/>',
+    )
+    + (
+        '<w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/>'
+        '<w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>'
+    )
     + _style("Figure", "Figure", '<w:keepNext/><w:jc w:val="center"/>')
     + _style("Caption", "caption", '<w:jc w:val="center"/>', '<w:i/><w:iCs/><w:sz w:val="20"/><w:szCs w:val="24"/>')
     + "</w:styles>"
 )
+
+
+def _footnotes_xml(notes: Sequence[str]) -> str:
+    separators = (
+        '<w:footnote w:type="separator" w:id="-1"><w:p><w:pPr>'
+        '<w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>'
+        "<w:r><w:separator/></w:r></w:p></w:footnote>"
+        '<w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:pPr>'
+        '<w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>'
+        "<w:r><w:continuationSeparator/></w:r></w:p></w:footnote>"
+    )
+    items = "".join(
+        f'<w:footnote w:id="{idx}"><w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr>'
+        '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/><w:rtl/></w:rPr><w:footnoteRef/></w:r>'
+        f"{_runs(' ' + text, rtl=True)}</w:p></w:footnote>"
+        for idx, text in enumerate(notes, start=1)
+    )
+    return (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:footnotes {W_NS}>{separators}{items}</w:footnotes>'
+    )
 
 
 def docx_bytes(
@@ -424,6 +454,8 @@ def docx_bytes(
     media: dict[str, tuple[str, bytes]] = {}
     sizes: dict[str, tuple[int, int]] = {}
     verses: list[list[str]] = []
+    footnotes: list[str] = []
+    anchor_idx: int | None = None
 
     def close_verses() -> None:
         if verses:
@@ -452,18 +484,33 @@ def docx_bytes(
             if seen_page:
                 body.append('<w:p><w:r><w:br w:type="page"/></w:r></w:p>')
             seen_page = True
+            anchor_idx = None
         elif b.kind == "heading":
             body.append(_para(b.text, f"Heading{levels.get(b.anchor, 3)}"))
+            anchor_idx = len(body) - 1
         elif b.kind == "matn":
             body.append(_para(b.text, "Matn"))
+            anchor_idx = len(body) - 1
         elif b.kind == "paragraph":
             body.append(_para(b.text))
+            anchor_idx = len(body) - 1
         elif b.kind == "couplet":
             verses.append(b.parts)
         elif b.kind == "marginalia":
             body.append(_para(b.text, "Marginalia"))
+            anchor_idx = len(body) - 1
         elif b.kind == "note":
-            body.append(_para(b.text, "Note"))
+            fn_id = len(footnotes) + 1
+            footnotes.append(b.text)
+            ref_run = (
+                f'<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/><w:rtl/></w:rPr>'
+                f'<w:footnoteReference w:id="{fn_id}"/></w:r>'
+            )
+            if anchor_idx is not None and body[anchor_idx].endswith("</w:p>"):
+                body[anchor_idx] = body[anchor_idx][: -len("</w:p>")] + ref_run + "</w:p>"
+            else:
+                body.append(f"<w:p>{ref_run}</w:p>")
+                anchor_idx = len(body) - 1
         elif b.kind == "code":
             body.extend(_para(line, "Code", rtl=False) for line in b.text.split("\n"))
         elif b.kind == "table" and b.rows:
@@ -479,6 +526,7 @@ def docx_bytes(
             body.append(_picture(rel, len(body) + 1, sizes[b.src], max_height, b.caption))
             if b.caption:
                 body.append(_para(b.caption, "Caption"))
+                anchor_idx = len(body) - 1
     close_verses()
 
     section = (
@@ -498,6 +546,19 @@ def docx_bytes(
         f'Target="media/image{k}.png"/>'
         for k, (rel, _) in enumerate(media.values(), 1)
     )
+    fn_override = (
+        '<Override PartName="/word/footnotes.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>'
+        if footnotes
+        else ""
+    )
+    fn_rel = (
+        '<Relationship Id="rIdFootnotes" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" '
+        'Target="footnotes.xml"/>'
+        if footnotes
+        else ""
+    )
     modified = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     files = {
         "[Content_Types].xml": (
@@ -509,6 +570,7 @@ def docx_bytes(
             'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
             '<Override PartName="/word/styles.xml" '
             'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+            f"{fn_override}"
             '<Override PartName="/docProps/core.xml" '
             'ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>'
         ),
@@ -532,11 +594,13 @@ def docx_bytes(
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
             '<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
-            f'styles" Target="styles.xml"/>{rels}</Relationships>'
+            f'styles" Target="styles.xml"/>{fn_rel}{rels}</Relationships>'
         ),
         "word/document.xml": document,
         "word/styles.xml": STYLES,
     }
+    if footnotes:
+        files["word/footnotes.xml"] = _footnotes_xml(footnotes)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
         for name, text in files.items():

@@ -8,6 +8,7 @@ import errno
 import io
 import math
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -33,6 +34,9 @@ from ._paths import (
     _validate_dir_ancestors,
 )
 from .page import Page, Source, _GlyphSlot
+from .render import BookRenderer, Heading
+from .roles import Role
+from .toc import table_of_contents
 
 _GlyphSlotInput = _GlyphSlot | tuple[str, float, float]
 
@@ -126,6 +130,7 @@ def write_searchable_pdf(
     path: str | Path,
     *,
     overwrite: bool = False,
+    title: str | None = None,
     _verified_snapshots: Mapping[str, tuple[Path, str]] | None = None,
 ) -> int:
     """Build a searchable PDF preserving every PDF page in order.
@@ -170,6 +175,7 @@ def write_searchable_pdf(
     ckpt_seq = 0
     font = None
     written = 0
+    written_pages: list[tuple[Page, int]] = []
     try:
         for page in pages:
             src = page.source
@@ -229,6 +235,7 @@ def write_searchable_pdf(
                 originals[src_pdf] = pikepdf.Pdf.open(src_pdf)
             if src.has_text:
                 out.pages.append(originals[src_pdf].pages[src.index])
+                written_pages.append((page, len(out.pages) - 1))
                 written += 1
                 continue
 
@@ -299,9 +306,11 @@ def write_searchable_pdf(
                     pdf_rotation=pdf_rot,
                     prefix_runs=native_runs,
                 )
+            written_pages.append((page, len(out.pages) - 1))
             written += 1
 
         if written:
+            _apply_pdf_document_metadata(out, written_pages, title=title)
             created_dirs: list[Path] = []
             try:
                 created_dirs.extend(_mkdir_tracked(parent))
@@ -1058,12 +1067,16 @@ def _add_text_layer(
     ] = (),
 ):
     font_key = None
+    page_fgl_codes: set[int] = set()
 
-    def _plain_font() -> str:
+    def _plain_font_for(text: str) -> str:
         nonlocal font, font_key
         if font_key is None:
             font = font or _glyphless_font(pdf)
             font_key = _allocate_font_key(page, font)
+        for (code,) in struct.iter_unpack(">H", text.encode("utf-16-be")):
+            if 0x0001 <= code <= 0xFFFD and not (0xD800 <= code <= 0xDFFF):
+                page_fgl_codes.add(code)
         return font_key
 
     used_keys = _existing_font_keys(page)
@@ -1098,13 +1111,13 @@ def _add_text_layer(
                     )
                 )
             else:
-                prefix_parts.append(_run_oriented(box, text, visible_box, basis, font_key=_plain_font()))
+                prefix_parts.append(_run_oriented(box, text, visible_box, basis, font_key=_plain_font_for(text)))
         elif len(item) == 3:
             box, text, basis = item
-            prefix_parts.append(_run_oriented(box, text, visible_box, basis, font_key=_plain_font()))
+            prefix_parts.append(_run_oriented(box, text, visible_box, basis, font_key=_plain_font_for(text)))
         else:
             box, text = item
-            prefix_parts.append(f"BT 3 Tr {_line_ops(box, text, visible_box, 0, _plain_font(), 0)} ET\n")
+            prefix_parts.append(f"BT 3 Tr {_line_ops(box, text, visible_box, 0, _plain_font_for(text), 0)} ET\n")
 
     def eligible(run: tuple[list[float], str]) -> bool:
         # Preserve the existing selection geometry on rotated baselines.
@@ -1117,7 +1130,7 @@ def _add_text_layer(
         for box, text in lines:
             ops = _upright_marked_ops(box, text, visible_box, _get_var_builder) if rtl else None
             if ops is None:
-                ops = _line_ops(box, text, visible_box, rotation, _plain_font(), pdf_rotation)
+                ops = _line_ops(box, text, visible_box, rotation, _plain_font_for(text), pdf_rotation)
             else:
                 marked = True
             parts.append(ops)
@@ -1140,6 +1153,8 @@ def _add_text_layer(
             fonts[Name("/" + vkey)] = vbuilder.build_pdf_font(pdf)
         resources[Name.Font] = fonts
         page.obj[Name.Resources] = resources
+    if font is not None and page_fgl_codes:
+        _extend_fgl_tounicode(pdf, font, page_fgl_codes)
     content = (header + "".join(prefix_parts) + "".join(body) + "Q\n").encode()
     page.contents_add(Stream(pdf, content), prepend=False)
     return font
@@ -2450,6 +2465,115 @@ class _VarWidthFontBuilder:
 
 _GLYPHLESS_TTF = _build_minimal_ttf()
 _GLYPHLESS_CID_TO_GID = b"\x00\x00" + b"\x00\x01" * 65535
+_BFCHAR_CODE_RE = re.compile(rb"<([0-9A-F]{4})>\s+<[0-9A-F]{4}>")
+
+
+def _build_fgl_tounicode(codes: set[int]) -> bytes:
+    """Build an explicit PDF/UA-compliant ``beginbfchar`` CMap avoiding ``<0000>`` and surrogates."""
+    valid = sorted(c for c in codes if 0x0001 <= c <= 0xFFFD and not (0xD800 <= c <= 0xDFFF))
+    if not valid:
+        valid = [0x0020]
+    bf_lines = [f"<{c:04X}> <{c:04X}>" for c in valid]
+    chunks = [
+        f"{len(bf_lines[i : i + 100])} beginbfchar\n" + "\n".join(bf_lines[i : i + 100]) + "\nendbfchar"
+        for i in range(0, len(bf_lines), 100)
+    ]
+    return (
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
+        "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+        + "\n".join(chunks)
+        + "\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
+    ).encode()
+
+
+def _extend_fgl_tounicode(pdf: pikepdf.Pdf, font, new_codes: set[int]) -> None:
+    existing_codes: set[int] = set()
+    if Name.ToUnicode in font:
+        with contextlib.suppress(pikepdf.PdfError, ValueError):
+            existing_codes = {int(m.group(1), 16) for m in _BFCHAR_CODE_RE.finditer(font[Name.ToUnicode].read_bytes())}
+    if not new_codes.issubset(existing_codes):
+        font[Name.ToUnicode] = pdf.make_stream(_build_fgl_tounicode(existing_codes | new_codes))
+
+
+def _apply_pdf_document_metadata(
+    out: pikepdf.Pdf,
+    written_pages: Sequence[tuple[Page, int]],
+    *,
+    title: str | None = None,
+) -> None:
+    """Populate PDF/UA document catalog ``/Lang``, title metadata, and heading ``/Outlines`` bookmarks."""
+    out.Root[Name("/Lang")] = pikepdf.String("ar")
+    resolved_title = (title or "").strip()
+    if not resolved_title:
+        for page, _idx in written_pages:
+            if page.source_name and Path(page.source_name).stem:
+                resolved_title = Path(page.source_name).stem
+                break
+            if page.source is not None and Path(page.source.pdf).stem:
+                resolved_title = Path(page.source.pdf).stem
+                break
+    if resolved_title:
+        out.docinfo[Name.Title] = resolved_title
+        out.Root[Name("/ViewerPreferences")] = Dictionary(DisplayDocTitle=True)
+        with contextlib.suppress(Exception), out.open_metadata(set_pikepdf_as_editor=False) as meta:
+            meta["dc:title"] = resolved_title
+            meta["dc:language"] = ["ar"]
+
+    raw_headings: list[Heading] = []
+    anchor_to_page: dict[str, int] = {}
+    for page, out_idx in written_pages:
+        order = list(page.order) + [i for i in range(len(page.lines)) if i not in set(page.order)]
+        if not order:
+            continue
+        ordered_page = (
+            page
+            if list(page.order) == order
+            else Page(
+                page.name,
+                page.width,
+                page.height,
+                page.lines,
+                order,
+                page.pairs,
+                page.assets,
+                source=page.source,
+                rotation=page.rotation,
+            )
+        )
+        done: set[int] = set()
+        for i in order:
+            if i in done or page.lines[i].role != Role.HEADING:
+                continue
+            done.add(i)
+            text = BookRenderer._heading_text(ordered_page, i, done).strip()
+            if text:
+                anchor = f"h{len(raw_headings)}"
+                raw_headings.append(Heading(text=text, chunk=out_idx, anchor=anchor))
+                anchor_to_page[anchor] = out_idx
+
+    if not raw_headings:
+        return
+    toc = [e for e in table_of_contents(raw_headings, len(out.pages)) if "#" in e.href]
+    if not toc:
+        return
+    with out.open_outline() as outline:
+        stack: list[tuple[int, pikepdf.OutlineItem]] = []
+        for entry in toc:
+            anchor = entry.href.partition("#")[2]
+            page_idx = anchor_to_page.get(anchor)
+            if page_idx is None:
+                continue
+            lvl = max(1, min(entry.level, (stack[-1][0] + 1) if stack else 1))
+            while stack and stack[-1][0] >= lvl:
+                stack.pop()
+            item = pikepdf.OutlineItem(entry.text, page_idx)
+            if stack:
+                stack[-1][1].children.append(item)
+            else:
+                outline.root.append(item)
+            stack.append((lvl, item))
 
 
 def _glyphless_font(pdf: pikepdf.Pdf):
@@ -2491,11 +2615,4 @@ def _glyphless_font(pdf: pikepdf.Pdf):
     )
 
 
-TO_UNICODE = (
-    b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
-    b"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
-    b"/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
-    b"1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
-    b"1 beginbfrange\n<0000> <FFFF> <0000>\nendbfrange\n"
-    b"endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
-)
+TO_UNICODE = _build_fgl_tounicode({0x0020})
