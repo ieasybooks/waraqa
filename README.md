@@ -1,8 +1,12 @@
 <div align="center">
 
-# Waraqa
+# Waraqa — ورقة
 
 **Fast, offline Arabic OCR for modern and classical (*turath*) printed books — in 24 MB on CPU.**
+
+**[العربية](README.ar.md)** | English
+
+أداة عربية مفتوحة المصدر للتعرف الضوئي على الكتب العربية المطبوعة والتراثية، تعمل دون إنترنت على المعالج المركزي.
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-0f766e.svg)](https://github.com/ieasybooks/waraqa/blob/main/LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab.svg)](https://github.com/ieasybooks/waraqa/blob/main/pyproject.toml)
