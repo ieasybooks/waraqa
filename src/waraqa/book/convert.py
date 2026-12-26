@@ -15,6 +15,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+import pikepdf
+
 from ..ocr import AUX_HUB_REPO, DEFAULT_VERSION, HUB_REPO, Waraqa, hub_config
 from ._paths import (
     _anchor_path,
@@ -900,9 +902,15 @@ def build_outputs(
         write_jsonl(stage / "book.jsonl", pages)
         write_text(stage / "book.txt", pages, page_separator=page_separator)
         staged_pdf = stage / "searchable.pdf"
-        written = write_searchable_pdf(
-            pages, stage_pages, staged_pdf, overwrite=True, _verified_snapshots=verified_snapshots
-        )
+        try:
+            written = write_searchable_pdf(
+                pages, stage_pages, staged_pdf, overwrite=True, _verified_snapshots=verified_snapshots
+            )
+        except pikepdf.PdfError as exc:
+            with contextlib.suppress(OSError):
+                staged_pdf.unlink()
+            log.warning("searchable.pdf skipped in %s: %s", out_dir, exc)
+            written = 0
 
         # Build the complete owned artifact digest map for manifest.json (every generated file except manifest.json).
         curr_artifact_digests: dict[str, str] = {}
