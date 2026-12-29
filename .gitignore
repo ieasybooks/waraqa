@@ -14,6 +14,7 @@ data/*
 !data/*.py
 !data/benchmark_exclusions.bin.gz
 *.onnx
+!src/waraqa/numbers.onnx
 *.safetensors
 *.pt
 *.pth

@@ -67,15 +67,29 @@ class Waraqa:
     >>> ocr.read("line.png")
     """
 
-    def __init__(self, model_path: str | Path, threads: int | None = None, lines: str | Path | None = None):
+    def __init__(
+        self,
+        model_path: str | Path,
+        threads: int | None = None,
+        lines: str | Path | None = None,
+        numbers: bool = False,
+    ):
         """``lines``: the line finder (``book/lines.onnx``), used to tell apart lines that touch in an image of several
-        lines; without it lines are told apart by the blank rows between them only."""
+        lines; without it lines are told apart by the blank rows between them only.
+
+        ``numbers``: read each number in a line again with the small number model that comes with the package. The
+        confidence of a line stays that of the first reading."""
         self.session = session(model_path, threads)
         self.finder = None
         if lines is not None:
             from .book.text_lines import TextLineDetector
 
             self.finder = TextLineDetector(lines, threads=threads)
+        self.numbers = None
+        if numbers:
+            from .numbers import NumberReader
+
+            self.numbers = NumberReader(threads)
         meta = self.session.get_modelmeta().custom_metadata_map
         self.alphabet = json.loads(meta["alphabet"])
         self.version = meta.get("version", "unknown")
@@ -179,7 +193,10 @@ class Waraqa:
             widths = np.array([inputs[i].shape[1] for i in batch], np.int64)
             logprobs, lengths = self.session.run(None, {"image": x, "widths": widths})
             for row, i in enumerate(batch):
-                visual, confidences = self._decode(logprobs[row, : lengths[row]])
+                steps = logprobs[row, : lengths[row]]
+                visual, confidences = self._decode(steps)
+                if self.numbers:
+                    visual = self.numbers.correct(inputs[i], visual, steps, width / logprobs.shape[1])
                 visual = visual.strip()
                 confidence = float(np.mean(confidences)) if confidences else 0.0
                 results[i] = Recognition(logical_from_visual(visual).strip(), visual, confidence)

@@ -12,6 +12,9 @@ Auxiliary ONNX models reused or fine-tuned by Waraqa:
 - Couplet pairing model: Ketab OCR couplet transformer, Apache-2.0
 - Reader warm-start weights: Ketab OCR reader v9, Apache-2.0
 
+The number reader (src/waraqa/numbers.onnx, Apache-2.0) was trained from scratch on generated pictures of made-up
+numbers, drawn in 48 SIL OFL font families of Google Fonts. No font is included.
+
 Open datasets used during real-book training and evaluation include:
 - seemorg/books-ocr (MIT License)
 - freococo/ocr_arabic_books and open-licensed Arabic book fonts (SIL OFL / Apache-2.0)

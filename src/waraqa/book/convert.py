@@ -99,6 +99,7 @@ class ModelPaths:
     couplets: str
     english: str | None = None
     tables: str | None = None
+    numbers: bool = False  # the number model comes with the package, so there is no path to resolve
 
 
 @dataclass(frozen=True)
@@ -117,6 +118,7 @@ def resolve_model_paths(
     reader_path: str | Path | None = None,
     layout_path: str | Path | None = None,
     english: bool = True,
+    numbers: bool = False,
 ) -> ModelPaths:
     """Resolve local or Hugging Face Hub ONNX paths (auxiliary book models may fall back to ``aux_repo_id``)."""
 
@@ -152,13 +154,14 @@ def resolve_model_paths(
         couplets=couplets_file,
         english=english_file,
         tables=tables_file,
+        numbers=numbers,
     )
 
 
 def load_models_from_paths(paths: ModelPaths, threads: int | None = None) -> Models:
     """Instantiate ONNX Runtime sessions from already-resolved model file paths."""
     return Models(
-        reader=Waraqa(paths.reader, threads=threads),
+        reader=Waraqa(paths.reader, threads=threads, numbers=paths.numbers),
         lines=TextLineDetector(paths.lines, threads=threads),
         layout=LayoutDetector(paths.layout, threads=threads),
         couplets=CoupletModel(paths.couplets, threads=threads),
@@ -176,6 +179,7 @@ def load_models(
     layout_path: str | Path | None = None,
     english: bool = True,
     threads: int | None = None,
+    numbers: bool = False,
 ) -> Models:
     """Load ONNX models from ``model_dir`` / explicit overrides, falling back to Hugging Face Hub."""
     paths = resolve_model_paths(
@@ -186,6 +190,7 @@ def load_models(
         reader_path=reader_path,
         layout_path=layout_path,
         english=english,
+        numbers=numbers,
     )
     return load_models_from_paths(paths, threads=threads)
 
