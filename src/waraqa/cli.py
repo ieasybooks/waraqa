@@ -20,7 +20,16 @@ from .ocr import DEFAULT_VERSION, Waraqa
 LINE_HELP = "images of single text lines are read as lines; PDFs (or --page images) are converted as books"
 
 
+def _ensure_utf8_streams() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        encoding = (getattr(stream, "encoding", None) or "").lower().replace("_", "-")
+        if reconfigure is not None and encoding not in {"utf-8", "utf8"}:
+            reconfigure(encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8_streams()
     parser = argparse.ArgumentParser(
         prog="waraqa",
         description="Arabic OCR for modern and classical (turath) text lines, pages, and whole books.",
