@@ -55,6 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-crop", action="store_true", help="lines: do not auto-crop margins")
     parser.add_argument("--no-split", action="store_true", help="lines: read as one line without splitting")
     parser.add_argument("--no-english", action="store_true", help="books: disable secondary English reader")
+    parser.add_argument("--numbers", action="store_true", help="read numbers again with the small number model")
     parser.add_argument("-V", action="version", version=f"waraqa {__version__}")
     args = parser.parse_args(argv)
 
@@ -70,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _load_line_reader(args: argparse.Namespace) -> Waraqa:
     if not args.model and not args.model_dir:
-        return Waraqa.from_hub(args.version)
+        return Waraqa.from_hub(args.version, numbers=args.numbers)
     lines_path: Path | None = None
     if args.model_dir:
         for candidate in (args.model_dir / "book" / "lines.onnx", args.model_dir / "lines.onnx"):
@@ -78,13 +79,13 @@ def _load_line_reader(args: argparse.Namespace) -> Waraqa:
                 lines_path = candidate
                 break
     if args.model:
-        return Waraqa(args.model, lines=lines_path)
+        return Waraqa(args.model, lines=lines_path, numbers=args.numbers)
     for candidate in (
         args.model_dir / "models" / f"{args.version}.onnx",
         args.model_dir / f"{args.version}.onnx",
     ):
         if candidate.exists():
-            return Waraqa(candidate, lines=lines_path)
+            return Waraqa(candidate, lines=lines_path, numbers=args.numbers)
     raise FileNotFoundError(f"reader model '{args.version}.onnx' not found in {args.model_dir}")
 
 
@@ -102,6 +103,7 @@ def _book(args: argparse.Namespace) -> int:
         reader_path=args.model,
         layout_path=args.layout_model,
         english=not args.no_english,
+        numbers=args.numbers,
     )
 
     def progress(k: int, page) -> None:

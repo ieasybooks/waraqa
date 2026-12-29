@@ -82,6 +82,26 @@ for page in result.pages:
     print(page.page_number, page.parts()["footnotes"])
 ```
 
+### Numbers (optional)
+
+A second model of 1 MB, included in the package, can read every number again, in Arabic-Indic or Western digits. Its
+reading is used only when it is at least 90% sure. It is off by default:
+
+```bash
+waraqa book.pdf -o out/ --numbers
+```
+
+```python
+from waraqa import Waraqa
+from waraqa.book import convert, resolve_model_paths
+
+ocr = Waraqa.from_hub("v1", numbers=True)
+convert("book.pdf", "out/", model_paths=resolve_model_paths(numbers=True))
+```
+
+It helps most with separators and stray spaces, in tables above all. It does not know Persian digits or signs such as
+`×` `÷` `±` `=` `$`, and in some fonts it takes `٬` for `٫`.
+
 ---
 
 ## Benchmarks
@@ -179,6 +199,7 @@ Waraqa v1 is specialized for **printed Arabic books**. It is currently weaker on
 
 - **Line reader (`11.78M` params, `H=64`):** Asymmetric CNN (`8×` vertical, `4×` horizontal) + depthwise Conv1d positional encoding + 6-layer Pre-Norm Transformer (`d=384`, `6` heads) + visual-order CTC (`224` classes) + UAX #9 BiDi reconstruction.
 - **Whole-book ONNX models:** PaddleOCR PP-OCRv5 line detector (`lines.onnx`), 20-class Docling Heron *turath* layout detector (`layout.onnx`), SLANet+ table grid (`tables.onnx`), couplet pairing transformer (`couplets.onnx`), and confidence-gated Latin fallback (`english.onnx`).
+- **Number reader (optional, `0.47M` params, `H=40`):** CNN + bidirectional GRU + CTC over digits and their signs (`numbers.onnx`, in the package), trained only on generated pictures.
 
 </details>
 
